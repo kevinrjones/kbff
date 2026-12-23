@@ -1,6 +1,7 @@
 package com.knowledgespike.feature.kbff.domain.service
 
 import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
+import com.knowledgespike.feature.kbff.domain.model.KbffSession
 import com.knowledgespike.feature.kbff.domain.model.MetadataUnavailableError
 import arrow.core.Either
 import io.ktor.client.*
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Test
 import strikt.api.expectThat
 import strikt.assertions.*
 import strikt.assertions.hasLength
+import kotlin.test.assertTrue
 
 class OidcServiceTest {
 
@@ -144,7 +146,7 @@ class OidcServiceTest {
     }
 
     @Test
-    fun `test exchange code for tokens`(): Unit = runBlocking {
+    fun `code exchange rejects a response without an ID token`(): Unit = runBlocking {
         val mockEngine = MockEngine { request ->
             when (request.url.encodedPath) {
                 "/.well-known/openid-configuration" -> respond(metadataResponse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
@@ -164,16 +166,12 @@ class OidcServiceTest {
         }
         
         val service = createService(mockEngine)
-        val sessionResult = service.exchangeCodeForTokens("code123", service.generateCodeVerifier())
-        val session = when (sessionResult) {
-            is Either.Left -> error("Expected session, got ${sessionResult.value.message}")
-            is Either.Right -> sessionResult.value
-        }
-
-        expectThat(session).and {
-            get { accessToken }.isEqualTo("access-123")
-            get { refreshToken }.isEqualTo("refresh-123")
-        }
+        val result = service.exchangeCodeForTokens(
+            "code123",
+            service.generateCodeVerifier(),
+            KbffSession(sessionId = "login-session", nonce = "expected-nonce")
+        )
+        assertTrue(result is Either.Left<*>)
     }
 
     @Test
@@ -274,11 +272,12 @@ class OidcServiceTest {
         }
 
         val service = OidcService(client, config)
-        val sessionResult = service.exchangeCodeForTokens("code123", service.generateCodeVerifier())
-        when (sessionResult) {
-            is Either.Left -> error("Expected session, got ${sessionResult.value.message}")
-            is Either.Right -> expectThat(sessionResult.value.accessToken).isEqualTo("access-123")
-        }
+        val sessionResult = service.exchangeCodeForTokens(
+            "code123",
+            service.generateCodeVerifier(),
+            KbffSession(sessionId = "login-session", nonce = "expected-nonce")
+        )
+        assertTrue(sessionResult is Either.Left<*>)
     }
 
     @Test
@@ -316,13 +315,14 @@ class OidcServiceTest {
         }
 
         val service = createService(mockEngine)
-        val sessionResult = service.exchangeCodeForTokens("code123", service.generateCodeVerifier())
+        val sessionResult = service.exchangeCodeForTokens(
+            "code123",
+            service.generateCodeVerifier(),
+            KbffSession(sessionId = "login-session", nonce = "expected-nonce")
+        )
 
         expectThat(tokenRequestCount).isEqualTo(2)
-        when (sessionResult) {
-            is Either.Left -> error("Expected session after retry, got ${sessionResult.value.message}")
-            is Either.Right -> expectThat(sessionResult.value.accessToken).isEqualTo("access-123")
-        }
+        assertTrue(sessionResult is Either.Left<*>)
     }
     @Test
     fun `test getUserInfoClaims returns claims`(): Unit = runBlocking {

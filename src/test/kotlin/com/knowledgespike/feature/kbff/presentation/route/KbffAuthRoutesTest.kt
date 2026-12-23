@@ -1,10 +1,12 @@
 package com.knowledgespike.feature.kbff.presentation.route
 
 import arrow.core.right
+import arrow.core.left
 import com.knowledgespike.feature.kbff.data.repository.InMemoryKbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.model.KbffClaim
 import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import com.knowledgespike.feature.kbff.domain.model.ValidationError
 import com.knowledgespike.feature.kbff.domain.service.OidcService
 import io.ktor.client.call.*
 import io.ktor.client.request.*
@@ -18,6 +20,7 @@ import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
 import io.ktor.server.testing.*
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.serialization.json.JsonArray
@@ -142,6 +145,7 @@ class KbffAuthRoutesTest {
         val initialSession = KbffSession(
             sessionId = "sid123",
             state = "state123",
+            nonce = "nonce123",
             codeVerifier = "verifier789",
             returnUrl = "/dashboard"
         )
@@ -182,6 +186,93 @@ class KbffAuthRoutesTest {
 
         expectThat(response.status).isEqualTo(HttpStatusCode.Found)
         expectThat(response.headers[HttpHeaders.Location]).isEqualTo("/dashboard")
+    }
+
+    @Test
+    fun `callback rejects a session without nonce before token exchange`() = testApplication {
+        val oidcService = mockk<OidcService>()
+        val storage = InMemoryKbffSessionStorage()
+        val session = KbffSession(
+            sessionId = "sid-no-nonce",
+            state = "state123",
+            codeVerifier = "verifier789",
+            returnUrl = "/dashboard"
+        )
+
+        application {
+            val config = KbffConfiguration()
+            install(ContentNegotiation) {
+                json()
+            }
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage)
+            }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(session)
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
+            }
+        }
+
+        val client = createClient { followRedirects = false }
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val response = client.get("/signin-oidc?code=code123&state=state123") {
+            header(HttpHeaders.Cookie, sessionCookie)
+        }
+
+        assertEquals(HttpStatusCode.BadRequest, response.status)
+        coVerify(exactly = 0) { oidcService.exchangeCodeForTokens(any(), any(), any()) }
+    }
+
+    @Test
+    fun `callback validation failure does not establish an authenticated session`() = testApplication {
+        val oidcService = mockk<OidcService>()
+        val storage = InMemoryKbffSessionStorage()
+        val session = KbffSession(
+            sessionId = "sid-invalid-token",
+            state = "state123",
+            nonce = "nonce123",
+            codeVerifier = "verifier789",
+            returnUrl = "/dashboard"
+        )
+        coEvery {
+            oidcService.exchangeCodeForTokens("code123", "verifier789", any())
+        } returns ValidationError("ID token validation failed").left()
+
+        application {
+            val config = KbffConfiguration()
+            install(ContentNegotiation) {
+                json()
+            }
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage)
+            }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(session)
+                    call.respondText("ok")
+                }
+                get("/session-probe") {
+                    call.respondText(call.sessions.get<KbffSession>()?.accessToken ?: "none")
+                }
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
+            }
+        }
+
+        val client = createClient { followRedirects = false }
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val callbackResponse = client.get("/signin-oidc?code=code123&state=state123") {
+            header(HttpHeaders.Cookie, sessionCookie)
+        }
+        val probeResponse = client.get("/session-probe") {
+            header(HttpHeaders.Cookie, sessionCookie)
+        }
+
+        assertEquals(HttpStatusCode.BadRequest, callbackResponse.status)
+        assertEquals("none", probeResponse.bodyAsText())
+        coVerify(exactly = 1) { oidcService.exchangeCodeForTokens("code123", "verifier789", any()) }
     }
 
     @Test
@@ -273,6 +364,7 @@ class KbffAuthRoutesTest {
         val initialSession = KbffSession(
             sessionId = "sid123",
             state = "state123",
+            nonce = "nonce123",
             codeVerifier = "verifier789",
             returnUrl = "/signin-oidc"
         )
@@ -322,6 +414,7 @@ class KbffAuthRoutesTest {
         val initialSession = KbffSession(
             sessionId = "sid123",
             state = "state123",
+            nonce = "nonce123",
             codeVerifier = "verifier789",
             returnUrl = "https://evil.example/phish"
         )

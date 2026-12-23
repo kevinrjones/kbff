@@ -106,6 +106,8 @@ class OidcService(
         codeVerifier: String,
         session: KbffSession? = null
     ): Either<OidcFlowError, KbffSession> {
+        val expectedNonce = session?.nonce?.takeIf(String::isNotBlank)
+            ?: return ValidationError("Missing nonce for ID token validation").left()
         val oidc = configuration.oidc
         val metadata = when (val metadataResult = getProviderMetadata()) {
             is Either.Left -> return metadataResult.value.left()
@@ -142,7 +144,13 @@ class OidcService(
             is Either.Right -> parsed.value
         }
         logRetrievedTokens("code exchange", json)
-        return mapJsonToSession(json, session).right()
+        val idToken = json["id_token"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
+            ?: return ValidationError("Token response did not contain an ID token").left()
+        val claims = when (val validationResult = parseAndValidateIdToken(idToken, expectedNonce, requireNonce = true)) {
+            is Either.Left -> return validationResult.value.left()
+            is Either.Right -> validationResult.value
+        }
+        return mapJsonToSession(json, session, idToken, claims).right()
     }
 
     suspend fun refreshTokens(refreshToken: String, session: KbffSession? = null): Either<OidcFlowError, KbffSession> {
@@ -180,7 +188,28 @@ class OidcService(
             is Either.Right -> parsed.value
         }
         logRetrievedTokens("token refresh", json)
-        return mapJsonToSession(json, session).right()
+        val replacementIdToken = json["id_token"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
+        val replacementClaims = if (replacementIdToken == null) {
+            session?.claims.orEmpty()
+        } else {
+            when (
+                val validationResult = parseAndValidateIdToken(
+                    replacementIdToken,
+                    session?.nonce,
+                    requireNonce = false
+                )
+            ) {
+                is Either.Left -> return validationResult.value.left()
+                is Either.Right -> validationResult.value
+            }
+        }
+        return mapJsonToSession(
+            json = json,
+            existingSession = session,
+            idToken = replacementIdToken ?: session?.idToken,
+            claims = replacementClaims,
+            fallbackRefreshToken = session?.refreshToken ?: refreshToken
+        ).right()
     }
 
     private fun maskToken(token: String?): String {
@@ -221,18 +250,17 @@ class OidcService(
         }.buildString().right()
     }
 
-    private suspend fun mapJsonToSession(json: JsonObject, existingSession: KbffSession? = null): KbffSession {
+    private fun mapJsonToSession(
+        json: JsonObject,
+        existingSession: KbffSession?,
+        idToken: String?,
+        claims: List<KbffClaim>,
+        fallbackRefreshToken: String? = null
+    ): KbffSession {
         val accessToken = json["access_token"]?.jsonPrimitive?.content
-        val idToken = json["id_token"]?.jsonPrimitive?.content
-        val refreshToken = json["refresh_token"]?.jsonPrimitive?.content
+        val refreshToken = json["refresh_token"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
+            ?: fallbackRefreshToken
         val expiresIn = json["expires_in"]?.jsonPrimitive?.longOrNull ?: 3600L
-
-        val claims = idToken?.let {
-            parseAndValidateIdToken(it, existingSession?.nonce).getOrElse { error ->
-                logger.warn("ID token validation failed: {}", error.message)
-                emptyList()
-            }
-        } ?: emptyList()
 
         val session = existingSession?.copy() ?: KbffSession(UUID.randomUUID().toString())
 
@@ -285,7 +313,8 @@ class OidcService(
 
     private suspend fun parseAndValidateIdToken(
         idToken: String,
-        nonce: String?
+        nonce: String?,
+        requireNonce: Boolean
     ): Either<OidcFlowError, List<KbffClaim>> {
         return try {
             val metadata = when (val metadataResult = getProviderMetadata()) {
@@ -313,7 +342,14 @@ class OidcService(
                 metadata.jwkSetURI.toURL(),
                 resourceRetriever
             )
-            val claims = validator.validate(SignedJWT.parse(idToken), nonce?.let { Nonce(it) })
+            val signedJwt = SignedJWT.parse(idToken)
+            val validationNonce = nonce?.takeIf(String::isNotBlank)
+                ?.takeIf { requireNonce }
+                ?.let(::Nonce)
+            val claims = validator.validate(signedJwt, validationNonce)
+            if (!requireNonce && claims.getStringClaim("nonce")?.let { it != nonce } == true) {
+                return ValidationError("Refreshed ID token nonce did not match the original nonce").left()
+            }
             claims.toJSONObject().entries.flatMap { (key, value) ->
                 when (value) {
                     is Iterable<*> -> value.map { KbffClaim(key, it?.toString() ?: "") }

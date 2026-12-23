@@ -84,7 +84,10 @@ fun Route.kbffAuthRoutes(
 
             logger.debug("Handling callback request, state: {}", state)
 
-            if (code == null || state == null || session == null || state != session.state) {
+            if (
+                code == null || state == null || session == null || state != session.state ||
+                session.nonce.isNullOrBlank()
+            ) {
                 logger.warn(
                     "Invalid callback or session. code: {}, state: {}, session exists: {}, state match: {}",
                     code != null, state != null, session != null, state == session?.state

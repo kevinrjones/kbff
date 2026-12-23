@@ -1,0 +1,263 @@
+package com.knowledgespike.feature.kbff.domain.service
+
+import arrow.core.Either
+import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
+import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import com.nimbusds.jose.JWSAlgorithm
+import com.nimbusds.jose.JWSHeader
+import com.nimbusds.jose.crypto.RSASSASigner
+import com.nimbusds.jose.jwk.JWKSet
+import com.nimbusds.jose.jwk.RSAKey
+import com.nimbusds.jose.jwk.gen.RSAKeyGenerator
+import com.nimbusds.jwt.JWTClaimsSet
+import com.nimbusds.jwt.SignedJWT
+import com.sun.net.httpserver.HttpServer
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.respondError
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.junit.jupiter.api.Test
+import java.net.InetSocketAddress
+import java.time.Instant
+import java.util.Date
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class OidcServiceIdTokenValidationTest {
+    private val issuer = "https://auth.example.com"
+    private val expectedNonce = "expected-login-nonce"
+
+    @Test
+    fun `valid signed ID token and nonce establish session`() = withJwksServer { jwksUri, signingKey ->
+        val (service, client) = createService(
+            jwksUri,
+            tokenResponse(signedIdToken(signingKey, nonce = expectedNonce))
+        )
+        try {
+            val result = runBlocking {
+                service.exchangeCodeForTokens("authorization-code", "verifier", loginSession())
+            }
+
+            assertTrue(result is Either.Right)
+            val session = (result as Either.Right).value
+            assertEquals("access-token", session.accessToken)
+            assertEquals("refresh-token", session.refreshToken)
+            assertEquals("user-123", session.claims.single { it.type == "sub" }.value)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun `invalid ID tokens are rejected during initial exchange`() = withJwksServer { jwksUri, signingKey ->
+        val otherSigningKey = RSAKeyGenerator(2048).keyID("other-key").generate()
+        val invalidTokens = listOf(
+            "malformed" to "not.a.valid.jwt",
+            "expired" to signedIdToken(
+                signingKey,
+                expiration = Date.from(Instant.now().minusSeconds(3600))
+            ),
+            "wrong issuer" to signedIdToken(signingKey, tokenIssuer = "https://other.example.com"),
+            "wrong audience" to signedIdToken(signingKey, audience = "other-client"),
+            "wrong nonce" to signedIdToken(signingKey, nonce = "different-nonce"),
+            "wrong signature" to signedIdToken(otherSigningKey, nonce = expectedNonce)
+        )
+
+        invalidTokens.forEach { (case, token) ->
+            val (service, client) = createService(jwksUri, tokenResponse(token))
+            try {
+                val result = runBlocking {
+                    service.exchangeCodeForTokens("authorization-code", "verifier", loginSession())
+                }
+                assertTrue(result is Either.Left<*>, "Expected $case ID token to be rejected")
+            } finally {
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun `missing or blank session nonce prevents token exchange`() = withJwksServer { jwksUri, signingKey ->
+        val tokenRequests = AtomicInteger()
+        val (service, client) = createService(
+            jwksUri,
+            tokenResponse(signedIdToken(signingKey, nonce = expectedNonce)),
+            tokenRequests
+        )
+        try {
+            listOf(null, "", "  ").forEach { nonce ->
+                val result = runBlocking {
+                    service.exchangeCodeForTokens("authorization-code", "verifier", loginSession(nonce))
+                }
+                assertTrue(result is Either.Left<*>, "Expected nonce '$nonce' to be rejected")
+            }
+            assertEquals(0, tokenRequests.get())
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun `refresh without replacement ID or refresh token preserves stored identity`() = withJwksServer { jwksUri, _ ->
+        val (service, client) = createService(jwksUri, tokenResponse(idToken = null, refreshToken = null))
+        val previousSession = loginSession().copy(
+            accessToken = "old-access-token",
+            idToken = "previous-id-token",
+            refreshToken = "previous-refresh-token",
+            claims = listOf(com.knowledgespike.feature.kbff.domain.model.KbffClaim("sub", "user-123"))
+        )
+        try {
+            val result = runBlocking {
+                service.refreshTokens("previous-refresh-token", previousSession)
+            }
+
+            assertTrue(result is Either.Right)
+            val refreshedSession = (result as Either.Right).value
+            assertEquals("access-token", refreshedSession.accessToken)
+            assertEquals("previous-id-token", refreshedSession.idToken)
+            assertEquals("previous-refresh-token", refreshedSession.refreshToken)
+            assertEquals(previousSession.claims, refreshedSession.claims)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun `refresh validates replacement ID token and accepts refresh nonce rules`() = withJwksServer { jwksUri, signingKey ->
+        val replacement = signedIdToken(signingKey, nonce = null)
+        val (service, client) = createService(jwksUri, tokenResponse(replacement))
+        try {
+            val result = runBlocking {
+                service.refreshTokens("previous-refresh-token", loginSession())
+            }
+
+            assertTrue(result is Either.Right)
+            assertEquals(replacement, (result as Either.Right).value.idToken)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun `refresh rejects invalid replacement ID token`() = withJwksServer { jwksUri, signingKey ->
+        val replacement = signedIdToken(signingKey, nonce = "unexpected-refresh-nonce")
+        val (service, client) = createService(jwksUri, tokenResponse(replacement))
+        try {
+            val result = runBlocking {
+                service.refreshTokens("previous-refresh-token", loginSession())
+            }
+
+            assertTrue(result is Either.Left<*>)
+        } finally {
+            client.close()
+        }
+    }
+
+    private fun createService(
+        jwksUri: String,
+        tokenBody: String,
+        tokenRequests: AtomicInteger = AtomicInteger()
+    ): Pair<OidcService, HttpClient> {
+        val metadata = """
+            {
+              "issuer": "$issuer",
+              "authorization_endpoint": "$issuer/connect/authorize",
+              "token_endpoint": "$issuer/connect/token",
+              "userinfo_endpoint": "$issuer/connect/userinfo",
+              "jwks_uri": "$jwksUri",
+              "end_session_endpoint": "$issuer/connect/logout",
+              "response_types_supported": ["code"],
+              "subject_types_supported": ["public"],
+              "id_token_signing_alg_values_supported": ["RS256"]
+            }
+        """.trimIndent()
+        val client = HttpClient(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(
+                    metadata,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/token" -> {
+                    tokenRequests.incrementAndGet()
+                    respond(tokenBody, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        })
+        val configuration = KbffConfiguration().apply {
+            oidc {
+                authority = issuer
+                clientId = "test-client"
+                clientSecret = "test-secret"
+                redirectUri = "https://app.example.com/callback"
+                postLogoutRedirectUri = "https://app.example.com/logout-callback"
+            }
+        }
+        return OidcService(client, configuration) to client
+    }
+
+    private fun loginSession(nonce: String? = expectedNonce) = KbffSession(
+        sessionId = "test-session",
+        state = "test-state",
+        nonce = nonce,
+        codeVerifier = "test-verifier"
+    )
+
+    private fun tokenResponse(idToken: String?, refreshToken: String? = "refresh-token"): String =
+        buildJsonObject {
+            put("access_token", "access-token")
+            put("token_type", "Bearer")
+            put("expires_in", 3600)
+            idToken?.let { put("id_token", it) }
+            refreshToken?.let { put("refresh_token", it) }
+        }.toString()
+
+    private fun signedIdToken(
+        signingKey: RSAKey,
+        tokenIssuer: String = issuer,
+        audience: String = "test-client",
+        nonce: String? = expectedNonce,
+        expiration: Date = Date.from(Instant.now().plusSeconds(3600))
+    ): String {
+        val claims = JWTClaimsSet.Builder()
+            .issuer(tokenIssuer)
+            .subject("user-123")
+            .audience(audience)
+            .issueTime(Date.from(Instant.now().minusSeconds(10)))
+            .expirationTime(expiration)
+            .apply { nonce?.let { claim("nonce", it) } }
+            .build()
+        val jwt = SignedJWT(
+            JWSHeader.Builder(JWSAlgorithm.RS256).keyID(signingKey.keyID).build(),
+            claims
+        )
+        jwt.sign(RSASSASigner(signingKey))
+        return jwt.serialize()
+    }
+
+    private fun <T> withJwksServer(block: (String, RSAKey) -> T): T {
+        val signingKey = RSAKeyGenerator(2048).keyID("test-key").generate()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/jwks") { exchange ->
+                val body = JWKSet(listOf(signingKey.toPublicJWK())).toString().toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        return try {
+            block("http://127.0.0.1:${server.address.port}/jwks", signingKey)
+        } finally {
+            server.stop(0)
+        }
+    }
+}

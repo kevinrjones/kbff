@@ -15,3 +15,12 @@
 - **Gotchas:** Safe encoded characters, such as a space, are accepted after route decoding and encoded again for the upstream. Query parameters named `proxy`, including repeated values, remain query data.
 - **Test coverage:** Real HTTP upstream tests cover query/path collisions, repeated query values, normalized traversal, encoded dot segments, encoded separators, double-encoded segments, and valid encoded path data.
 - **Complexity:** `lizard` reported maximum cyclomatic complexity 7 in the changed route and no threshold violations or warnings; no complexity refactor was needed.
+
+### Fail-Closed ID-Token Validation
+
+- **Date completed:** 2026-12-23 21:32:47 GMT
+- **What shipped:** Initial code exchange now requires a nonblank login nonce and a present, valid ID token. Validation failures return an error before a session is built. The callback rejects a missing nonce and does not establish a session after exchange failure.
+- **Key decision:** Validate initial ID tokens with Nimbus against the discovered issuer, configured client ID, RS256 signing keys, token expiry, and stored nonce. For refresh, validate a returned ID token without requiring a new nonce, but reject a present nonce that differs from the original.
+- **Gotchas:** If a refresh response omits its ID token or refresh token, KBFF keeps the session's previous ID token, claims, and refresh token. Refresh identity is not yet compared with the original identity, and discovery metadata is not yet bound to the configured issuer; those remain separate workstreams.
+- **Test coverage:** Signed JWTs served from a local JWKS endpoint cover valid tokens, missing and malformed tokens, expired tokens, wrong issuer, audience, nonce and signature, absent or blank session nonce, and refresh replacement or omission behavior. Route tests cover missing-nonce rejection and failure without creating an authenticated session.
+- **Complexity:** `lizard` found no threshold violations. The changed exchange and refresh functions have cyclomatic complexity 8 and 9; the file maximum is 13 in provider-metadata handling. No refactor was added because all functions remain within the configured limit and that broader cleanup is outside this workstream.
