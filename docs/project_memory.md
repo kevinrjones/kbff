@@ -32,3 +32,11 @@
 - **Key decision:** Preserve CSRF validation before any logout side effect. A provider failure remains visible as its mapped HTTP error after local logout completes.
 - **Gotchas:** The response can report provider failure even though the local session is already gone. GET logout remains supported temporarily; the planned CSRF-protected POST-only contract is Workstream 10.
 - **Test coverage:** Auth route tests cover provider metadata failure on GET and POST, invalid POST CSRF preserving the session, and successful POST logout invalidating the old server-side identifier.
+
+### Session Lifetime and Token Expiry
+
+- **Date completed:** 2026-12-23 21:41:30 GMT
+- **What shipped:** Server-side sessions expire after 30 minutes idle or 8 hours absolute. Protected authentication rejects missing or expired access-token expiry values; proxy refresh failures clear the local session and never forward the expired bearer.
+- **Key decision:** A proxy refresh begins when the access token has 10 seconds or less remaining. Local logout and refresh failure invalidate KBFF state; they do not call the provider's token-revocation endpoint.
+- **Gotchas:** Previously stored sessions without the new timestamps are rejected. The timeout values are fixed constants, not per-deployment configuration. An access token already issued can remain usable at an upstream until its own expiry or provider-side revocation.
+- **Test coverage:** Auth-provider integration tests cover idle, absolute, and token expiry. Proxy route tests cover successful refresh and verify a failed refresh does not reach upstream. Workstream 1 tests cover identifier rotation and old-ID invalidation.

@@ -116,6 +116,8 @@ fun Application.module() {
 
 `InMemoryKbffSessionStorage` is for local development and tests. Use a durable, shared `KbffSessionStorage` implementation in production, especially when you run more than one application instance. Pass the same storage instance to the session cookie and `kbffAuthRoutes`.
 
+KBFF expires an authenticated session after 30 minutes without activity or 8 hours from login. It rejects missing or expired access-token expiry values. The proxy refreshes a token when it expires within 10 seconds; if refresh fails, the local session is cleared and the request is not sent upstream. Logout and refresh failure invalidate the local KBFF session, but do not call an OIDC provider's token-revocation endpoint. An already-issued access token may remain usable at an upstream until it expires or the provider revokes it.
+
 ## Built-in Endpoints
 
 | Endpoint | Method | Description |

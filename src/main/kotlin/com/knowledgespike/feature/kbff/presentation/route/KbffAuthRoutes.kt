@@ -5,6 +5,7 @@ import com.knowledgespike.feature.kbff.domain.model.KbffClaim
 import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffErrorResponse
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import com.knowledgespike.feature.kbff.domain.model.isExpired
 import com.knowledgespike.feature.kbff.domain.repository.KbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.service.OidcService
 import com.knowledgespike.feature.kbff.presentation.auth.verifyCsrfToken
@@ -52,9 +53,12 @@ fun Route.kbffAuthRoutes(
             val nonce = oidcService.generateNonce()
             val codeVerifier = oidcService.generateCodeVerifier()
             val codeChallenge = oidcService.generateCodeChallenge(codeVerifier)
+            val now = System.currentTimeMillis()
 
             val initialSession = KbffSession(
                 sessionId = java.util.UUID.randomUUID().toString(),
+                createdAt = now,
+                lastAccessedAt = now,
                 state = state,
                 nonce = nonce,
                 codeVerifier = codeVerifier,
@@ -86,7 +90,7 @@ fun Route.kbffAuthRoutes(
 
             if (
                 code == null || state == null || session == null || state != session.state ||
-                session.nonce.isNullOrBlank()
+                session.nonce.isNullOrBlank() || session.isExpired()
             ) {
                 logger.warn(
                     "Invalid callback or session. code: {}, state: {}, session exists: {}, state match: {}",

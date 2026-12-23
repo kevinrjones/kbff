@@ -16,6 +16,8 @@ data class KbffSession(
     val idToken: String? = null,
     val refreshToken: String? = null,
     val expiresAt: Long? = null,
+    val createdAt: Long? = null,
+    val lastAccessedAt: Long? = null,
     val codeVerifier: String? = null,
     val state: String? = null,
     val nonce: String? = null,
@@ -23,4 +25,17 @@ data class KbffSession(
     val csrfToken: String? = null,
     val claims: List<KbffClaim> = emptyList(),
     val userInfoClaims: List<KbffClaim> = emptyList()
-)
+) {
+    companion object {
+        const val IDLE_TIMEOUT_MILLIS = 30 * 60 * 1000L
+        const val ABSOLUTE_TIMEOUT_MILLIS = 8 * 60 * 60 * 1000L
+    }
+}
+
+fun KbffSession.isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean {
+    val createdAt = createdAt ?: return true
+    val lastAccessedAt = lastAccessedAt ?: return true
+    return createdAt > nowMillis || lastAccessedAt < createdAt || lastAccessedAt > nowMillis ||
+        nowMillis - createdAt >= KbffSession.ABSOLUTE_TIMEOUT_MILLIS ||
+        nowMillis - lastAccessedAt >= KbffSession.IDLE_TIMEOUT_MILLIS
+}

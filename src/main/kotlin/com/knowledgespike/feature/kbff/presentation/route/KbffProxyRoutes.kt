@@ -17,6 +17,7 @@ import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
 import io.ktor.util.*
 import io.ktor.utils.io.*
+import kotlinx.coroutines.CancellationException
 import org.slf4j.LoggerFactory
 import java.io.IOException
 import java.net.URI
@@ -46,8 +47,8 @@ fun Route.kbffProxyRoutes(
                     return@handle
                 }
 
-                val session = call.requireAuthenticatedSession() ?: return@handle
-                val currentSession = ensureValidSession(call, session, oidcService)
+                val session = call.requireAuthenticatedSession(requireUnexpiredAccessToken = false) ?: return@handle
+                val currentSession = ensureValidSession(call, session, oidcService) ?: return@handle
 
                 val targetUrl = buildTargetUrl(endpoint.targetUrl, call)
                 if (targetUrl == null) {
@@ -118,30 +119,51 @@ private suspend fun ensureValidSession(
     session: KbffSession,
     oidcService: OidcService,
     window: Int = 10000,
-): KbffSession {
-    var currentSession = session
-
-    val expiresAt = currentSession.expiresAt
-    if (expiresAt != null && expiresAt < System.currentTimeMillis() + window) {
-        val refreshToken = currentSession.refreshToken
-        if (refreshToken != null) {
-            logger.info("Access token expired or about to expire, attempting refresh")
-            val refreshedSession = oidcService.refreshTokens(refreshToken, currentSession).fold(
-                ifLeft = { error ->
-                    logger.error("Token refresh failed during proxy request: {}", error.message)
-                    null
-                },
-                ifRight = { session -> session }
-            )
-            if (refreshedSession != null) {
-                call.sessions.set(refreshedSession)
-                currentSession = refreshedSession
-            }
-        } else {
-            logger.warn("Access token expired and no refresh token available")
-        }
+): KbffSession? {
+    val now = System.currentTimeMillis()
+    val expiresAt = session.expiresAt
+    val mustRefresh = expiresAt == null || expiresAt <= now + window
+    if (!mustRefresh) {
+        val activeSession = session.copy(lastAccessedAt = now)
+        call.sessions.set(activeSession)
+        return activeSession
     }
-    return currentSession
+
+    val refreshToken = session.refreshToken
+    if (refreshToken.isNullOrBlank()) {
+        logger.warn("Access token expired and no refresh token is available")
+        call.sessions.clear<KbffSession>()
+        call.respondUnauthorized()
+        return null
+    }
+
+    logger.info("Access token expired or about to expire, attempting refresh")
+    val refreshedSession = try {
+        oidcService.refreshTokens(refreshToken, session).fold(
+            ifLeft = { error ->
+                logger.error("Token refresh failed during proxy request: {}", error.message)
+                null
+            },
+            ifRight = { it }
+        )
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        logger.error("Token refresh failed during proxy request", error)
+        null
+    }
+    if (
+        refreshedSession == null || refreshedSession.accessToken.isNullOrBlank() ||
+        refreshedSession.expiresAt == null || refreshedSession.expiresAt <= now
+    ) {
+        call.sessions.clear<KbffSession>()
+        call.respondUnauthorized()
+        return null
+    }
+
+    val activeSession = refreshedSession.copy(lastAccessedAt = now)
+    call.sessions.set(activeSession)
+    return activeSession
 }
 
 /**

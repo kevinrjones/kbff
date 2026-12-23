@@ -1,7 +1,9 @@
 package com.knowledgespike.feature.kbff.presentation.route
 
+import arrow.core.left
 import arrow.core.right
 import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
+import com.knowledgespike.feature.kbff.domain.model.MetadataUnavailableError
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
 import com.knowledgespike.feature.kbff.domain.service.OidcService
 import io.ktor.client.*
@@ -22,6 +24,7 @@ import strikt.api.expectThat
 import strikt.assertions.isEqualTo
 import strikt.assertions.isNotNull
 import java.io.IOException
+import kotlin.test.assertEquals
 
 class KbffProxyRoutesTest {
 
@@ -68,7 +71,7 @@ class KbffProxyRoutesTest {
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
-                        override fun deserialize(text: String): KbffSession = session
+                        override fun deserialize(text: String): KbffSession = session.asActiveTestSession()
                         override fun serialize(session: KbffSession): String = "mock-session"
                     }
                 }
@@ -121,7 +124,7 @@ class KbffProxyRoutesTest {
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
-                        override fun deserialize(text: String): KbffSession = session
+                        override fun deserialize(text: String): KbffSession = session.asActiveTestSession()
                         override fun serialize(session: KbffSession): String = "mock-session"
                     }
                 }
@@ -179,7 +182,7 @@ class KbffProxyRoutesTest {
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
-                        override fun deserialize(text: String): KbffSession = session
+                        override fun deserialize(text: String): KbffSession = session.asActiveTestSession()
                         override fun serialize(session: KbffSession): String = "mock-session"
                     }
                 }
@@ -235,7 +238,7 @@ class KbffProxyRoutesTest {
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
-                        override fun deserialize(text: String): KbffSession = session
+                        override fun deserialize(text: String): KbffSession = session.asActiveTestSession()
                         override fun serialize(session: KbffSession): String = "mock-session"
                     }
                 }
@@ -297,7 +300,7 @@ class KbffProxyRoutesTest {
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
-                        override fun deserialize(text: String): KbffSession = session
+                        override fun deserialize(text: String): KbffSession = session.asActiveTestSession()
                         override fun serialize(session: KbffSession): String = "mock-session"
                     }
                 }
@@ -358,7 +361,7 @@ class KbffProxyRoutesTest {
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
-                        override fun deserialize(text: String): KbffSession = session
+                        override fun deserialize(text: String): KbffSession = session.asActiveTestSession()
                         override fun serialize(session: KbffSession): String = "mock-session"
                     }
                 }
@@ -390,15 +393,18 @@ class KbffProxyRoutesTest {
             }
         }
 
+        val now = System.currentTimeMillis()
         val expiredSession = KbffSession(
             sessionId = "sid",
             accessToken = "expired-token",
             refreshToken = "refresh-token",
-            expiresAt = System.currentTimeMillis() - 5000 // Expired
+            expiresAt = now - 5000,
+            createdAt = now,
+            lastAccessedAt = now
         )
         val refreshedSession = expiredSession.copy(
             accessToken = "new-token",
-            expiresAt = System.currentTimeMillis() + 100000
+            expiresAt = now + 100000
         )
 
         coEvery { oidcService.refreshTokens("refresh-token", any()) } returns refreshedSession.right()
@@ -444,6 +450,56 @@ class KbffProxyRoutesTest {
     }
 
     @Test
+    fun `expired access token is not forwarded when refresh fails`() = testApplication {
+        val now = System.currentTimeMillis()
+        val session = KbffSession(
+            sessionId = "expired-session",
+            accessToken = "expired-access-token",
+            refreshToken = "refresh-token",
+            expiresAt = now - 1,
+            createdAt = now,
+            lastAccessedAt = now
+        )
+        val oidcService = mockk<OidcService>()
+        coEvery { oidcService.refreshTokens("refresh-token", any()) } returns
+            MetadataUnavailableError("provider unavailable").left()
+        val config = KbffConfiguration().apply {
+            proxy {
+                endpoint("/api", "https://downstream.com/api")
+            }
+            security {
+                enableCsrf = false
+            }
+        }
+        var upstreamHits = 0
+        val httpClient = HttpClient(MockEngine {
+            upstreamHits += 1
+            respond("unexpected")
+        })
+
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = object : SessionSerializer<KbffSession> {
+                        override fun deserialize(text: String): KbffSession = session
+                        override fun serialize(session: KbffSession): String = "mock-session"
+                    }
+                }
+            }
+            routing {
+                kbffProxyRoutes(config, httpClient, oidcService)
+            }
+        }
+
+        val response = client.get("/api/test") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+
+        assertEquals(HttpStatusCode.Unauthorized, response.status)
+        assertEquals(0, upstreamHits)
+    }
+
+    @Test
     fun `test proxy without CSRF header should fail for POST`() = testApplication {
         val oidcService = mockk<OidcService>()
         val config = KbffConfiguration().apply {
@@ -480,7 +536,7 @@ class KbffProxyRoutesTest {
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
-                        override fun deserialize(text: String): KbffSession = session
+                        override fun deserialize(text: String): KbffSession = session.asActiveTestSession()
                         override fun serialize(session: KbffSession): String = "mock-session"
                     }
                 }
@@ -534,7 +590,7 @@ class KbffProxyRoutesTest {
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
-                        override fun deserialize(text: String): KbffSession = session
+                        override fun deserialize(text: String): KbffSession = session.asActiveTestSession()
                         override fun serialize(session: KbffSession): String = "mock-session"
                     }
                 }
@@ -588,7 +644,7 @@ class KbffProxyRoutesTest {
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
-                        override fun deserialize(text: String): KbffSession = session
+                        override fun deserialize(text: String): KbffSession = session.asActiveTestSession()
                         override fun serialize(session: KbffSession): String = "mock-session"
                     }
                 }
@@ -660,7 +716,7 @@ class KbffProxyRoutesTest {
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
-                        override fun deserialize(text: String): KbffSession = session
+                        override fun deserialize(text: String): KbffSession = session.asActiveTestSession()
                         override fun serialize(session: KbffSession): String = "mock-session"
                     }
                 }
@@ -722,7 +778,7 @@ class KbffProxyRoutesTest {
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
-                        override fun deserialize(text: String): KbffSession = session
+                        override fun deserialize(text: String): KbffSession = session.asActiveTestSession()
                         override fun serialize(session: KbffSession): String = "mock-session"
                     }
                 }
@@ -782,7 +838,7 @@ class KbffProxyRoutesTest {
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
-                        override fun deserialize(text: String): KbffSession = session
+                        override fun deserialize(text: String): KbffSession = session.asActiveTestSession()
                         override fun serialize(session: KbffSession): String = "mock-session"
                     }
                 }
@@ -800,4 +856,13 @@ class KbffProxyRoutesTest {
     }
 
 
+}
+
+private fun KbffSession.asActiveTestSession(): KbffSession {
+    val now = System.currentTimeMillis()
+    return copy(
+        expiresAt = expiresAt ?: now + 60_000,
+        createdAt = createdAt ?: now,
+        lastAccessedAt = lastAccessedAt ?: now
+    )
 }

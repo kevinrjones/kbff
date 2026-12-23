@@ -75,18 +75,32 @@ private fun isCallbackUrl(returnUrl: String, callbackPath: String): Boolean {
     }.getOrDefault(false)
 }
 
-internal suspend fun ApplicationCall.requireAuthenticatedSession(): KbffSession? {
+internal suspend fun ApplicationCall.requireAuthenticatedSession(
+    requireUnexpiredAccessToken: Boolean = true
+): KbffSession? {
     val session = sessions.get<KbffSession>()
     val hasServerSideSession = try {
         sessionId<KbffSession>() != null
     } catch (_: IllegalStateException) {
         false
     }
-    if (session?.accessToken.isNullOrBlank() || !hasServerSideSession) {
+    if (session == null || !hasServerSideSession) {
         respondUnauthorized()
         return null
     }
-    return session
+
+    val now = System.currentTimeMillis()
+    val invalidSession = session.isExpired(now) ||
+        session.accessToken.isNullOrBlank() ||
+        (requireUnexpiredAccessToken && (session.expiresAt == null || session.expiresAt <= now))
+    if (invalidSession) {
+        sessions.clear<KbffSession>()
+        respondUnauthorized()
+        return null
+    }
+    val activeSession = session.copy(lastAccessedAt = now)
+    sessions.set(activeSession)
+    return activeSession
 }
 
 internal suspend fun ApplicationCall.respondUnauthorized() {

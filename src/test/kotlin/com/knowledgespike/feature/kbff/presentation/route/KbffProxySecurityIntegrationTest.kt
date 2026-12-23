@@ -452,11 +452,16 @@ class KbffProxySecurityIntegrationTest {
         }
     }
 
-    private fun authenticatedSession() = KbffSession(
-        sessionId = "integration-session",
-        accessToken = "session-access-token",
-        expiresAt = System.currentTimeMillis() + 60_000
-    )
+    private fun authenticatedSession(): KbffSession {
+        val now = System.currentTimeMillis()
+        return KbffSession(
+            sessionId = "integration-session",
+            accessToken = "session-access-token",
+            expiresAt = now + 60_000,
+            createdAt = now,
+            lastAccessedAt = now
+        )
+    }
 
     private fun sessionSerializer(session: KbffSession) = object : SessionSerializer<KbffSession> {
         override fun deserialize(text: String): KbffSession = session

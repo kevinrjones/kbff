@@ -2,6 +2,7 @@ package com.knowledgespike.feature.kbff.presentation.auth
 
 import com.knowledgespike.feature.kbff.domain.model.KbffClaim
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import com.knowledgespike.feature.kbff.domain.model.isExpired
 import com.knowledgespike.feature.kbff.presentation.route.normalizeReturnUrl
 import io.ktor.http.*
 import io.ktor.server.application.*
@@ -331,6 +332,19 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
             return
         }
 
+        val tokenExpiresAt = session.expiresAt
+        if (
+            session.isExpired() || session.accessToken.isNullOrBlank() || tokenExpiresAt == null ||
+            tokenExpiresAt <= System.currentTimeMillis()
+        ) {
+            context.call.sessions.clear<KbffSession>()
+            context.challenge("kbff-oidc", AuthenticationFailedCause.InvalidCredentials) { challenge, _ ->
+                challengeFunction(context.call)
+                challenge.complete()
+            }
+            return
+        }
+
         val principal = validate(context.call, session)
         if (principal == null) {
             context.challenge("kbff-oidc", AuthenticationFailedCause.InvalidCredentials) { challenge, _ ->
@@ -340,6 +354,7 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
             return
         }
 
+        context.call.sessions.set(session.copy(lastAccessedAt = System.currentTimeMillis()))
         context.principal(principal)
     }
 }

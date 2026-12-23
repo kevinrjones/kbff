@@ -134,22 +134,22 @@ Dependencies:
 ### Workstream 6: Session Lifetime and Fixation (High)
 
 #### Objective
-- [ ] Limit session lifetime and prevent reuse of a pre-authentication session identifier.
+- [x] Limit session lifetime and prevent reuse of a pre-authentication session identifier.
 
 #### Affected files
-- [ ] `presentation/auth/KbffOidcAuthenticationProvider.kt`, session storage, auth routes, and their tests.
+- [x] `presentation/auth/KbffOidcAuthenticationProvider.kt`, session storage, auth routes, and their tests.
 
 #### Implementation steps
-- [ ] Enforce server-side idle and absolute session expiry.
-- [ ] Define and enforce token expiry, refresh, and revocation behavior for protected routes.
-- [ ] Rotate the transport identifier and invalidate the old record when authentication succeeds, as required by Workstream 1.
+- [x] Enforce server-side idle and absolute session expiry.
+- [x] Define and enforce token expiry, refresh, and local revocation behavior for protected routes.
+- [x] Rotate the transport identifier and invalidate the old record when authentication succeeds, as required by Workstream 1.
 
 #### Test updates
-- [ ] Reject idle-expired, absolute-expired, and otherwise invalid sessions; test token expiry and refresh behavior.
-- [ ] Verify that the pre-login transport identifier cannot access the authenticated session after rotation.
+- [x] Reject idle-expired, absolute-expired, and otherwise invalid sessions; test token expiry and refresh behavior.
+- [x] Verify that the pre-login transport identifier cannot access the authenticated session after rotation.
 
 #### Done criteria
-- [ ] Expired or invalidated sessions cannot authenticate requests, and successful login does not retain the pre-login transport identifier.
+- [x] Expired or invalidated sessions cannot authenticate requests, and successful login does not retain the pre-login transport identifier.
 
 ### Workstream 7: Authenticated Response Caching (High)
 
@@ -385,7 +385,7 @@ Dependencies:
 - [ ] Review finding 3 -> Workstream 3 -> path boundary and query collision evidence.
 - [ ] Review finding 4 -> Workstream 4 -> ID-token and nonce rejection evidence.
 - [x] Review finding 5 -> Workstream 5 -> local logout under provider failure evidence.
-- [ ] Review finding 6 -> Workstream 6 -> session expiry and transport identifier rotation evidence.
+- [x] Review finding 6 -> Workstream 6 -> session expiry and transport identifier rotation evidence.
 - [ ] Review finding 7 -> Workstream 7 -> authenticated cache isolation evidence.
 - [ ] Review finding 8 -> Workstream 8 -> resolved dependency scan and upgrade evidence.
 - [ ] Review finding 9 -> Workstream 9 -> bounded session and proxy resource evidence.

@@ -187,9 +187,13 @@ class KbffOidcAuthenticationProviderTest {
 
     @Test
     fun `returns principal when session contains access token`() = testApplication {
+        val now = System.currentTimeMillis()
         val session = KbffSession(
             sessionId = "sid-1",
             accessToken = "access-token",
+            expiresAt = now + 60_000,
+            createdAt = now,
+            lastAccessedAt = now,
             claims = listOf(
                 KbffClaim("name", "Jane Doe"),
                 KbffClaim("email", "jane@example.com")
@@ -226,6 +230,109 @@ class KbffOidcAuthenticationProviderTest {
 
         assertEquals(HttpStatusCode.OK, response.status)
         assertTrue(response.bodyAsText().contains("Jane Doe:jane@example.com"))
+    }
+
+    @Test
+    fun `expired access token cannot authenticate`() = testApplication {
+        val now = System.currentTimeMillis()
+        val session = KbffSession(
+            sessionId = "expired-session",
+            accessToken = "expired-access-token",
+            expiresAt = now - 1,
+            createdAt = now,
+            lastAccessedAt = now
+        )
+        val storage = InMemoryKbffSessionStorage()
+
+        application {
+            install(Authentication) {
+                kbffOidc("kbff")
+            }
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage)
+            }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(session)
+                    call.respond("ok")
+                }
+                authenticate("kbff") {
+                    get("/user") {
+                        call.respond("authenticated")
+                    }
+                }
+            }
+        }
+
+        val client = createClient { followRedirects = false }
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val response = client.get("/user") {
+            header(HttpHeaders.Cookie, sessionCookie)
+        }
+
+        assertEquals(HttpStatusCode.Found, response.status)
+        assertTrue(response.headers[HttpHeaders.Location].orEmpty().contains("/bff/login"))
+    }
+
+    @Test
+    fun `idle absolute and missing token expiry sessions cannot authenticate`() = testApplication {
+        val now = System.currentTimeMillis()
+        val sessions = mapOf(
+            "idle" to KbffSession(
+                sessionId = "idle-session",
+                accessToken = "access-token",
+                expiresAt = now + 60_000,
+                createdAt = now - 1_000,
+                lastAccessedAt = now - KbffSession.IDLE_TIMEOUT_MILLIS - 1
+            ),
+            "absolute" to KbffSession(
+                sessionId = "absolute-session",
+                accessToken = "access-token",
+                expiresAt = now + 60_000,
+                createdAt = now - KbffSession.ABSOLUTE_TIMEOUT_MILLIS - 1,
+                lastAccessedAt = now - 1_000
+            ),
+            "missing-token-expiry" to KbffSession(
+                sessionId = "missing-expiry-session",
+                accessToken = "access-token",
+                createdAt = now,
+                lastAccessedAt = now
+            )
+        )
+        val storage = InMemoryKbffSessionStorage()
+
+        application {
+            install(Authentication) {
+                kbffOidc("kbff")
+            }
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage)
+            }
+            routing {
+                sessions.forEach { (name, session) ->
+                    get("/seed/$name") {
+                        call.sessions.set(session)
+                        call.respond("ok")
+                    }
+                }
+                authenticate("kbff") {
+                    get("/user") {
+                        call.respond("authenticated")
+                    }
+                }
+            }
+        }
+
+        val client = createClient { followRedirects = false }
+        sessions.keys.forEach { name ->
+            val sessionCookie = client.get("/seed/$name").headers[HttpHeaders.SetCookie]!!
+                .substringBefore(";")
+            val response = client.get("/user") {
+                header(HttpHeaders.Cookie, sessionCookie)
+            }
+
+            assertEquals(HttpStatusCode.Found, response.status, "$name-expired session must be rejected")
+        }
     }
 
     @Test
