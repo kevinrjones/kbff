@@ -172,7 +172,7 @@ class KbffAuthRoutesTest {
             }
             routing {
                 get("/seed-session") {
-                    call.sessions.set(initialSession)
+                    call.sessions.set(initialSession.asActiveTestSession())
                     call.respondText("ok")
                 }
                 kbffAuthRoutes(oidcService, config, sessionStorage = storage)
@@ -210,7 +210,7 @@ class KbffAuthRoutesTest {
             }
             routing {
                 get("/seed-session") {
-                    call.sessions.set(session)
+                    call.sessions.set(session.asActiveTestSession())
                     call.respondText("ok")
                 }
                 kbffAuthRoutes(oidcService, config, sessionStorage = storage)
@@ -252,7 +252,7 @@ class KbffAuthRoutesTest {
             }
             routing {
                 get("/seed-session") {
-                    call.sessions.set(session)
+                    call.sessions.set(session.asActiveTestSession())
                     call.respondText("ok")
                 }
                 get("/session-probe") {
@@ -391,7 +391,7 @@ class KbffAuthRoutesTest {
             }
             routing {
                 get("/seed-session") {
-                    call.sessions.set(initialSession)
+                    call.sessions.set(initialSession.asActiveTestSession())
                     call.respondText("ok")
                 }
                 kbffAuthRoutes(oidcService, config, sessionStorage = storage)
@@ -441,7 +441,7 @@ class KbffAuthRoutesTest {
             }
             routing {
                 get("/seed-session") {
-                    call.sessions.set(initialSession)
+                    call.sessions.set(initialSession.asActiveTestSession())
                     call.respondText("ok")
                 }
                 kbffAuthRoutes(oidcService, config, sessionStorage = storage)
@@ -503,7 +503,7 @@ class KbffAuthRoutesTest {
             }
             routing {
                 get("/seed-session") {
-                    call.sessions.set(session)
+                    call.sessions.set(session.asActiveTestSession())
                     call.respondText("ok")
                 }
                 kbffAuthRoutes(oidcService, config, sessionStorage = storage)
@@ -587,7 +587,7 @@ class KbffAuthRoutesTest {
             }
             routing {
                 get("/seed-session") {
-                    call.sessions.set(session)
+                    call.sessions.set(session.asActiveTestSession())
                     call.respondText("ok")
                 }
                 kbffAuthRoutes(oidcService, config, sessionStorage = storage)
@@ -630,7 +630,7 @@ class KbffAuthRoutesTest {
             }
             routing {
                 get("/seed-session") {
-                    call.sessions.set(session)
+                    call.sessions.set(session.asActiveTestSession())
                     call.respondText("ok")
                 }
                 kbffAuthRoutes(oidcService, config, sessionStorage = storage)
@@ -671,7 +671,7 @@ class KbffAuthRoutesTest {
             }
             routing {
                 get("/seed-session") {
-                    call.sessions.set(session)
+                    call.sessions.set(session.asActiveTestSession())
                     call.respondText("ok")
                 }
                 kbffAuthRoutes(oidcService, config, sessionStorage = storage)
@@ -721,7 +721,7 @@ class KbffAuthRoutesTest {
             }
             routing {
                 get("/seed-session") {
-                    call.sessions.set(session)
+                    call.sessions.set(session.asActiveTestSession())
                     call.respondText("ok")
                 }
                 kbffAuthRoutes(oidcService, config, sessionStorage = storage)
@@ -742,4 +742,13 @@ class KbffAuthRoutesTest {
         expectThat(response.headers[HttpHeaders.Location]).isEqualTo("https://auth.com/logout")
         assertEquals(HttpStatusCode.Unauthorized, userResponse.status)
     }
+}
+
+private fun KbffSession.asActiveTestSession(): KbffSession {
+    val now = System.currentTimeMillis()
+    return copy(
+        expiresAt = expiresAt ?: now + 60_000,
+        createdAt = createdAt ?: now,
+        lastAccessedAt = lastAccessedAt ?: now
+    )
 }
