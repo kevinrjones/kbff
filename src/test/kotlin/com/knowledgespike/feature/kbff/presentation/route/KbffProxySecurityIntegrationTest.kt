@@ -5,6 +5,7 @@ import com.knowledgespike.feature.kbff.domain.model.KbffSession
 import com.knowledgespike.feature.kbff.domain.service.OidcService
 import com.sun.net.httpserver.HttpsConfigurator
 import com.sun.net.httpserver.HttpsServer
+import com.sun.net.httpserver.HttpServer
 import io.ktor.client.*
 import io.ktor.client.engine.cio.*
 import io.ktor.client.plugins.*
@@ -42,6 +43,146 @@ class KbffProxySecurityIntegrationTest {
         override suspend fun write(id: String, value: String) = Unit
 
         override suspend fun invalidate(id: String) = Unit
+    }
+
+    @Test
+    fun `query proxy parameter cannot escape configured upstream base path`() = testApplication {
+        val normalizedPath = AtomicReference("")
+        val forwardedQuery = AtomicReference("")
+        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/") { exchange ->
+                val path = exchange.requestURI.normalize().path
+                normalizedPath.set(path)
+                forwardedQuery.set(exchange.requestURI.rawQuery.orEmpty())
+                val response = path.toByteArray()
+                exchange.sendResponseHeaders(HttpStatusCode.OK.value, response.size.toLong())
+                exchange.responseBody.use { it.write(response) }
+            }
+            start()
+        }
+        val suppliedClient = HttpClient(CIO)
+        val configuration = proxyConfiguration("http://127.0.0.1:${upstream.address.port}/api")
+        val session = authenticatedSession()
+
+        try {
+            application {
+                install(Sessions) {
+                    cookie<KbffSession>("KBFF_SESSION", StaticSessionStorage) {
+                        serializer = sessionSerializer(session)
+                    }
+                }
+                routing {
+                    kbffProxyRoutes(configuration, suppliedClient, mockk<OidcService>())
+                }
+            }
+
+            val response = client.get("/api/safe?proxy=../admin&proxy=../../private&tag=one&tag=two") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+            }
+
+            assertEquals(HttpStatusCode.OK, response.status)
+            assertEquals("/api/safe", normalizedPath.get())
+            assertEquals(
+                listOf("../admin", "../../private"),
+                parseQueryString(forwardedQuery.get()).getAll("proxy")
+            )
+            assertEquals(listOf("one", "two"), parseQueryString(forwardedQuery.get()).getAll("tag"))
+
+            val encodedPathResponse = client.get("/api/safe%20name?tag=one&tag=two") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+            }
+            assertEquals(HttpStatusCode.OK, encodedPathResponse.status)
+            assertEquals("/api/safe name", normalizedPath.get())
+            assertEquals(listOf("one", "two"), parseQueryString(forwardedQuery.get()).getAll("tag"))
+        } finally {
+            suppliedClient.close()
+            upstream.stop(0)
+        }
+    }
+
+    @Test
+    fun `proxy rejects encoded dot segments before contacting upstream`() = testApplication {
+        val upstreamHits = AtomicReference(0)
+        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/") { exchange ->
+                upstreamHits.updateAndGet { it + 1 }
+                val response = exchange.requestURI.normalize().path.toByteArray()
+                exchange.sendResponseHeaders(HttpStatusCode.OK.value, response.size.toLong())
+                exchange.responseBody.use { it.write(response) }
+            }
+            start()
+        }
+        val suppliedClient = HttpClient(CIO)
+        val configuration = proxyConfiguration("http://127.0.0.1:${upstream.address.port}/api")
+        val session = authenticatedSession()
+
+        try {
+            application {
+                install(Sessions) {
+                    cookie<KbffSession>("KBFF_SESSION", StaticSessionStorage) {
+                        serializer = sessionSerializer(session)
+                    }
+                }
+                routing {
+                    kbffProxyRoutes(configuration, suppliedClient, mockk<OidcService>())
+                }
+            }
+
+            val response = client.get("/api/%2e%2e/admin") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+            }
+
+            assertEquals(HttpStatusCode.BadRequest, response.status)
+            assertEquals(0, upstreamHits.get())
+        } finally {
+            suppliedClient.close()
+            upstream.stop(0)
+        }
+    }
+
+    @Test
+    fun `proxy rejects encoded separators and double encoded segments`() = testApplication {
+        val upstreamHits = AtomicReference(0)
+        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/") { exchange ->
+                upstreamHits.updateAndGet { it + 1 }
+                val response = exchange.requestURI.normalize().path.toByteArray()
+                exchange.sendResponseHeaders(HttpStatusCode.OK.value, response.size.toLong())
+                exchange.responseBody.use { it.write(response) }
+            }
+            start()
+        }
+        val suppliedClient = HttpClient(CIO)
+        val configuration = proxyConfiguration("http://127.0.0.1:${upstream.address.port}/api")
+        val session = authenticatedSession()
+
+        try {
+            application {
+                install(Sessions) {
+                    cookie<KbffSession>("KBFF_SESSION", StaticSessionStorage) {
+                        serializer = sessionSerializer(session)
+                    }
+                }
+                routing {
+                    kbffProxyRoutes(configuration, suppliedClient, mockk<OidcService>())
+                }
+            }
+
+            listOf(
+                "/api/safe%2Fadmin",
+                "/api/safe%5Cadmin",
+                "/api/%252e%252e/admin"
+            ).forEach { path ->
+                val response = client.get(path) {
+                    header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+                }
+                assertEquals(HttpStatusCode.BadRequest, response.status, path)
+            }
+            assertEquals(0, upstreamHits.get())
+        } finally {
+            suppliedClient.close()
+            upstream.stop(0)
+        }
     }
 
     @Test

@@ -50,6 +50,10 @@ fun Route.kbffProxyRoutes(
                 val currentSession = ensureValidSession(call, session, oidcService)
 
                 val targetUrl = buildTargetUrl(endpoint.targetUrl, call)
+                if (targetUrl == null) {
+                    call.respond(HttpStatusCode.BadRequest, "Invalid proxy path")
+                    return@handle
+                }
 
                 val trustedHosts = configuration.proxy.endpoints.mapNotNull {
                     try {
@@ -141,18 +145,18 @@ private suspend fun ensureValidSession(
 }
 
 /**
- * Builds a target URL based on the provided base URL and request details from the ApplicationCall.
+ * Builds a target URL from the configured upstream base and captured proxy path segments.
  *
- * Combines the base URL with the path and query parameters extracted from the ApplicationCall.
- * If the "proxy" parameter is present in the call, its values will be joined and appended to the base URL's path.
- * Additionally, all query parameters from the request are appended to the URL.
+ * Query parameters are copied separately and cannot change the path. Unsafe path segments are rejected.
  *
  * @param targetBaseUrl The base URL to which the proxy path and query parameters will be appended.
- * @param call The ApplicationCall containing the incoming HTTP request details, including path and query parameters.
- * @return A constructed Url object representing the combined target URL.
+ * @param call The routing call containing the incoming path and query parameters.
+ * @return The constructed target URL, or null if a path segment is unsafe.
  */
-private fun buildTargetUrl(targetBaseUrl: String, call: ApplicationCall): Url {
-    val remainingPath = (call.parameters.getAll("proxy")?.joinToString("/") ?: "").encodeURLPath()
+private fun buildTargetUrl(targetBaseUrl: String, call: RoutingCall): Url? {
+    val pathSegments = call.pathParameters.getAll("proxy").orEmpty()
+    if (pathSegments.any { !it.isSafeProxyPathSegment() }) return null
+    val remainingPath = pathSegments.joinToString("/") { it.encodeURLPathPart() }
 
     return URLBuilder(targetBaseUrl).apply {
         if (remainingPath.isNotEmpty()) {
@@ -163,6 +167,15 @@ private fun buildTargetUrl(targetBaseUrl: String, call: ApplicationCall): Url {
         parameters.appendAll(call.request.queryParameters)
     }.build()
 }
+
+private fun String.isSafeProxyPathSegment(): Boolean =
+    isNotEmpty() &&
+        this != "." &&
+        this != ".." &&
+        '/' !in this &&
+        '\\' !in this &&
+        '%' !in this &&
+        none(Char::isISOControl)
 
 /**
  * Executes a proxy request by forwarding the incoming `ApplicationCall` to the specified target URL,

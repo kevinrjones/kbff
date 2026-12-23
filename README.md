@@ -135,6 +135,11 @@ The proxy forwards only these end-to-end request headers: `Accept`, `Accept-Char
 
 The proxy uses a separate client over the supplied client's HTTP engine. It does not use that client's plugins or default request headers. This prevents a client cookie jar, authentication plugin, or default credential from adding headers to a proxied request. Engine settings, such as TLS trust, still apply. Client plugins, including `HttpTimeout`, do not carry over; configure engine-level timeout limits until proxy-specific timeout settings are available. The proxy does not follow upstream redirects. Configure each proxy endpoint to the final upstream URL and do not rely on client-level redirect or authentication plugins. A custom engine must not add credentials or follow redirects itself. The application owns the supplied client and must close it with the application lifecycle.
 
+### Proxy Path Boundaries
+The proxy adds only path segments captured by its route to the configured upstream path. Query values do not change the path. A query parameter named `proxy`, including repeated values, stays in the query string.
+
+The proxy rejects dot segments, embedded slash or backslash characters, control characters, and path segments that still contain `%` after route decoding. This blocks ambiguous and double-encoded path syntax. The proxy encodes each accepted segment separately. Use normal path segments. Safe encoded characters, such as a space, are encoded again before the request is sent upstream.
+
 ### Security Headers
 The `installKbffSecurityHeaders(config)` helper sets up:
 - **HSTS** (if enabled in config)
