@@ -2,6 +2,7 @@ package com.knowledgespike.feature.kbff.domain.service
 
 import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import com.knowledgespike.feature.kbff.domain.model.OidcClientAuthenticationMethod
 import com.knowledgespike.feature.kbff.domain.model.MetadataUnavailableError
 import arrow.core.Either
 import io.ktor.client.*
@@ -11,6 +12,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Test
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.core.read.ListAppender
+import org.slf4j.LoggerFactory
 import strikt.api.expectThat
 import strikt.assertions.*
 import strikt.assertions.hasLength
@@ -266,6 +270,7 @@ class OidcServiceTest {
                 authority = "https://auth.example.com"
                 clientId = "test-client"
                 clientSecret = ""
+                clientAuthenticationMethod = OidcClientAuthenticationMethod.NONE
                 redirectUri = "https://app.example.com/callback"
                 postLogoutRedirectUri = "https://app.example.com/logout-callback"
             }
@@ -281,7 +286,90 @@ class OidcServiceTest {
     }
 
     @Test
-    fun `test token exchange retries without secret when invalid client is returned`(): Unit = runBlocking {
+    fun `explicit public-client configuration is used without a client secret`(): Unit = runBlocking {
+        var tokenRequestCount = 0
+        val mockEngine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(
+                    metadataResponse,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/token" -> {
+                    tokenRequestCount += 1
+                    expectThat(request.headers[HttpHeaders.Authorization]).isEqualTo(null)
+                    respond(
+                        buildJsonObject {
+                            put("access_token", "access-token")
+                            put("token_type", "Bearer")
+                            put("expires_in", 3600)
+                        }.toString(),
+                        HttpStatusCode.OK,
+                        headersOf(HttpHeaders.ContentType, "application/json")
+                    )
+                }
+
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        }
+        val config = KbffConfiguration().apply {
+            oidc {
+                authority = "https://auth.example.com"
+                clientId = "test-client"
+                clientAuthenticationMethod = OidcClientAuthenticationMethod.NONE
+                redirectUri = "https://app.example.com/callback"
+            }
+        }
+        val service = OidcService(HttpClient(mockEngine), config)
+
+        val result = service.exchangeCodeForTokens(
+            "code123",
+            service.generateCodeVerifier(),
+            KbffSession(sessionId = "login-session", nonce = "expected-nonce")
+        )
+
+        expectThat(tokenRequestCount).isEqualTo(1)
+        assertTrue(result is Either.Left<*>)
+    }
+
+    @Test
+    fun `provider error details are not written to logs`(): Unit = runBlocking {
+        val secretDetail = "provider-error-secret-sentinel"
+        val mockEngine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(
+                    metadataResponse,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/token" -> respond(
+                    """{"error":"invalid_client","error_description":"$secretDetail"}""",
+                    HttpStatusCode.Unauthorized,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        }
+        val service = createService(mockEngine)
+        val logger = LoggerFactory.getLogger(OidcService::class.java) as Logger
+        val logAppender = ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>().apply { start() }
+        logger.addAppender(logAppender)
+
+        try {
+            service.exchangeCodeForTokens(
+                "code123",
+                service.generateCodeVerifier(),
+                KbffSession(sessionId = "login-session", nonce = "nonce")
+            )
+        } finally {
+            logger.detachAppender(logAppender)
+        }
+
+        assertTrue(logAppender.list.none { it.formattedMessage.contains(secretDetail) })
+    }
+
+    @Test
+    fun `confidential token exchange does not retry as a public client`(): Unit = runBlocking {
         var tokenRequestCount = 0
         val mockEngine = MockEngine { request ->
             when (request.url.encodedPath) {
@@ -321,8 +409,41 @@ class OidcServiceTest {
             KbffSession(sessionId = "login-session", nonce = "expected-nonce")
         )
 
-        expectThat(tokenRequestCount).isEqualTo(2)
+        expectThat(tokenRequestCount).isEqualTo(1)
         assertTrue(sessionResult is Either.Left<*>)
+    }
+
+    @Test
+    fun `confidential refresh does not retry without authentication`(): Unit = runBlocking {
+        var tokenRequestCount = 0
+        val mockEngine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(
+                    metadataResponse,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/token" -> {
+                    tokenRequestCount += 1
+                    expectThat(request.headers[HttpHeaders.Authorization]).isNotNull()
+                    respond(
+                        "{\"error\":\"invalid_client\"}",
+                        HttpStatusCode.Unauthorized,
+                        headersOf(HttpHeaders.ContentType, "application/json")
+                    )
+                }
+
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        }
+        val service = createService(mockEngine)
+        val result = service.refreshTokens(
+            "refresh-token",
+            KbffSession(sessionId = "refresh-session", refreshToken = "refresh-token")
+        )
+
+        expectThat(tokenRequestCount).isEqualTo(1)
+        assertTrue(result is Either.Left<*>)
     }
     @Test
     fun `test getUserInfoClaims returns claims`(): Unit = runBlocking {

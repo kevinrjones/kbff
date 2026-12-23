@@ -36,8 +36,11 @@ dependencies {
 
 Configure the library using the `KbffConfiguration` DSL:
 
+The example below is for local development. Do not set `isProduction = false` in a deployed application. Production OIDC and proxy endpoints must use HTTPS.
+
 ```kotlin
 val kbffConfig = KbffConfiguration().apply {
+    environment(isProduction = false) // Local development only
     oidc {
         authority = "https://your-idp.com/realms/your-realm"
         clientId = "your-client-id"
@@ -48,7 +51,11 @@ val kbffConfig = KbffConfiguration().apply {
     }
     proxy {
         // Map local path to downstream service
-        endpoint("/api", "https://downstream-service.com/api/v1")
+        endpoint(
+            "/api",
+            "https://downstream-service.com/api/v1",
+            safeMethods = setOf("GET", "HEAD", "OPTIONS")
+        )
     }
     security {
         enableCsrf = true
@@ -84,7 +91,7 @@ fun Application.module() {
         cookie<KbffSession>("BFF_SESSION", kbffSessionStorage) {
             cookie.path = "/"
             cookie.httpOnly = true
-            cookie.secure = true
+            cookie.secure = kbffConfig.isProduction
             cookie.extensions["SameSite"] = "Lax"
         }
     }
@@ -116,6 +123,10 @@ fun Application.module() {
 
 `InMemoryKbffSessionStorage` is for local development and tests. Use a durable, shared `KbffSessionStorage` implementation in production, especially when you run more than one application instance. Pass the same storage instance to the session cookie and `kbffAuthRoutes`.
 
+Login state, nonce, and PKCE verifier are stored separately from the user's session. The login flow uses an opaque, HTTP-only `KBFF_LOGIN_BINDING` cookie (the production name has the `__Host-` prefix). A production `KbffSessionStorage` must implement `consume` as an atomic read-and-delete operation across application instances. Stores without atomic consumption reject login callbacks.
+
+The in-memory store holds up to 2,000 sessions, with a 32 KiB limit for each serialized session. It removes idle sessions after 30 minutes and all sessions after 8 hours. When it reaches capacity, it rejects new sessions until expired records are removed.
+
 KBFF expires an authenticated session after 30 minutes without activity or 8 hours from login. It rejects missing or expired access-token expiry values. The proxy refreshes a token when it expires within 10 seconds; if refresh fails, the local session is cleared and the request is not sent upstream. Logout and refresh failure invalidate the local KBFF session, but do not call an OIDC provider's token-revocation endpoint. An already-issued access token may remain usable at an upstream until it expires or the provider revokes it.
 
 ## Built-in Endpoints
@@ -131,19 +142,37 @@ KBFF expires an authenticated session after 30 minutes without activity or 8 hou
 
 ### CSRF Protection
 When enabled, all `POST`, `PUT`, `DELETE`, and `PATCH` requests must include a CSRF header. By default, this header is `X-CSRF`.
+Send the current `csrfToken` from `/bff/user` in the configured header when calling `POST /bff/logout`. Do not put this token in a URL. GET logout is not supported.
+Proxy `GET`, `HEAD`, and `OPTIONS` methods are rejected unless the endpoint lists them in `safeMethods`. Only list methods that do not change state upstream.
+KBFF cannot know if a downstream `GET`, `HEAD`, or `OPTIONS` operation changes state. Test these operations from a different origin in each deployment before you list them as safe.
 
 ### OIDC Token Validation
-The first login succeeds only when the token response contains a valid ID token. KBFF checks the token signature, expiry, issuer from the discovery document, client audience, and the nonce stored for that login. A missing or invalid ID token, or a missing login nonce, stops the login. KBFF does not store tokens from that failed response in the session.
+The first login succeeds only when the token response contains a valid ID token. KBFF checks the token signature, expiry, issuer against the configured `authority`, client audience, and the nonce stored for that login. A missing or invalid ID token, or a missing login nonce, stops the login. KBFF does not store tokens from that failed response in the session.
 
-An ID token is optional in a refresh response. If the provider returns one, KBFF validates it. If the provider omits it, KBFF keeps the session's current ID token and claims. KBFF also keeps the current refresh token when the provider does not return a replacement. A refreshed identity is not yet compared with the original identity; see Workstream 11 in `docs/SECURITY-PLAN-2.md`.
+OIDC discovery and every configured provider endpoint must use HTTPS and the same origin as `authority`, unless the origin is listed in `allowedEndpointOrigins`. In non-production mode, explicitly allowed loopback HTTP origins are accepted for local testing. KBFF does not follow redirects for discovery, token, UserInfo, or JWKS requests. The JWKS response limit is 1 MiB.
+
+Add only exact origins to `allowedEndpointOrigins`, for example `https://keys.example.net` or `https://login.example.net:8443`. Do not add a path or a wildcard. Keep this list as short as possible.
+
+The default client authentication method is `CLIENT_SECRET_BASIC`. Set `clientAuthenticationMethod` to `CLIENT_SECRET_POST` if the provider requires a form secret. Set it to `NONE` only for a public client with no client secret. KBFF does not change the configured method after an authentication error.
+
+An ID token is optional in a refresh response. If the provider returns one, KBFF validates it and requires the same issuer, subject, and audience set as the existing session. If the provider omits it, KBFF keeps the session's current ID token and claims. KBFF also keeps the current refresh token when the provider does not return a replacement. UserInfo claims are accepted only when their `sub` matches the validated ID token.
 
 ### Authenticated Response Caching
 Successful `/bff/user` and proxy responses include `Cache-Control: no-store`. The proxy does not forward upstream cache directives. Configure shared caches to respect this policy; deployment-specific cache behavior still requires verification.
 
+### Browser-Visible Claims and Diagnostics
+`/bff/user` returns only claims listed in `security.exposedClaims`. The default list contains common profile and role claims. Provider claims that start with `bff:` are reserved and are not returned. KBFF returns fixed public authentication errors and does not log token values, callback state, or query strings.
+
+### Active Upstream Content
+The proxy serves HTML, XHTML, and SVG as downloads. It adds a sandbox content security policy and `X-Content-Type-Options: nosniff`. Verify these headers and browser behavior in the host deployment.
+
 ### Proxy Headers and Redirects
 The proxy forwards only these end-to-end request headers: `Accept`, `Accept-Encoding`, `Accept-Language`, `Cache-Control`, `Content-Encoding`, `Content-Language`, `Content-Type`, `If-Match`, `If-Modified-Since`, `If-None-Match`, `If-Range`, `If-Unmodified-Since`, `Range`, and `User-Agent`. It removes browser cookies, caller `Authorization`, CSRF, forwarding, identity, hop-by-hop, and `Connection`-nominated headers. It then sets one `Authorization: Bearer` header from the server-side session. The client frames the body and generates a valid `Content-Length` when it is known; it does not copy framing headers verbatim.
 
-The proxy uses a separate client over the supplied client's HTTP engine. It does not use that client's plugins or default request headers. This prevents a client cookie jar, authentication plugin, or default credential from adding headers to a proxied request. Engine settings, such as TLS trust, still apply. Client plugins, including `HttpTimeout`, do not carry over; configure engine-level timeout limits until proxy-specific timeout settings are available. The proxy does not follow upstream redirects. Configure each proxy endpoint to the final upstream URL and do not rely on client-level redirect or authentication plugins. A custom engine must not add credentials or follow redirects itself. The application owns the supplied client and must close it with the application lifecycle.
+The proxy uses a separate client over the supplied client's HTTP engine. It does not use that client's plugins or default request headers. This prevents a client cookie jar, authentication plugin, or default credential from adding headers to a proxied request. Engine settings, such as TLS trust, still apply. The proxy applies its own overall request timeout; configure engine-level connection and TLS timeouts as well. The proxy does not follow upstream redirects. Configure each proxy endpoint to the final upstream URL and do not rely on client-level redirect or authentication plugins. A custom engine must not add credentials or follow redirects itself. The application owns the supplied client and must close it with the application lifecycle.
+
+### Proxy Resource Limits
+The proxy allows at most 100 requests at a time. It returns `503` when all slots are in use. Each request has a 30-second time limit. The proxy streams response bodies in small chunks and allows up to 25 MiB per response. A larger declared response returns `413`. If a response without a declared size exceeds the limit after streaming starts, KBFF stops the transfer; the client may see a truncated response. Set `maxConcurrentRequests`, `requestTimeoutMillis`, and `maxResponseBytes` in the `proxy` configuration when you need different limits.
 
 ### Proxy Path Boundaries
 The proxy adds only path segments captured by its route to the configured upstream path. Query values do not change the path. A query parameter named `proxy`, including repeated values, stays in the query string.

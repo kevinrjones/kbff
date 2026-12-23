@@ -261,7 +261,7 @@ Returns information about the currently authenticated user.
   ```
 
 #### 7.4. Logout Endpoint (`/bff/logout`)
-Clears the local session and optionally redirects to the IdP's logout endpoint.
+Only `POST` is supported. Include the current session CSRF token in the configured CSRF header. Do not put the token in the URL. The route clears the local session and may redirect to the IdP's logout endpoint.
 - **Session Invalidation**: Clears the `kbff_session` cookie and server-side session data.
 - **OIDC Logout**: If `postLogoutRedirectUri` is configured in the OIDC settings, the BFF will redirect the user to the IdP's logout URL to terminate the global SSO session.
 
@@ -277,6 +277,7 @@ When you call `kbffProxyRoutes()`, the library sets up routes for each endpoint 
 - **Path Mapping**: A local path like `/api/poc` can be mapped to a remote URL like `https://api.example.com/poc`.
 - **Sub-path Handling**: Any path segments following the prefix are automatically appended to the target URL (e.g., `/api/poc/users` -> `https://api.example.com/poc/users`).
 - **Query Parameters**: All query parameters from the original request are preserved and forwarded.
+- **Safe Methods**: `GET`, `HEAD`, and `OPTIONS` are denied unless the proxy endpoint lists them in `safeMethods`. List only methods that do not change downstream state. Production OIDC and proxy endpoints must use HTTPS.
 
 #### 8.2. Token Injection
 For every proxied request, the BFF:

@@ -16,16 +16,16 @@ Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src
 ### Execution Order & Milestones
 
 - [x] Milestone 1 (Critical): Workstream 1 complete and verified.
-- [ ] Milestone 2 (High): Workstreams 2–9 complete and verified.
-- [ ] Milestone 3 (Medium): Workstreams 10–16 complete and verified.
-- [ ] Milestone 4 (Hardening): Workstream 17 complete and verified.
+- [ ] Milestone 2 (High): Workstreams 2–9 implementation is complete; deployment cache testing remains.
+- [ ] Milestone 3 (Medium): Workstreams 10–16 implementation is complete; host and browser verification remains.
+- [ ] Milestone 4 (Hardening): Workstream 17 implementation is complete; host safe-method verification remains.
 - [ ] Milestone 5 (Release Gate): all findings have evidence and are ready for release.
 
 Dependencies:
 
 - [x] Establish server-side session storage before relying on server-side expiry, rotation, invalidation, or one-time login transactions.
-- [ ] Coordinate proxy request-header, redirect, response-header, caching, and streaming changes so that each policy is tested together.
-- [ ] Coordinate ID-token validation, identity binding, and login transaction changes before signing off the authentication flow.
+- [x] Coordinate proxy request-header, redirect, response-header, caching, and streaming changes so that each policy is tested together.
+- [x] Coordinate ID-token validation, identity binding, and login transaction changes before signing off the authentication flow.
 - [ ] Check the resolved dependency graph and deployment configuration before selecting patched versions and completing the release gate.
 
 ### Workstream 1: Server-Side Session Protection (Critical)
@@ -34,9 +34,9 @@ Dependencies:
 - [ ] Prevent session forgery and keep tokens out of browser cookies.
 
 #### Affected files
-- [ ] `README.md` and the session setup used by host applications.
-- [ ] `domain/model/KbffSession.kt` and `presentation/auth/KbffOidcAuthenticationProvider.kt`.
-- [ ] Session storage implementations and session integration tests.
+- [x] `README.md` and the session setup used by host applications.
+- [x] `domain/model/KbffSession.kt` and `presentation/auth/KbffOidcAuthenticationProvider.kt`.
+- [x] Session storage implementations and session integration tests.
 
 #### Implementation steps
 - [x] Replace the documented client-side session example with server-side storage and an opaque session identifier.
@@ -58,7 +58,7 @@ Dependencies:
 - [x] Prevent browser credentials and spoofed identity headers from reaching upstream services or redirect destinations.
 
 #### Affected files
-- [ ] `presentation/route/KbffProxyRoutes.kt`, `KbffProxyRoutesTest.kt`, and `KbffProxySecurityIntegrationTest.kt`.
+- [x] `presentation/route/KbffProxyRoutes.kt`, `KbffProxyRoutesTest.kt`, and `KbffProxySecurityIntegrationTest.kt`.
 
 #### Implementation steps
 - [x] Use a request-header allowlist; remove browser cookies, CSRF headers, caller-supplied authorization, and untrusted forwarding or identity headers.
@@ -115,7 +115,7 @@ Dependencies:
 ### Workstream 5: Reliable Local Logout (High)
 
 #### Objective
-- [ ] End the local session even when provider logout cannot be started.
+- [x] End the local session even when provider logout cannot be started.
 
 #### Affected files
 - [x] `presentation/route/KbffAuthRoutes.kt`, session storage integration, and auth route tests.
@@ -193,181 +193,183 @@ Dependencies:
 ### Workstream 9: Bounded Memory Use (High)
 
 #### Objective
-- [ ] Bound session storage and proxy resource use under load.
+- [x] Bound session storage and proxy resource use under load.
 
 #### Affected files
-- [ ] `data/repository/InMemoryKbffSessionStorage.kt`, `presentation/route/KbffAuthRoutes.kt`, `presentation/route/KbffProxyRoutes.kt`, and their tests.
+- [x] `data/repository/InMemoryKbffSessionStorage.kt`, `presentation/route/KbffAuthRoutes.kt`, `presentation/route/KbffProxyRoutes.kt`, configuration, and tests.
 
 #### Implementation steps
-- [ ] Add expiry and size limits to the supplied in-memory session store, including anonymous login sessions.
-- [ ] Stream proxy responses without buffering the full body and enforce size, time, and concurrency limits.
-- [ ] Propagate cancellation and release resources when a client disconnects or a limit is reached.
+- [x] Add expiry and size limits to the supplied in-memory session store, including anonymous login sessions.
+- [x] Stream proxy responses without buffering the full body and enforce size, time, and concurrency limits.
+- [x] Propagate cancellation and release resources when a client disconnects or a limit is reached.
 
 #### Test updates
-- [ ] Exercise repeated anonymous logins and confirm expired sessions are removed and configured bounds hold.
-- [ ] Exercise large, slow, and concurrent upstream responses; check memory bounds, limits, and cancellation.
+- [x] Exercise repeated anonymous logins and confirm expired sessions are removed and configured bounds hold.
+- [x] Exercise large, slow, and concurrent upstream responses; check memory bounds, limits, and cancellation.
 
 #### Done criteria
-- [ ] Configured session and proxy limits prevent unbounded resource growth in the tested scenarios.
+- [x] Configured session and proxy limits prevent unbounded resource growth in the tested scenarios.
 
 ### Workstream 10: Logout CSRF Token Exposure (Medium)
 
 #### Objective
-- [ ] Keep CSRF tokens out of logout URLs.
+- [x] Keep CSRF tokens out of logout URLs.
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt`, client integration documentation, and auth route tests.
+- [x] `presentation/route/KbffAuthRoutes.kt`, client integration documentation, and auth route tests.
 
 #### Implementation steps
-- [ ] Replace GET logout with a CSRF-protected POST and remove secrets from logout URLs.
-- [ ] Update the browser integration contract and examples to use the POST flow.
+- [x] Replace GET logout with a CSRF-protected POST and remove secrets from logout URLs.
+- [x] Update the browser integration contract and examples to use the POST flow.
 
 #### Test updates
-- [ ] Reject missing, incorrect, and stale CSRF tokens; accept the current session token.
-- [ ] Inspect generated URLs and logs to confirm they contain no CSRF token.
+- [x] Reject missing, incorrect, and stale CSRF tokens; accept the current session token.
+- [x] Inspect generated URLs and logout diagnostics to confirm they contain no CSRF token.
 
 #### Done criteria
-- [ ] Logout requires the session-bound CSRF token without placing it in a URL.
+- [x] Logout requires the session-bound CSRF token without placing it in a URL.
 
 ### Workstream 11: OIDC Discovery and Identity Binding (Medium)
 
 #### Objective
-- [ ] Bind discovery metadata, UserInfo, and refreshed identity to the expected issuer and authenticated subject.
+- [x] Bind discovery metadata, UserInfo, and refreshed identity to the expected issuer and authenticated subject.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt`, its configuration, and `OidcServiceTest.kt`.
+- [x] `domain/service/OidcService.kt`, `domain/model/KbffConfiguration.kt`, and OIDC/auth route tests.
 
 #### Implementation steps
-- [ ] Compare discovery metadata issuer with the separately configured expected issuer.
-- [ ] Require HTTPS and an explicit endpoint and redirect trust policy, including any permitted cross-host endpoints.
-- [ ] Require UserInfo `sub` to match the validated ID-token subject.
-- [ ] Bind refreshed identity to the original validated identity and reject mismatched issuer, subject, or audience.
+- [x] Compare discovery metadata issuer with the separately configured expected issuer.
+- [x] Require HTTPS and an explicit endpoint and redirect trust policy, including any permitted cross-host endpoints.
+- [x] Require UserInfo `sub` to match the validated ID-token subject.
+- [x] Bind refreshed identity to the original validated identity and reject mismatched issuer, subject, or audience.
 
 #### Test updates
-- [ ] Reject mismatched issuers, insecure or disallowed endpoints, and missing or mismatched UserInfo subjects.
-- [ ] Test valid refresh responses and reject refresh identity mismatches.
+- [x] Reject mismatched issuers, insecure or disallowed endpoints, and missing or mismatched UserInfo subjects.
+- [x] Test valid refresh responses and reject refresh identity mismatches.
 
 #### Done criteria
-- [ ] Discovery and identity responses are accepted only when they satisfy the configured trust and identity bindings.
+- [x] Discovery and identity responses are accepted only when they satisfy the configured trust and identity bindings.
 
 ### Workstream 12: Explicit Client Authentication (Medium)
 
 #### Objective
-- [ ] Prevent a confidential client from silently retrying without authentication.
+- [x] Prevent a confidential client from silently retrying without authentication.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt`, client configuration, and `OidcServiceTest.kt`.
+- [x] `domain/service/OidcService.kt`, `domain/model/KbffConfiguration.kt`, and `OidcServiceTest.kt`.
 
 #### Implementation steps
-- [ ] Configure the client-authentication method explicitly and fail closed when it fails.
-- [ ] Allow public-client operation only as an explicit configuration choice.
+- [x] Configure the client-authentication method explicitly and fail closed when it fails.
+- [x] Allow public-client operation only as an explicit configuration choice.
 
 #### Test updates
-- [ ] Confirm confidential-client authentication failures do not trigger a public-client retry for token exchange or refresh.
-- [ ] Confirm explicitly configured public clients use their intended method.
+- [x] Confirm confidential-client authentication failures do not trigger a public-client retry for token exchange or refresh.
+- [x] Confirm explicitly configured public clients use their intended method.
 
 #### Done criteria
-- [ ] A confidential client never silently downgrades to unauthenticated operation.
+- [x] A confidential client never silently downgrades to unauthenticated operation.
 
 ### Workstream 13: Claim and Diagnostic Data Exposure (Medium)
 
 #### Objective
-- [ ] Limit browser-visible claims and remove sensitive values from logs and error responses.
+- [x] Limit browser-visible claims and remove sensitive values from logs and error responses.
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt`, `presentation/route/KbffProxyRoutes.kt`, `domain/service/OidcService.kt`, and their tests.
+- [x] `presentation/route/KbffAuthRoutes.kt`, `presentation/route/KbffProxyRoutes.kt`, `domain/service/OidcService.kt`, configuration, and tests.
 
 #### Implementation steps
-- [ ] Expose only an explicit allowlist of claims to browser code and reserve BFF-owned claim names.
-- [ ] Remove state, query values, token fragments, and full provider error responses from logs; use sanitized event data.
-- [ ] Return generic public errors instead of sensitive request or provider details.
+- [x] Expose only an explicit allowlist of claims to browser code and reserve BFF-owned claim names.
+- [x] Remove state, query values, token fragments, and full provider error responses from logs; use sanitized event data.
+- [x] Return generic public errors instead of sensitive request or provider details.
 
 #### Test updates
-- [ ] Use sentinel secrets and sensitive claims to check browser responses, error responses, and logs.
-- [ ] Confirm approved claims remain available and reserved claim names cannot be overridden.
+- [x] Use sentinel secrets and sensitive claims to check browser responses, error responses, and logs.
+- [x] Confirm approved claims remain available and reserved claim names cannot be overridden.
 
 #### Done criteria
-- [ ] Browser responses contain only approved claims, and logs and public errors contain no tested secrets or sensitive query values.
+- [x] Browser responses contain only approved claims, and logs and public errors contain no tested secrets or sensitive query values.
 
 ### Workstream 14: Active Upstream Content (Medium)
 
 #### Objective
-- [ ] Prevent untrusted upstream content from executing with BFF-origin privileges.
+- [x] Prevent untrusted upstream content from executing with BFF-origin privileges under the library response policy.
 
 #### Affected files
-- [ ] `presentation/route/KbffProxyRoutes.kt`, host security-header configuration, and proxy tests.
+- [x] `presentation/route/KbffProxyRoutes.kt`, host security-header guidance, and proxy tests.
 
 #### Implementation steps
-- [ ] Isolate untrusted content on another origin, restrict content types, or force downloads under an explicit policy.
-- [ ] Apply an appropriate BFF content security policy in the deployed host.
+- [x] Force active HTML, XHTML, and SVG responses to download and apply a sandbox CSP and `nosniff`.
+- [x] Document the required deployed host header and browser verification.
 
 #### Test updates
-- [ ] Test controlled HTML and SVG responses using the deployed headers and browser behavior.
+- [x] Test controlled HTML and SVG responses and verify attachment, sandbox CSP, and `nosniff` headers at the BFF response.
+- [ ] Verify the deployed host's headers and browser behavior.
 
 #### Done criteria
-- [ ] Untrusted active content cannot execute with BFF-origin privileges under the supported deployment policy.
+- [x] The library response policy prevents the tested untrusted active content from executing with BFF-origin privileges.
 
 ### Workstream 15: One-Time Login Transactions (Medium)
 
 #### Objective
-- [ ] Preserve authenticated sessions during login and consume each login transaction once.
+- [x] Preserve authenticated sessions during login and consume each login transaction once.
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt`, `domain/service/OidcService.kt`, session storage, and auth route tests.
+- [x] `presentation/route/KbffAuthRoutes.kt`, session storage, and auth route tests.
 
 #### Implementation steps
-- [ ] Store the login transaction separately from the authenticated session so login setup failure does not replace it.
-- [ ] Atomically consume the server-side transaction and clear state, verifier, and nonce after use.
+- [x] Store the login transaction separately from the authenticated session so login setup failure does not replace it.
+- [x] Atomically consume the server-side transaction and clear state, verifier, and nonce after use.
 
 #### Test updates
-- [ ] Test login while authenticated, including authorization setup failure.
-- [ ] Test repeated and concurrent callbacks and confirm only one can consume the transaction or reach token exchange.
+- [x] Test login while authenticated, including authorization setup failure.
+- [x] Test repeated and concurrent callbacks and confirm only one can consume the transaction or reach token exchange.
 
 #### Done criteria
-- [ ] Login setup preserves the existing authenticated session, and a login transaction cannot be reused.
+- [x] Login setup preserves the existing authenticated session, and a login transaction cannot be reused.
 
 ### Workstream 16: Proxy HTTP Handling (Medium)
 
 #### Objective
-- [ ] Handle proxy framing, response headers, failures, and cancellation safely.
+- [x] Handle proxy framing, response headers, failures, and cancellation safely.
 
 #### Affected files
-- [ ] `presentation/route/KbffProxyRoutes.kt` and `KbffProxyRoutesTest.kt`.
+- [x] `presentation/route/KbffProxyRoutes.kt`, proxy route tests, and proxy integration tests.
 
 #### Implementation steps
-- [ ] Filter hop-by-hop and framing headers, including headers named by `Connection`, and let the HTTP engine frame requests.
-- [ ] Define a safe response-header policy that preserves required status-specific headers.
-- [ ] Map HTTP client failures to controlled responses without swallowing cancellation.
+- [x] Filter hop-by-hop and framing headers, including headers named by `Connection`, and let the HTTP engine frame requests.
+- [x] Define a safe response-header policy that preserves required status-specific headers.
+- [x] Map HTTP client failures to controlled responses without swallowing cancellation.
 
 #### Test updates
-- [ ] Use a real engine to test chunked uploads, redirects, upstream errors, and cancellation.
-- [ ] Test required headers for responses such as `401`, `405`, `429`, and `206`, including supported client error settings.
+- [x] Use a real engine to test chunked uploads, redirects, upstream errors, and cancellation.
+- [x] Test required headers for responses such as `401`, `405`, `429`, and `206`, including client `expectSuccess` behavior.
 
 #### Done criteria
-- [ ] Proxy requests and responses follow the defined header and error policies without leaking unsafe headers or breaking required HTTP behavior.
+- [x] Proxy requests and responses follow the defined header and error policies without leaking unsafe headers or breaking required HTTP behavior.
 
 ### Workstream 17: Lower-Priority Hardening
 
 #### Objective
-- [ ] Strengthen endpoint policy, build integrity, and safe-method assumptions.
+- [x] Strengthen endpoint policy, build integrity, and safe-method assumptions.
 
 #### Affected files
-- [ ] `domain/model/KbffConfiguration.kt` and configuration tests.
-- [ ] `.github/workflows/build.yml` and `gradle/wrapper/gradle-wrapper.properties`.
-- [ ] Proxy configuration, integration documentation, and proxy tests.
+- [x] `domain/model/KbffConfiguration.kt` and configuration tests.
+- [x] `.github/workflows/build.yml` and `gradle/wrapper/gradle-wrapper.properties`.
+- [x] Proxy configuration, integration documentation, and proxy tests.
 
 #### Implementation steps
-- [ ] Require HTTPS and an explicit destination policy for production OIDC and proxy endpoints.
-- [ ] Pin CI actions to immutable references, reduce job permissions, and add a Gradle distribution checksum.
-- [ ] Confirm proxied `GET`, `HEAD`, and `OPTIONS` operations are safe, or restrict methods per endpoint.
+- [x] Require HTTPS and an explicit destination policy for production OIDC and proxy endpoints.
+- [x] Pin CI actions to immutable references, reduce job permissions, and add a Gradle distribution checksum.
+- [x] Deny proxied `GET`, `HEAD`, and `OPTIONS` unless the endpoint explicitly enables them as safe methods.
 
 #### Test updates
-- [ ] Reject insecure production endpoint configuration and disallowed destinations.
-- [ ] Verify pinned actions, CI permissions, and the Gradle wrapper checksum.
-- [ ] Enumerate proxied safe methods and test cross-site requests against any upstream operation that changes state.
+- [x] Reject insecure production endpoint configuration and disallowed destinations.
+- [x] Verify pinned actions, CI permissions, and the Gradle wrapper checksum.
+- [x] Confirm safe methods are denied by default and require endpoint-level opt-in.
+- [ ] Verify each host-approved safe method against state-changing upstream operations.
 
 #### Done criteria
-- [ ] Production endpoint and build policies are enforced, and CSRF-exempt methods cannot change state through supported proxy routes.
+- [ ] Production endpoint and build policies are enforced, and all host-approved CSRF-exempt methods are verified safe.
 
 ### Release Gate Checklist
 
@@ -380,20 +382,20 @@ Dependencies:
 
 ### Traceability Matrix
 
-- [ ] Review finding 1 -> Workstream 1 -> session storage, cookie tampering, and identifier rotation evidence.
-- [ ] Review finding 2 -> Workstream 2 -> upstream and redirect credential isolation evidence.
-- [ ] Review finding 3 -> Workstream 3 -> path boundary and query collision evidence.
-- [ ] Review finding 4 -> Workstream 4 -> ID-token and nonce rejection evidence.
+- [x] Review finding 1 -> Workstream 1 -> session storage, cookie tampering, and identifier rotation evidence.
+- [x] Review finding 2 -> Workstream 2 -> upstream and redirect credential isolation evidence.
+- [x] Review finding 3 -> Workstream 3 -> path boundary and query collision evidence.
+- [x] Review finding 4 -> Workstream 4 -> ID-token and nonce rejection evidence.
 - [x] Review finding 5 -> Workstream 5 -> local logout under provider failure evidence.
 - [x] Review finding 6 -> Workstream 6 -> session expiry and transport identifier rotation evidence.
 - [x] Review finding 7 -> Workstream 7 -> authenticated cache isolation evidence.
 - [x] Review finding 8 -> Workstream 8 -> resolved dependency checks and upgrade evidence.
-- [ ] Review finding 9 -> Workstream 9 -> bounded session and proxy resource evidence.
-- [ ] Review finding 10 -> Workstream 10 -> POST logout and CSRF token non-disclosure evidence.
-- [ ] Review finding 11 -> Workstream 11 -> issuer, endpoint, and subject binding evidence.
-- [ ] Review finding 12 -> Workstream 12 -> client-authentication downgrade rejection evidence.
-- [ ] Review finding 13 -> Workstream 13 -> claim filtering and sanitized diagnostic evidence.
-- [ ] Review finding 14 -> Workstream 14 -> active-content isolation evidence.
-- [ ] Review finding 15 -> Workstream 15 -> preserved session and one-time transaction evidence.
-- [ ] Review finding 16 -> Workstream 16 -> HTTP header, error, and cancellation evidence.
+- [x] Review finding 9 -> Workstream 9 -> bounded session and proxy resource evidence.
+- [x] Review finding 10 -> Workstream 10 -> POST logout and CSRF token non-disclosure evidence.
+- [x] Review finding 11 -> Workstream 11 -> issuer, endpoint, and subject binding evidence.
+- [x] Review finding 12 -> Workstream 12 -> client-authentication downgrade rejection evidence.
+- [x] Review finding 13 -> Workstream 13 -> claim filtering and sanitized diagnostic evidence.
+- [x] Review finding 14 -> Workstream 14 -> active-content isolation evidence.
+- [x] Review finding 15 -> Workstream 15 -> preserved session and one-time transaction evidence.
+- [x] Review finding 16 -> Workstream 16 -> HTTP header, error, and cancellation evidence.
 - [ ] Lower-priority recommendations -> Workstream 17 -> endpoint, build integrity, and safe-method evidence.

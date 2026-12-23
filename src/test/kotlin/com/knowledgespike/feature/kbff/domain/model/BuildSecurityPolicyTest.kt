@@ -1,0 +1,36 @@
+package com.knowledgespike.feature.kbff.domain.model
+
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+class BuildSecurityPolicyTest {
+    @Test
+    fun `workflow actions are pinned and write permissions are release-only`() {
+        val workflow = Files.readString(Path.of(".github/workflows/build.yml"))
+
+        assertTrue(Regex("(?m)^\\s*- uses: [^\\s]+@[a-f0-9]{40}").containsMatchIn(workflow))
+        assertFalse(Regex("(?m)^\\s*- uses: [^\\s]+@v[0-9]+").containsMatchIn(workflow))
+        assertTrue(workflow.contains("contents: read"))
+        assertTrue(workflow.contains("contents: write"))
+        assertFalse(workflow.contains("packages: write"))
+        assertTrue(workflow.contains("release:\n    if: startsWith(github.ref, 'refs/tags/v')"))
+    }
+
+    @Test
+    fun `wrapper distribution checksum matches the pinned Gradle release`() {
+        val wrapper = Files.readString(Path.of("gradle/wrapper/gradle-wrapper.properties"))
+        val checksum = Regex("(?m)^distributionSha256Sum=([a-f0-9]{64})$")
+            .find(wrapper)
+            ?.groupValues
+            ?.getOrNull(1)
+
+        assertEquals("9.4.0", Regex("gradle-([0-9.]+)-bin\\.zip").find(wrapper)?.groupValues?.get(1))
+        assertNotNull(checksum)
+        assertEquals("60ea723356d81263e8002fec0fcf9e2b0eee0c0850c7a3d7ab0a63f2ccc601f3", checksum)
+    }
+}

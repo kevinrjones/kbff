@@ -20,6 +20,7 @@ import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
 import io.ktor.server.testing.*
+import io.ktor.utils.io.ByteReadChannel
 import io.mockk.mockk
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -43,6 +44,51 @@ class KbffProxySecurityIntegrationTest {
         override suspend fun write(id: String, value: String) = Unit
 
         override suspend fun invalidate(id: String) = Unit
+    }
+
+    @Test
+    fun `proxy streams chunked request bodies and lets the engine frame them`() = testApplication {
+        val receivedBody = AtomicReference(ByteArray(0))
+        val receivedTransferEncoding = AtomicReference("")
+        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/api/upload") { exchange ->
+                receivedTransferEncoding.set(exchange.requestHeaders.getFirst("Transfer-Encoding").orEmpty())
+                receivedBody.set(exchange.requestBody.use { it.readBytes() })
+                val response = "uploaded".toByteArray()
+                exchange.sendResponseHeaders(HttpStatusCode.OK.value, response.size.toLong())
+                exchange.responseBody.use { it.write(response) }
+            }
+            start()
+        }
+        val suppliedClient = HttpClient(CIO)
+        val configuration = proxyConfiguration("http://127.0.0.1:${upstream.address.port}/api")
+        val session = authenticatedSession()
+        val body = ByteArray(32 * 1024) { (it % 255).toByte() }
+
+        try {
+            application {
+                install(Sessions) {
+                    cookie<KbffSession>("KBFF_SESSION", StaticSessionStorage) {
+                        serializer = sessionSerializer(session)
+                    }
+                }
+                routing {
+                    kbffProxyRoutes(configuration, suppliedClient, mockk<OidcService>())
+                }
+            }
+
+            val response = client.post("/api/upload") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+                setBody(ByteReadChannel(body))
+            }
+
+            assertEquals(HttpStatusCode.OK, response.status)
+            assertTrue(body.contentEquals(receivedBody.get()))
+            assertEquals("chunked", receivedTransferEncoding.get())
+        } finally {
+            suppliedClient.close()
+            upstream.stop(0)
+        }
     }
 
     @Test
@@ -354,13 +400,14 @@ class KbffProxySecurityIntegrationTest {
                 }
             }
 
+            val redirectDisabledClient = createClient { followRedirects = false }
             listOf("same-host", "cross-host").forEach { kind ->
-                val response = client.get("/api/$kind") {
+                val response = redirectDisabledClient.get("/api/$kind") {
                     header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
                 }
                 assertEquals(HttpStatusCode.Found, response.status, "$kind redirect must not be followed")
             }
-            val internalResponse = client.get("/api/internal?internal=http://127.0.0.1:$internalPort/internal-target") {
+            val internalResponse = redirectDisabledClient.get("/api/internal?internal=http://127.0.0.1:$internalPort/internal-target") {
                 header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
             }
             assertEquals(HttpStatusCode.Found, internalResponse.status, "internal redirect must not be followed")
@@ -430,7 +477,8 @@ class KbffProxySecurityIntegrationTest {
                 }
             }
 
-            val response = client.get("/api/downgrade") {
+            val redirectDisabledClient = createClient { followRedirects = false }
+            val response = redirectDisabledClient.get("/api/downgrade") {
                 header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
             }
 
@@ -444,8 +492,9 @@ class KbffProxySecurityIntegrationTest {
     }
 
     private fun proxyConfiguration(targetUrl: String) = KbffConfiguration().apply {
+        environment(isProduction = false)
         proxy {
-            endpoint("/api", targetUrl)
+            endpoint("/api", targetUrl, safeMethods = setOf("GET", "HEAD", "OPTIONS"))
         }
         security {
             enableCsrf = false

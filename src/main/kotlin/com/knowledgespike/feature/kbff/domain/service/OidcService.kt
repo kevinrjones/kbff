@@ -18,7 +18,7 @@ import com.nimbusds.oauth2.sdk.pkce.CodeChallengeMethod
 import com.nimbusds.oauth2.sdk.pkce.CodeVerifier
 import com.nimbusds.openid.connect.sdk.AuthenticationRequest
 import com.nimbusds.openid.connect.sdk.Nonce
-import com.nimbusds.jose.util.DefaultResourceRetriever
+import com.nimbusds.jose.util.Resource
 import com.nimbusds.jose.util.ResourceRetriever
 import com.nimbusds.openid.connect.sdk.op.OIDCProviderMetadata
 import com.nimbusds.openid.connect.sdk.validators.IDTokenValidator
@@ -29,13 +29,17 @@ import io.ktor.client.statement.*
 import io.ktor.http.*
 import kotlinx.serialization.json.*
 import org.slf4j.LoggerFactory
+import java.io.IOException
+import java.net.HttpURLConnection
 import java.net.URI
+import java.net.URL
+import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.util.*
 import kotlin.time.Duration.Companion.milliseconds
 
 class OidcService(
-    private val httpClient: HttpClient,
+    httpClient: HttpClient,
     private val configuration: KbffConfiguration
 ) {
     private val logger = LoggerFactory.getLogger(OidcService::class.java)
@@ -48,9 +52,16 @@ class OidcService(
     }
 
     private val secureRandom = SecureRandom()
+    private val oidcHttpClient = HttpClient(httpClient.engine) {
+        followRedirects = false
+    }
     private var metadataCache: OIDCProviderMetadata? = null
     private var metadataFetchedAt: Long = 0L
     private val metadataTtlMillis = 300_000L
+
+    fun close() {
+        oidcHttpClient.close()
+    }
 
     fun generateState(): String = generateRandomString(32)
     fun generateNonce(): String = generateRandomString(32)
@@ -115,12 +126,11 @@ class OidcService(
         }
         val tokenUrl = metadata.tokenEndpointURI.toString()
 
-        logger.debug("Exchanging code for tokens at {}", tokenUrl)
+        logger.debug("Exchanging authorization code for tokens")
 
         val tokenResult = executeTokenRequest(
             tokenUrl = tokenUrl,
             metadata = metadata,
-            includeClientSecret = oidc.clientSecret.isNotBlank(),
             parameters = Parameters.build {
                 append("grant_type", "authorization_code")
                 append("code", code)
@@ -143,7 +153,7 @@ class OidcService(
             is Either.Left -> return parsed.value.left()
             is Either.Right -> parsed.value
         }
-        logRetrievedTokens("code exchange", json)
+        logRetrievedTokens("code exchange")
         val idToken = json["id_token"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
             ?: return ValidationError("Token response did not contain an ID token").left()
         val claims = when (val validationResult = parseAndValidateIdToken(idToken, expectedNonce, requireNonce = true)) {
@@ -161,12 +171,11 @@ class OidcService(
         }
         val tokenUrl = metadata.tokenEndpointURI.toString()
 
-        logger.debug("Refreshing tokens at {}", tokenUrl)
+        logger.debug("Refreshing OIDC tokens")
 
         val tokenResult = executeTokenRequest(
             tokenUrl = tokenUrl,
             metadata = metadata,
-            includeClientSecret = oidc.clientSecret.isNotBlank(),
             parameters = Parameters.build {
                 append("grant_type", "refresh_token")
                 append("refresh_token", refreshToken)
@@ -187,12 +196,12 @@ class OidcService(
             is Either.Left -> return parsed.value.left()
             is Either.Right -> parsed.value
         }
-        logRetrievedTokens("token refresh", json)
+        logRetrievedTokens("token refresh")
         val replacementIdToken = json["id_token"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
         val replacementClaims = if (replacementIdToken == null) {
             session?.claims.orEmpty()
         } else {
-            when (
+            val validatedClaims = when (
                 val validationResult = parseAndValidateIdToken(
                     replacementIdToken,
                     session?.nonce,
@@ -202,6 +211,10 @@ class OidcService(
                 is Either.Left -> return validationResult.value.left()
                 is Either.Right -> validationResult.value
             }
+            if (session != null && !sameIdentity(session.claims, validatedClaims)) {
+                return ValidationError("Refreshed ID token identity did not match the existing session").left()
+            }
+            validatedClaims
         }
         return mapJsonToSession(
             json = json,
@@ -212,25 +225,8 @@ class OidcService(
         ).right()
     }
 
-    private fun maskToken(token: String?): String {
-        if (token == null) return "null"
-        if (token.length <= 8) return "****"
-        return "${token.take(4)}****${token.takeLast(4)}"
-    }
-
-    private fun logRetrievedTokens(flow: String, json: JsonObject) {
-        val accessToken = json["access_token"]?.jsonPrimitive?.contentOrNull
-        val idToken = json["id_token"]?.jsonPrimitive?.contentOrNull
-        val refreshToken = json["refresh_token"]?.jsonPrimitive?.contentOrNull
-
+    private fun logRetrievedTokens(flow: String) {
         logger.info("Successfully retrieved tokens from identity server during {}", flow)
-        logger.debug(
-            "Tokens retrieved from identity server during {}. access_token={}, id_token={}, refresh_token={}",
-            flow,
-            maskToken(accessToken),
-            maskToken(idToken),
-            maskToken(refreshToken)
-        )
     }
 
     suspend fun getLogoutUrl(idToken: String?): Either<OidcFlowError, String?> {
@@ -273,17 +269,20 @@ class OidcService(
         )
     }
 
-    suspend fun getUserInfoClaims(accessToken: String): Either<OidcFlowError, List<KbffClaim>> {
+    suspend fun getUserInfoClaims(
+        accessToken: String,
+        expectedSubject: String? = null
+    ): Either<OidcFlowError, List<KbffClaim>> {
         val metadata = when (val metadataResult = getProviderMetadata()) {
             is Either.Left -> return metadataResult.value.left()
             is Either.Right -> metadataResult.value
         }
         val userInfoUrl = metadata.userInfoEndpointURI?.toString() ?: return emptyList<KbffClaim>().right()
 
-        logger.debug("Fetching user info from {}", userInfoUrl)
+        logger.debug("Fetching OIDC UserInfo claims")
 
         return try {
-            val response = httpClient.get(userInfoUrl) {
+            val response = oidcHttpClient.get(userInfoUrl) {
                 bearerAuth(accessToken)
             }
 
@@ -297,6 +296,11 @@ class OidcService(
                 is Either.Left -> return parsed.value.left()
                 is Either.Right -> parsed.value
             }
+            val userInfoSubject = json["sub"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
+                ?: return ValidationError("UserInfo response did not contain a subject").left()
+            if (expectedSubject != null && userInfoSubject != expectedSubject) {
+                return ValidationError("UserInfo subject did not match the validated ID token").left()
+            }
 
             json.entries.flatMap { (key, element) ->
                 when (element) {
@@ -305,8 +309,10 @@ class OidcService(
                     else -> emptyList()
                 }
             }.right()
-        } catch (e: Exception) {
-            logger.warn("Failed to fetch user info", e)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            logger.warn("Failed to fetch OIDC UserInfo response")
             emptyList<KbffClaim>().right()
         }
     }
@@ -319,28 +325,19 @@ class OidcService(
         return try {
             val metadata = when (val metadataResult = getProviderMetadata()) {
                 is Either.Left -> {
-                    logger.warn("Failed to load metadata for ID token validation {}", metadataResult.value)
+                    logger.warn("Failed to load metadata for ID token validation")
                     return metadataResult.value.left()
                 }
 
                 is Either.Right -> metadataResult.value
             }
 
-            val resourceRetriever: ResourceRetriever? = if (configuration.oidc.sslTrustAll) {
-                DefaultResourceRetriever(
-                    configuration.oidc.connectTimeoutMillis.toInt(),
-                    configuration.oidc.socketTimeoutMillis.toInt(),
-                    0,
-                    true
-                )
-            } else null
-
             val validator = IDTokenValidator(
                 metadata.issuer,
                 ClientID(configuration.oidc.clientId),
                 JWSAlgorithm.RS256,
                 metadata.jwkSetURI.toURL(),
-                resourceRetriever
+                createJwksResourceRetriever()
             )
             val signedJwt = SignedJWT.parse(idToken)
             val validationNonce = nonce?.takeIf(String::isNotBlank)
@@ -357,7 +354,7 @@ class OidcService(
                 }
             }.right()
         } catch (e: Exception) {
-            logger.warn("Failed to validate ID token", e)
+            logger.warn("Failed to validate ID token: {}", e::class.simpleName)
             ValidationError("Failed to validate ID token: ${e.message}").left()
         }
     }
@@ -369,102 +366,104 @@ class OidcService(
             return cached.right()
         }
 
-        val oidc = configuration.oidc
+        val discoveryUri = resolveDiscoveryUri()
+        if (discoveryUri == null) {
+            return ValidationError("OIDC discovery URL is outside the configured trust policy").left()
+        }
         var lastError: Exception? = null
 
         repeat(3) { attempt ->
-            try {
-                val authority = oidc.authority.trim()
-                logger.info("Resolving OIDC metadata for authority: '{}'", authority)
-                val discoveryUri = oidc.discoveryUrl.takeIf { it.isNotBlank() }?.trim()
-                    ?: (if (authority.endsWith("/")) authority else "$authority/").plus(".well-known/openid-configuration")
-                logger.info("Discovery URI resolved to: '{}'", discoveryUri)
-                val discoveryResponse = httpClient.get(discoveryUri) {
-                    timeout {
-                        connectTimeoutMillis = oidc.connectTimeoutMillis
-                        socketTimeoutMillis = oidc.socketTimeoutMillis
-                    }
-                }
-
-                if (discoveryResponse.status != HttpStatusCode.OK) {
-                    val responsePreview = discoveryResponse.bodyAsText().replace("\n", " ").take(200)
-                    logger.error(
-                        "OIDC discovery returned status {} for URI {}. Response preview: {}",
-                        discoveryResponse.status,
-                        discoveryUri,
-                        responsePreview
-                    )
-                    lastError = IllegalStateException("OIDC discovery returned status ${discoveryResponse.status}")
-                    return@repeat
-                }
-
-                val metadataJson = discoveryResponse.bodyAsText()
-                if (metadataJson.isBlank()) {
-                    logger.error("OIDC discovery returned empty body for URI {}", discoveryUri)
-                    lastError = ParseException("OIDC metadata response was empty")
-                    return@repeat
-                }
-
-                val discovered = OIDCProviderMetadata.parse(metadataJson)
-                metadataCache = discovered
-                metadataFetchedAt = now
-                return discovered.right()
-            } catch (e: ParseException) {
-                logger.error("Failed to parse OIDC metadata on attempt ${attempt + 1}", e)
-                lastError = e
+            val discovered = try {
+                fetchProviderMetadata(discoveryUri)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logger.warn("OIDC discovery request failed on attempt {}", attempt + 1)
+                lastError = error
+                if (attempt < 2) kotlinx.coroutines.delay((1000L * (attempt + 1)).milliseconds)
                 return@repeat
-            } catch (e: java.net.UnknownHostException) {
-                logger.error("Unknown host resolving OIDC metadata on attempt ${attempt + 1}: {}", e.message)
-                lastError = e
-            } catch (e: java.nio.channels.UnresolvedAddressException) {
-                logger.error("Unresolved address resolving OIDC metadata on attempt ${attempt + 1}")
-                lastError = e
-            } catch (e: java.net.ConnectException) {
-                logger.error("Connection refused resolving OIDC metadata on attempt ${attempt + 1}: {}", e.message)
-                lastError = e
-            } catch (e: java.io.IOException) {
-                logger.error("Failed to resolve OIDC metadata on attempt ${attempt + 1}", e)
-                lastError = e
-            } catch (e: IllegalArgumentException) {
-                logger.error("Invalid OIDC metadata configuration on attempt ${attempt + 1}", e)
-                lastError = e
-            } catch (e: Exception) {
-                logger.error("Unexpected error resolving OIDC metadata on attempt ${attempt + 1}", e)
-                lastError = e
             }
 
-            if (attempt < 2) {
-                kotlinx.coroutines.delay((1000L * (attempt + 1)).milliseconds)
+            when (val validationResult = validateProviderMetadata(discovered)) {
+                is Either.Left -> return validationResult.value.left()
+                is Either.Right -> {
+                    metadataCache = validationResult.value
+                    metadataFetchedAt = now
+                    return validationResult.value.right()
+                }
             }
         }
 
-        return when (lastError) {
-            is ParseException -> MetadataUnavailableError("Failed to parse OIDC metadata: ${lastError.message}").left()
-            is java.io.IOException -> NetworkError("Failed to resolve OIDC metadata: ${lastError.message}").left()
-            else -> MetadataUnavailableError("Failed to resolve OIDC metadata: ${lastError?.message}").left()
+        return metadataFetchError(lastError)
+    }
+
+    private fun resolveDiscoveryUri(): String? {
+        val authority = configuration.oidc.authority.trim()
+        val discoveryUri = configuration.oidc.discoveryUrl.takeIf { it.isNotBlank() }?.trim()
+            ?: (if (authority.endsWith("/")) authority else "$authority/")
+                .plus(".well-known/openid-configuration")
+        val discoveryEndpoint = runCatching { URI.create(discoveryUri) }.getOrNull()
+        return discoveryUri.takeIf { discoveryEndpoint != null && isTrustedEndpoint(discoveryEndpoint) }
+    }
+
+    private suspend fun fetchProviderMetadata(discoveryUri: String): OIDCProviderMetadata {
+        logger.debug("Requesting OIDC discovery metadata")
+        val response = oidcHttpClient.get(discoveryUri) {
+            timeout {
+                connectTimeoutMillis = configuration.oidc.connectTimeoutMillis
+                socketTimeoutMillis = configuration.oidc.socketTimeoutMillis
+            }
+        }
+        if (response.status != HttpStatusCode.OK) {
+            throw IOException("OIDC discovery returned a non-success status")
+        }
+        val body = response.bodyAsText()
+        if (body.isBlank()) throw ParseException("OIDC metadata response was empty")
+        return OIDCProviderMetadata.parse(body)
+    }
+
+    private fun validateProviderMetadata(
+        discovered: OIDCProviderMetadata
+    ): Either<OidcFlowError, OIDCProviderMetadata> {
+        if (discovered.issuer.toString() != configuration.oidc.authority.trim()) {
+            return ValidationError("OIDC discovery issuer did not match the configured authority").left()
+        }
+        val issuerUri = runCatching { URI.create(discovered.issuer.toString()) }.getOrNull()
+        if (issuerUri == null || !isTrustedEndpoint(issuerUri)) {
+            return ValidationError("OIDC issuer is outside the configured trust policy").left()
+        }
+        val endpoints = listOfNotNull(
+            discovered.authorizationEndpointURI,
+            discovered.tokenEndpointURI,
+            discovered.userInfoEndpointURI,
+            discovered.jwkSetURI,
+            discovered.pushedAuthorizationRequestEndpointURI,
+            discovered.endSessionEndpointURI
+        )
+        return if (endpoints.all(::isTrustedEndpoint)) {
+            discovered.right()
+        } else {
+            ValidationError("OIDC metadata contains an endpoint outside the configured trust policy").left()
         }
     }
+
+    private fun metadataFetchError(error: Exception?): Either<OidcFlowError, OIDCProviderMetadata> =
+        when (error) {
+            is ParseException -> MetadataUnavailableError("Failed to parse OIDC metadata").left()
+            is IOException -> NetworkError("Failed to resolve OIDC metadata").left()
+            else -> MetadataUnavailableError("Failed to resolve OIDC metadata").left()
+        }
 
     private suspend fun executeTokenRequest(
         tokenUrl: String,
         metadata: OIDCProviderMetadata,
-        includeClientSecret: Boolean,
         parameters: Parameters
     ): Either<OidcFlowError, Pair<TokenResponse, String>> {
-        val preferredAuthMethod = resolveTokenAuthMethod(metadata, includeClientSecret)
-        val firstAttempt = sendTokenRequest(tokenUrl, parameters, preferredAuthMethod).getOrElse { return it.left() }
-
-        if (
-            includeClientSecret &&
-            preferredAuthMethod != TokenAuthMethod.NONE &&
-            !firstAttempt.first.indicatesSuccess() &&
-            isClientAuthError(firstAttempt.second)
-        ) {
-            logger.warn("Token endpoint rejected configured client authentication method, retrying as public client with PKCE")
-            return sendTokenRequest(tokenUrl, parameters, TokenAuthMethod.NONE)
+        val authMethod = when (val result = resolveTokenAuthMethod(metadata)) {
+            is Either.Left -> return result.value.left()
+            is Either.Right -> result.value
         }
-
-        return firstAttempt.right()
+        return sendTokenRequest(tokenUrl, parameters, authMethod)
     }
 
     private suspend fun sendTokenRequest(
@@ -474,7 +473,7 @@ class OidcService(
     ): Either<OidcFlowError, Pair<TokenResponse, String>> {
         val oidc = configuration.oidc
         val response = try {
-            httpClient.post(tokenUrl) {
+            oidcHttpClient.post(tokenUrl) {
                 timeout {
                     connectTimeoutMillis = oidc.connectTimeoutMillis
                     socketTimeoutMillis = oidc.socketTimeoutMillis
@@ -499,8 +498,8 @@ class OidcService(
                     }.formUrlEncode()
                 )
             }
-        } catch (e: java.io.IOException) {
-            logger.error("Token request network failure", e)
+        } catch (_: java.io.IOException) {
+            logger.warn("OIDC token endpoint request failed due to a network error")
             return NetworkError("Token request network failure").left()
         }
 
@@ -513,36 +512,33 @@ class OidcService(
                 )
                 setBody(response.bodyAsText())
             })
-        } catch (e: ParseException) {
-            logger.error("Failed to parse token response", e)
+        } catch (_: ParseException) {
+            logger.warn("Failed to parse OIDC token response")
             return ParseValidationError("Failed to parse token response").left()
-        }
-
-        if (!tokenResponse.indicatesSuccess()) {
-            logger.warn("Token endpoint response body: {}", body)
         }
 
         return (tokenResponse to body).right()
     }
 
-    private fun resolveTokenAuthMethod(metadata: OIDCProviderMetadata, includeClientSecret: Boolean): TokenAuthMethod {
-        if (!includeClientSecret) return TokenAuthMethod.NONE
-
+    private fun resolveTokenAuthMethod(metadata: OIDCProviderMetadata): Either<OidcFlowError, TokenAuthMethod> {
+        val method = when (configuration.oidc.clientAuthenticationMethod) {
+            OidcClientAuthenticationMethod.CLIENT_SECRET_BASIC -> TokenAuthMethod.CLIENT_SECRET_BASIC
+            OidcClientAuthenticationMethod.CLIENT_SECRET_POST -> TokenAuthMethod.CLIENT_SECRET_POST
+            OidcClientAuthenticationMethod.NONE -> TokenAuthMethod.NONE
+        }
+        if (method != TokenAuthMethod.NONE && configuration.oidc.clientSecret.isBlank()) {
+            return ValidationError("A client secret is required for the configured authentication method").left()
+        }
         val supportedMethods = metadata.tokenEndpointAuthMethods
-        if (supportedMethods == null || supportedMethods.isEmpty()) {
-            return TokenAuthMethod.CLIENT_SECRET_BASIC
+        val nimbusMethod = when (method) {
+            TokenAuthMethod.CLIENT_SECRET_BASIC -> ClientAuthenticationMethod.CLIENT_SECRET_BASIC
+            TokenAuthMethod.CLIENT_SECRET_POST -> ClientAuthenticationMethod.CLIENT_SECRET_POST
+            TokenAuthMethod.NONE -> ClientAuthenticationMethod.NONE
         }
-
-        return when {
-            supportedMethods.contains(ClientAuthenticationMethod.CLIENT_SECRET_POST) -> TokenAuthMethod.CLIENT_SECRET_POST
-            supportedMethods.contains(ClientAuthenticationMethod.CLIENT_SECRET_BASIC) -> TokenAuthMethod.CLIENT_SECRET_BASIC
-            supportedMethods.contains(ClientAuthenticationMethod.NONE) -> TokenAuthMethod.NONE
-            else -> TokenAuthMethod.CLIENT_SECRET_BASIC
+        if (!supportedMethods.isNullOrEmpty() && nimbusMethod !in supportedMethods) {
+            return ValidationError("Configured client authentication method is not supported by the provider").left()
         }
-    }
-
-    private fun isClientAuthError(responseBody: String): Boolean {
-        return responseBody.contains("invalid_client") || responseBody.contains("unauthorized_client")
+        return method.right()
     }
 
 
@@ -556,7 +552,7 @@ class OidcService(
         val oidc = configuration.oidc
 
         return try {
-            val response = httpClient.post(pushedAuthorizationRequestEndpoint.toString()) {
+            val response = oidcHttpClient.post(pushedAuthorizationRequestEndpoint.toString()) {
                 timeout {
                     connectTimeoutMillis = oidc.connectTimeoutMillis
                     socketTimeoutMillis = oidc.socketTimeoutMillis
@@ -590,8 +586,8 @@ class OidcService(
 
             val json = Json.parseToJsonElement(body).jsonObject
             json["request_uri"]?.jsonPrimitive?.contentOrNull
-        } catch (e: Exception) {
-            logger.warn("Failed to create PAR request, falling back to regular authorization request", e)
+        } catch (_: Exception) {
+            logger.warn("Failed to create PAR request; using the standard authorization request")
             null
         }
     }
@@ -599,10 +595,100 @@ class OidcService(
     private fun parseJson(responseBody: String): Either<OidcFlowError, JsonObject> {
         return try {
             Json.parseToJsonElement(responseBody).jsonObject.right()
-        } catch (e: Exception) {
-            logger.error("Failed to parse token response JSON", e)
+        } catch (_: Exception) {
+            logger.warn("Failed to parse OIDC response JSON")
             ParseValidationError("Failed to parse token response JSON").left()
         }
+    }
+
+    private fun createJwksResourceRetriever(): ResourceRetriever = ResourceRetriever { url ->
+        val endpoint = runCatching { URI.create(url.toString()) }.getOrNull()
+        if (endpoint == null || !isTrustedEndpoint(endpoint)) {
+            throw IOException("JWKS endpoint is outside the configured trust policy")
+        }
+
+        val oidc = configuration.oidc
+        val connection = url.openConnection() as? HttpURLConnection
+            ?: throw IOException("Unsupported JWKS connection type")
+        connection.instanceFollowRedirects = false
+        connection.connectTimeout = oidc.connectTimeoutMillis.toInt()
+        connection.readTimeout = oidc.socketTimeoutMillis.toInt()
+        try {
+            if (connection.responseCode !in 200..299) {
+                throw IOException("JWKS endpoint returned a non-success status")
+            }
+            val content = connection.inputStream.use { it.readNBytes(MAX_JWKS_BYTES + 1) }
+            if (content.size > MAX_JWKS_BYTES) {
+                throw IOException("JWKS response exceeds the configured size limit")
+            }
+            Resource(String(content, StandardCharsets.UTF_8), connection.contentType)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun isTrustedEndpoint(endpoint: URI): Boolean {
+        if (endpoint.rawUserInfo != null || endpoint.rawFragment != null) return false
+        if (!isAllowedEndpointScheme(endpoint)) return false
+        val endpointOrigin = normalizedOrigin(endpoint) ?: return false
+        return endpointOrigin in configuredTrustedOrigins()
+    }
+
+    private fun isAllowedEndpointScheme(endpoint: URI): Boolean {
+        val scheme = endpoint.scheme?.lowercase() ?: return false
+        if (scheme == "https") return true
+        val host = endpoint.host?.lowercase() ?: return false
+        return scheme == "http" && !configuration.isProduction && host.isLoopbackHost()
+    }
+
+    private fun configuredTrustedOrigins(): Set<String> {
+        val authority = runCatching { URI.create(configuration.oidc.authority.trim()) }.getOrNull()
+        return buildSet {
+            authority?.let { normalizedOrigin(it)?.let(::add) }
+            configuration.oidc.allowedEndpointOrigins.forEach { value ->
+                normalizedAllowedOrigin(value)?.let(::add)
+            }
+        }
+    }
+
+    private fun normalizedAllowedOrigin(value: String): String? {
+        val uri = runCatching { URI.create(value) }.getOrNull() ?: return null
+        if (
+            (!uri.rawPath.isNullOrEmpty() && uri.rawPath != "/") ||
+            uri.rawQuery != null || uri.rawFragment != null || uri.rawUserInfo != null
+        ) {
+            return null
+        }
+        return normalizedOrigin(uri)
+    }
+
+    private fun normalizedOrigin(uri: URI): String? {
+        val scheme = uri.scheme?.lowercase() ?: return null
+        val host = uri.host?.lowercase() ?: return null
+        if (scheme !in setOf("http", "https") || uri.rawUserInfo != null) return null
+        val defaultPort = if (scheme == "https") 443 else 80
+        val port = uri.port.takeIf { it >= 0 && it != defaultPort }
+        val formattedHost = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
+        return "$scheme://$formattedHost${port?.let { ":$it" }.orEmpty()}"
+    }
+
+    private fun String.isLoopbackHost(): Boolean = this == "localhost" || this == "127.0.0.1" || this == "::1"
+
+    private fun sameIdentity(existingClaims: List<KbffClaim>, replacementClaims: List<KbffClaim>): Boolean {
+        val existingIssuer = existingClaims.singleOrNull { it.type == "iss" }?.value
+        val replacementIssuer = replacementClaims.singleOrNull { it.type == "iss" }?.value
+        val existingSubject = existingClaims.singleOrNull { it.type == "sub" }?.value
+        val replacementSubject = replacementClaims.singleOrNull { it.type == "sub" }?.value
+        val existingAudiences = existingClaims.filter { it.type == "aud" }.map { it.value }.toSet()
+        val replacementAudiences = replacementClaims.filter { it.type == "aud" }.map { it.value }.toSet()
+
+        return !existingIssuer.isNullOrBlank() && existingIssuer == replacementIssuer &&
+            !existingSubject.isNullOrBlank() && existingSubject == replacementSubject &&
+            existingAudiences.isNotEmpty() && existingAudiences == replacementAudiences
+    }
+
+    private companion object {
+        const val MAX_JWKS_BYTES = 1024 * 1024
     }
 
     private enum class TokenAuthMethod {
@@ -610,4 +696,5 @@ class OidcService(
         CLIENT_SECRET_POST,
         CLIENT_SECRET_BASIC
     }
+
 }

@@ -2,6 +2,7 @@ package com.knowledgespike.feature.kbff.presentation.route
 
 import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import com.knowledgespike.feature.kbff.domain.model.ProxyEndpoint
 import com.knowledgespike.feature.kbff.domain.service.OidcService
 import com.knowledgespike.feature.kbff.domain.util.UriUtils
 import com.knowledgespike.feature.kbff.presentation.auth.verifyCsrfToken
@@ -18,6 +19,9 @@ import io.ktor.server.sessions.*
 import io.ktor.util.*
 import io.ktor.utils.io.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withTimeout
 import org.slf4j.LoggerFactory
 import java.io.IOException
 import java.net.URI
@@ -29,6 +33,8 @@ fun Route.kbffProxyRoutes(
     httpClient: HttpClient,
     oidcService: OidcService,
 ) {
+    configuration.validate()
+    val concurrencyLimiter = Semaphore(configuration.proxy.maxConcurrentRequests)
     val proxyHttpClient = HttpClient(httpClient.engine) {
         followRedirects = false
     }
@@ -40,66 +46,115 @@ fun Route.kbffProxyRoutes(
         val path = endpoint.path.removePrefix("/")
         route("/$path/{proxy...}") {
             handle {
-                logger.debug("Handling proxy request to {}", call.request.uri)
-                if (!call.verifyCsrfToken(configuration)) {
-                    logger.warn("Proxy request to {} failed: Missing or invalid CSRF header", call.request.uri)
-                    call.respondCsrfRejected()
-                    return@handle
-                }
-
-                val session = call.requireAuthenticatedSession(requireUnexpiredAccessToken = false) ?: return@handle
-                call.disableCaching()
-                val currentSession = ensureValidSession(call, session, oidcService) ?: return@handle
-
-                val targetUrl = buildTargetUrl(endpoint.targetUrl, call)
-                if (targetUrl == null) {
-                    call.respond(HttpStatusCode.BadRequest, "Invalid proxy path")
-                    return@handle
-                }
-
-                val trustedHosts = configuration.proxy.endpoints.mapNotNull {
-                    try {
-                        URI(it.targetUrl).host
-                    } catch (e: Exception) {
-                        logger.warn("Failed to parse target URL: {}", it.targetUrl, e)
-                        null
-                    }
-                }.distinct()
-
-                if (!UriUtils.isTrustedInternalTarget(targetUrl.toString(), trustedHosts)) {
-                    logger.error("Blocking potentially malicious XXX proxy target: {}", targetUrl)
-                    call.respond(HttpStatusCode.Forbidden, "Untrusted proxy target")
-                    return@handle
-                }
-
-                logger.debug("Proxying {} request to {}", call.request.httpMethod.value, targetUrl)
-
-                val proxiedResponse = try {
-                    executeProxyRequest(proxyHttpClient, targetUrl, call, currentSession)
-                } catch (exception: IOException) {
-                    logger.error(
-                        "Proxy request failed for {} {} to {}: {}",
-                        call.request.httpMethod.value,
-                        call.request.uri,
-                        targetUrl,
-                        exception.message,
-                        exception
-                    )
-                    call.respond(
-                        HttpStatusCode.BadGateway,
-                        "Downstream API unavailable while proxying ${call.request.uri}"
-                    )
-                    return@handle
-                }
-
-                forwardResponseHeaders(proxiedResponse, call)
-
-                call.respondBytesWriter(status = proxiedResponse.status) {
-                    val channel = proxiedResponse.bodyAsChannel()
-                    channel.copyTo(this)
-                }
+                call.handleProxyRequest(configuration, endpoint, proxyHttpClient, oidcService, concurrencyLimiter)
             }
         }
+    }
+}
+
+private suspend fun RoutingCall.handleProxyRequest(
+    configuration: KbffConfiguration,
+    endpoint: ProxyEndpoint,
+    proxyHttpClient: HttpClient,
+    oidcService: OidcService,
+    concurrencyLimiter: Semaphore
+) {
+    logger.debug("Handling proxy request for endpoint {}", endpoint.path)
+    if (!isSafeProxyMethodAllowed(request.httpMethod.value, endpoint.safeMethods)) {
+        respond(HttpStatusCode.MethodNotAllowed, "HTTP method is not enabled for this proxy endpoint")
+        return
+    }
+    if (!verifyCsrfToken(configuration)) {
+        logger.warn("Proxy request for endpoint {} rejected due to invalid CSRF", endpoint.path)
+        respondCsrfRejected()
+        return
+    }
+
+    val session = requireAuthenticatedSession(requireUnexpiredAccessToken = false) ?: return
+    disableCaching()
+    val currentSession = ensureValidSession(this, session, oidcService) ?: return
+    val targetUrl = resolveProxyTarget(this, configuration, endpoint) ?: return
+    executeProxyWithLimits(
+        call = this,
+        endpoint = endpoint,
+        targetUrl = targetUrl,
+        session = currentSession,
+        proxyHttpClient = proxyHttpClient,
+        configuration = configuration,
+        concurrencyLimiter = concurrencyLimiter
+    )
+}
+
+private fun isSafeProxyMethodAllowed(method: String, allowedSafeMethods: Set<String>): Boolean {
+    val normalizedMethod = method.uppercase()
+    return normalizedMethod !in SAFE_PROXY_METHODS || normalizedMethod in allowedSafeMethods
+}
+
+private suspend fun resolveProxyTarget(
+    call: RoutingCall,
+    configuration: KbffConfiguration,
+    endpoint: ProxyEndpoint
+): Url? {
+    val targetUrl = buildTargetUrl(endpoint.targetUrl, call)
+    if (targetUrl == null) {
+        call.respond(HttpStatusCode.BadRequest, "Invalid proxy path")
+        return null
+    }
+
+    val trustedHosts = configuration.proxy.endpoints.mapNotNull { configuredEndpoint ->
+        runCatching { URI(configuredEndpoint.targetUrl).host }
+            .onFailure { logger.warn("Failed to parse configured proxy endpoint {}", configuredEndpoint.path) }
+            .getOrNull()
+    }.distinct()
+    if (!UriUtils.isTrustedInternalTarget(targetUrl.toString(), trustedHosts)) {
+        logger.error("Blocking an untrusted target for proxy endpoint {}", endpoint.path)
+        call.respond(HttpStatusCode.Forbidden, "Untrusted proxy target")
+        return null
+    }
+    return targetUrl
+}
+
+private suspend fun executeProxyWithLimits(
+    call: ApplicationCall,
+    endpoint: ProxyEndpoint,
+    targetUrl: Url,
+    session: KbffSession,
+    proxyHttpClient: HttpClient,
+    configuration: KbffConfiguration,
+    concurrencyLimiter: Semaphore
+) {
+    if (!concurrencyLimiter.tryAcquire()) {
+        call.respond(HttpStatusCode.ServiceUnavailable, "Proxy capacity is full")
+        return
+    }
+
+    var responseStarted = false
+    try {
+        withTimeout(configuration.proxy.requestTimeoutMillis) {
+            executeProxyRequest(
+                proxyHttpClient = proxyHttpClient,
+                targetUrl = targetUrl,
+                call = call,
+                session = session,
+                maxResponseBytes = configuration.proxy.maxResponseBytes
+            ) { responseStarted = true }
+        }
+    } catch (timeout: TimeoutCancellationException) {
+        logger.warn("Proxy request for endpoint {} exceeded its timeout", endpoint.path)
+        if (!responseStarted) call.respond(HttpStatusCode.GatewayTimeout, "Proxy request timed out")
+    } catch (_: ResponseSizeLimitExceededException) {
+        logger.warn("Proxy response for endpoint {} exceeded its size limit", endpoint.path)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (exception: Exception) {
+        logger.error(
+            "Proxy request failed for endpoint {} with error {}",
+            endpoint.path,
+            exception::class.simpleName
+        )
+        if (!responseStarted) call.respond(HttpStatusCode.BadGateway, "Downstream API unavailable")
+    } finally {
+        concurrencyLimiter.release()
     }
 }
 
@@ -142,7 +197,7 @@ private suspend fun ensureValidSession(
     val refreshedSession = try {
         oidcService.refreshTokens(refreshToken, session).fold(
             ifLeft = { error ->
-                logger.error("Token refresh failed during proxy request: {}", error.message)
+                logger.warn("Token refresh failed during proxy request")
                 null
             },
             ifRight = { it }
@@ -150,7 +205,7 @@ private suspend fun ensureValidSession(
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Exception) {
-        logger.error("Token refresh failed during proxy request", error)
+        logger.warn("Token refresh failed during proxy request: {}", error::class.simpleName)
         null
     }
     if (
@@ -201,21 +256,21 @@ private fun String.isSafeProxyPathSegment(): Boolean =
         none(Char::isISOControl)
 
 /**
- * Executes a proxy request by forwarding the incoming `ApplicationCall` to the specified target URL,
- * transferring headers, body, and method while adding an authorization header using the given session's access token.
+ * Executes a proxy request with the configured upstream and response resource limits.
  *
  * @param proxyHttpClient The isolated `HttpClient` used to prepare and execute the request.
  * @param targetUrl The `Url` to which the incoming request should be proxied.
  * @param call The incoming `ApplicationCall` that contains the headers, method, and body to forward.
  * @param session The `KbffSession` containing the access token used for authorization.
- * @return The `HttpResponse` returned by the proxied request.
  */
 private suspend fun executeProxyRequest(
     proxyHttpClient: HttpClient,
     targetUrl: Url,
     call: ApplicationCall,
     session: KbffSession,
-): HttpResponse {
+    maxResponseBytes: Long,
+    onResponseStarted: () -> Unit
+) {
     val connectionHeaders = call.request.headers.getAll(HttpHeaders.Connection)
         .orEmpty()
         .flatMap { it.split(',') }
@@ -235,7 +290,7 @@ private suspend fun executeProxyRequest(
     }
     val requestBody = call.request.receiveChannel()
 
-    return proxyHttpClient.prepareRequest {
+    proxyHttpClient.prepareRequest {
         method = call.request.httpMethod
         url(targetUrl)
         headers {
@@ -255,8 +310,48 @@ private suspend fun executeProxyRequest(
                 override fun readFrom() = requestBody
             }
         )
-    }.execute()
+    }.execute { proxiedResponse ->
+        val contentLength = proxiedResponse.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+        if (contentLength != null && contentLength > maxResponseBytes) {
+            call.respond(HttpStatusCode.PayloadTooLarge, "Upstream response exceeds the configured size limit")
+            return@execute
+        }
+
+        forwardResponseHeaders(proxiedResponse, call)
+        call.respondBytesWriter(status = proxiedResponse.status) {
+            onResponseStarted()
+            copyResponseBody(proxiedResponse.bodyAsChannel(), this, maxResponseBytes)
+        }
+    }
 }
+
+private suspend fun copyResponseBody(
+    source: ByteReadChannel,
+    destination: ByteWriteChannel,
+    maxResponseBytes: Long
+) {
+    val buffer = ByteArray(8 * 1024)
+    var copiedBytes = 0L
+    while (true) {
+        val remainingBytes = maxResponseBytes - copiedBytes
+        val bytesAllowed = if (remainingBytes >= buffer.size) buffer.size else remainingBytes.toInt() + 1
+        val bytesRead = source.readAvailable(buffer, 0, bytesAllowed)
+        if (bytesRead < 0) return
+        if (bytesRead == 0) continue
+        val bytesToCopy = bytesRead.toLong().coerceAtMost(remainingBytes).toInt()
+        if (bytesToCopy > 0) {
+            destination.writeFully(buffer, 0, bytesToCopy)
+            destination.flush()
+            copiedBytes += bytesToCopy
+        }
+        if (bytesToCopy < bytesRead) {
+            source.cancel()
+            throw ResponseSizeLimitExceededException()
+        }
+    }
+}
+
+private class ResponseSizeLimitExceededException : IOException("Upstream response size limit exceeded")
 
 /**
  * Forwards a subset of response headers from a proxied HTTP response to the current application call response.
@@ -265,12 +360,33 @@ private suspend fun executeProxyRequest(
  * @param call The ApplicationCall representing the current client-server interaction within the application.
  */
 private fun forwardResponseHeaders(proxiedResponse: HttpResponse, call: ApplicationCall) {
+    val mediaType = proxiedResponse.headers[HttpHeaders.ContentType]
+        ?.substringBefore(';')
+        ?.trim()
+        ?.lowercase()
+    val activeContent = mediaType in ACTIVE_CONTENT_TYPES
+    val connectionHeaders = proxiedResponse.headers.getAll(HttpHeaders.Connection)
+        .orEmpty()
+        .flatMap { it.split(',') }
+        .map { it.trim().lowercase() }
+        .toSet()
+
     proxiedResponse.headers.forEach { key, values ->
-        if (FORWARDED_RESPONSE_HEADERS.contains(key.lowercase())) {
+        if (
+            key.lowercase() in FORWARDED_RESPONSE_HEADERS &&
+            key.lowercase() !in connectionHeaders &&
+            !(activeContent && key.equals(HttpHeaders.ContentDisposition, ignoreCase = true))
+        ) {
             values.forEach { value ->
                 call.response.headers.append(key, value)
             }
         }
+    }
+
+    call.response.headers.append("X-Content-Type-Options", "nosniff")
+    if (activeContent) {
+        call.response.headers.append(HttpHeaders.ContentDisposition, "attachment")
+        call.response.headers.append("Content-Security-Policy", "default-src 'none'; sandbox")
     }
 }
 
@@ -281,12 +397,21 @@ private fun ApplicationCall.disableCaching() {
 private val FORWARDED_RESPONSE_HEADERS = setOf(
     HttpHeaders.ContentType.lowercase(),
     HttpHeaders.ContentEncoding.lowercase(),
+    HttpHeaders.Location.lowercase(),
+    HttpHeaders.WWWAuthenticate.lowercase(),
+    HttpHeaders.Allow.lowercase(),
+    HttpHeaders.RetryAfter.lowercase(),
+    HttpHeaders.ContentRange.lowercase(),
+    HttpHeaders.AcceptRanges.lowercase(),
     HttpHeaders.ETag.lowercase(),
     HttpHeaders.LastModified.lowercase(),
     HttpHeaders.Expires.lowercase(),
     HttpHeaders.ContentDisposition.lowercase(),
     HttpHeaders.Vary.lowercase()
 )
+
+private val ACTIVE_CONTENT_TYPES = setOf("text/html", "application/xhtml+xml", "image/svg+xml")
+private val SAFE_PROXY_METHODS = setOf("GET", "HEAD", "OPTIONS")
 
 private val PROXY_REQUEST_HEADERS = setOf(
     HttpHeaders.Accept.lowercase(),

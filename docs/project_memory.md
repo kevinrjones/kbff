@@ -57,3 +57,77 @@
 - **Gotchas:** Ktor `3.6.3` deprecates `Accept-Charset`; the proxy no longer forwards that header. No general SCA tool was run; the three advisories in the plan were checked against resolved Ktor and Netty artifacts.
 - **Test coverage:** `./gradlew test` passes on the upgraded runtime graph. Gradle dependency insight confirms Ktor server sessions `3.6.3`, Netty HTTP codecs and transport `4.2.22.Final`.
 - **Advisories:** Ktor `3.6.3` includes fixes for CVE-2026-123317 (fixed in `3.6.1`) and CVE-2026-142046 (fixed in `3.6.2`); Netty `4.2.22.Final` is later than the `4.2.13.Final` fix for CVE-2026-42580.
+
+### Bounded Session and Proxy Resources
+
+- **Date completed:** 2026-12-23 22:06 GMT
+- **What shipped:** In-memory session storage now limits the store to 2,000 entries and 32 KiB per serialized session. It expires idle entries after 30 minutes and all entries after 8 hours. Proxy response streaming is bounded to 25 MiB, 30 seconds, and 100 concurrent upstream requests by default.
+- **Key decision:** The proxy uses `HttpStatement.execute {}` with an 8 KiB buffer, flushes each chunk, and releases its semaphore in `finally`. Known oversized bodies return `413`; an unknown-length response that crosses the cap is terminated after streaming begins.
+- **Gotchas:** A client may observe a truncated response if an unknown-length upstream body crosses the cap after response headers have been sent. In-memory capacity overflow rejects new writes. Production session stores still need their own expiry and size enforcement.
+- **Test coverage:** Deterministic store tests cover expiry, capacity reuse, entry count, and serialized size. Auth route tests cover repeated anonymous logins. Proxy tests cover known and unknown response sizes, timeout cancellation, concurrency, and a real Netty/CIO client disconnect that closes a chunked JDK HTTP upstream.
+- **Complexity:** The full suite passes. `lizard` found no threshold violations or warnings; maximum complexity was CCN 11 in `OidcService.refreshTokens`. The route and metadata helpers were split, and no further complexity reduction was needed within the configured thresholds.
+
+### CSRF-Protected POST Logout
+
+- **Date completed:** 2026-12-23 22:12 GMT
+- **What shipped:** GET logout is removed. `/bff/user` now returns only the `/bff/logout` path, and logout requires POST with the session CSRF token in the configured header.
+- **Key decision:** The browser obtains the CSRF token from `/bff/user` and sends it in a header; URLs and logout logs contain no token.
+- **Gotchas:** Clients that used GET logout or appended `sid` to a URL must change to POST.
+- **Test coverage:** Auth route tests reject missing, mismatched, and stale CSRF headers; accept the current token; verify GET is unavailable; and assert the user response's logout path has no token.
+
+### OIDC Discovery and Identity Binding
+
+- **Date completed:** 2026-12-23 22:23 GMT
+- **What shipped:** Discovery issuer must match configured `authority`. Provider endpoints must use an allowed HTTPS origin, and OIDC and JWKS requests do not follow redirects. JWKS bodies are limited to 1 MiB.
+- **Key decision:** Cross-origin provider endpoints require an exact `allowedEndpointOrigins` entry. HTTP is allowed only for explicitly listed loopback endpoints in non-production mode.
+- **Gotchas:** Hosts using a separate JWKS, UserInfo, or token origin must add that exact origin. The application closes the OIDC service wrapper when auth routes stop.
+- **Test coverage:** Signed-token and route tests reject mismatched issuers, insecure and disallowed endpoints, discovery and JWKS redirects, missing or mismatched UserInfo subjects, and refreshed subject/audience changes. Valid refresh identity and callback failure paths also pass.
+
+### Explicit OIDC Client Authentication
+
+- **Date completed:** 2026-12-23 22:26 GMT
+- **What shipped:** OIDC client authentication is configured as `CLIENT_SECRET_BASIC`, `CLIENT_SECRET_POST`, or `NONE`. The service no longer changes methods or retries as a public client after `invalid_client`.
+- **Key decision:** A public client must explicitly select `NONE`; confidential methods require a nonblank secret and must be advertised by provider metadata when methods are listed.
+- **Gotchas:** Deployments that previously relied on metadata-driven selection or retry fallback must set the intended method in `KbffConfiguration`.
+- **Test coverage:** Service tests verify no downgrade on code exchange or refresh and verify an explicitly configured public client uses `NONE`.
+
+### Claim and Diagnostic Data Exposure
+
+- **Date completed:** 2026-12-23 22:31 GMT
+- **What shipped:** `/bff/user` now applies `security.exposedClaims` and reserves claim names with the `bff:` prefix. Public OIDC errors use fixed messages. Authentication, proxy, and OIDC diagnostics omit state, query values, token values, and provider error bodies.
+- **Key decision:** The default allowlist includes standard profile and role claims. Applications can add required names through `exposedClaims`; provider claims cannot override BFF-owned names.
+- **Gotchas:** Applications that need custom claims must add them to the explicit allowlist. Error responses no longer include provider or network details.
+- **Test coverage:** Sentinel tests confirm sensitive claims and provider error details are absent from browser responses and logs; proxy query sentinels are also absent from logs. Tests confirm allowed name and role claims remain and provider-supplied `bff:logout_url` is replaced.
+
+### Active Upstream Content Isolation
+
+- **Date completed:** 2026-12-23 22:35 GMT
+- **What shipped:** Proxy responses with HTML, XHTML, or SVG content types now override upstream inline disposition and force download. They include a sandbox CSP and `X-Content-Type-Options: nosniff`.
+- **Key decision:** Apply isolation at the BFF response boundary instead of trusting the upstream's CSP or disposition headers.
+- **Gotchas:** The library response headers are tested, but browser behavior and host security-header integration still require a deployment check.
+- **Test coverage:** Proxy tests return controlled HTML and SVG with upstream `inline` disposition and verify attachment, sandbox, and `nosniff` headers.
+
+### One-Time Login Transactions
+
+- **Date completed:** 2026-12-23 22:42 GMT
+- **What shipped:** Login state, nonce, verifier, and return URL are stored in a separate server-side transaction. An opaque, HTTP-only binding cookie links the browser to the transaction. Callback handling atomically consumes it before token exchange.
+- **Key decision:** A login attempt does not replace the authenticated session. Successful callback rotates the existing transport ID; failed setup or callback leaves the previous session intact.
+- **Gotchas:** Production `KbffSessionStorage` implementations must provide atomic `consume` across instances. The default method fails closed. The binding cookie is `Secure` and uses the `__Host-` prefix in production.
+- **Test coverage:** Auth route tests cover failed setup while authenticated, successful login ID rotation, rejected replay, and concurrent callbacks with exactly one token exchange. Storage tests confirm a transaction can be consumed only once.
+
+### Proxy HTTP Framing and Error Handling
+
+- **Date completed:** 2026-12-23 23:04 GMT
+- **What shipped:** Proxy requests use engine-generated framing, response forwarding filters hop-by-hop and `Connection`-nominated headers, and safe status-specific headers are retained. Upstream client failures map to generic `502` or `504` responses; cancellation still propagates.
+- **Key decision:** The proxy client does not inherit caller `expectSuccess`, redirect, or other client-level plugins. A response-size limit or client disconnect closes the upstream stream.
+- **Gotchas:** Unknown-length responses that exceed the cap can end as truncated streams. The host must handle the documented proxy status and partial-stream behavior.
+- **Test coverage:** Real-engine tests cover chunked uploads, redirects, client cancellation, and upstream disconnect. Route tests cover `401`, `405`, `429`, and `206` headers with caller `expectSuccess=true`, generic client failures, and cancellation behavior.
+
+### Endpoint and Build Hardening
+
+- **Date completed:** 2026-12-23 23:12 GMT
+- **What shipped:** Production configuration rejects HTTP OIDC and proxy endpoints. Safe proxy methods are denied unless each endpoint explicitly enables them. CI actions use immutable SHAs, write permissions are limited to tag releases, and the Gradle wrapper has a verified distribution checksum.
+- **Key decision:** A host must list only methods that are genuinely safe for each downstream endpoint. No safe method is enabled by default.
+- **Gotchas:** KBFF cannot inspect whether a specific downstream `GET`, `HEAD`, or `OPTIONS` handler changes state. The host must verify each opt-in method. The deployed shared cache and browser/CSP behavior were not available for integration testing.
+- **Test coverage:** Configuration tests reject insecure production endpoints. Proxy tests show `GET` is rejected without endpoint opt-in. Build-policy tests verify action pins, permissions, and the Gradle checksum. `./gradlew test` passes.
+- **Follow-up:** Validate each host-approved `GET`, `HEAD`, and `OPTIONS` operation against the deployed downstream, and test shared-cache and browser/CSP behavior in the host application.

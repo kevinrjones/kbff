@@ -2,8 +2,16 @@ package com.knowledgespike.feature.kbff.domain.model
 
 import kotlinx.serialization.Serializable
 import org.slf4j.LoggerFactory
+import java.net.URI
 
 private val logger = LoggerFactory.getLogger("com.knowledgespike.feature.kbff.domain.model.Configuration")
+
+@Serializable
+enum class OidcClientAuthenticationMethod {
+    CLIENT_SECRET_BASIC,
+    CLIENT_SECRET_POST,
+    NONE
+}
 
 @Serializable
 data class OidcConfiguration(
@@ -17,10 +25,12 @@ data class OidcConfiguration(
     val sslTrustAll: Boolean = false,
     val sslCertificatePath: String? = null,
     val connectTimeoutMillis: Long = 5000L,
-    val socketTimeoutMillis: Long = 5000L
+    val socketTimeoutMillis: Long = 5000L,
+    val allowedEndpointOrigins: List<String> = emptyList(),
+    val clientAuthenticationMethod: OidcClientAuthenticationMethod = OidcClientAuthenticationMethod.CLIENT_SECRET_BASIC
 ) {
     override fun toString(): String {
-        return "OidcConfiguration(authority='$authority', discoveryUrl='$discoveryUrl', clientId='$clientId', clientSecret='****', scopes=$scopes, redirectUri='$redirectUri', postLogoutRedirectUri='$postLogoutRedirectUri', sslTrustAll=$sslTrustAll, sslCertificatePath=$sslCertificatePath, connectTimeoutMillis=$connectTimeoutMillis, socketTimeoutMillis=$socketTimeoutMillis)"
+        return "OidcConfiguration(authority='$authority', discoveryUrl='$discoveryUrl', clientId='$clientId', clientSecret='****', scopes=$scopes, redirectUri='$redirectUri', postLogoutRedirectUri='$postLogoutRedirectUri', sslTrustAll=$sslTrustAll, sslCertificatePath=$sslCertificatePath, connectTimeoutMillis=$connectTimeoutMillis, socketTimeoutMillis=$socketTimeoutMillis, allowedEndpointOrigins=$allowedEndpointOrigins, clientAuthenticationMethod=$clientAuthenticationMethod)"
     }
 }
 
@@ -33,14 +43,46 @@ data class SecurityConfiguration(
     val csp: String = "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; form-action 'self';",
     val frameOptions: String = "DENY",
     val contentTypeOptions: String = "nosniff",
-    val permissionsPolicy: String? = null
+    val permissionsPolicy: String? = null,
+    val exposedClaims: List<String> = listOf(
+        "sub",
+        "name",
+        "given_name",
+        "family_name",
+        "email",
+        "email_verified",
+        "preferred_username",
+        "role",
+        "roles"
+    )
 )
 
 @Serializable
-data class ProxyEndpoint(val path: String, val targetUrl: String)
+data class ProxyEndpoint(
+    val path: String,
+    val targetUrl: String,
+    val safeMethods: Set<String> = emptySet()
+) {
+    init {
+        require(safeMethods.all { it in setOf("GET", "HEAD", "OPTIONS") }) {
+            "safeMethods may only contain GET, HEAD, or OPTIONS"
+        }
+    }
+}
 
 @Serializable
-data class ProxyConfiguration(val endpoints: List<ProxyEndpoint> = emptyList())
+data class ProxyConfiguration(
+    val endpoints: List<ProxyEndpoint> = emptyList(),
+    val maxResponseBytes: Long = 25L * 1024 * 1024,
+    val requestTimeoutMillis: Long = 30_000,
+    val maxConcurrentRequests: Int = 100
+) {
+    init {
+        require(maxResponseBytes > 0) { "maxResponseBytes must be positive" }
+        require(requestTimeoutMillis > 0) { "requestTimeoutMillis must be positive" }
+        require(maxConcurrentRequests > 0) { "maxConcurrentRequests must be positive" }
+    }
+}
 
 class OidcConfigurationBuilder {
     var authority: String = ""
@@ -54,6 +96,8 @@ class OidcConfigurationBuilder {
     var sslCertificatePath: String? = null
     var connectTimeoutMillis: Long = 5000L
     var socketTimeoutMillis: Long = 5000L
+    var allowedEndpointOrigins: List<String> = emptyList()
+    var clientAuthenticationMethod: OidcClientAuthenticationMethod = OidcClientAuthenticationMethod.CLIENT_SECRET_BASIC
 
     fun build() = OidcConfiguration(
         authority,
@@ -66,7 +110,9 @@ class OidcConfigurationBuilder {
         sslTrustAll,
         sslCertificatePath,
         connectTimeoutMillis,
-        socketTimeoutMillis
+        socketTimeoutMillis,
+        allowedEndpointOrigins,
+        clientAuthenticationMethod
     )
 }
 
@@ -79,6 +125,17 @@ class SecurityConfigurationBuilder {
     var frameOptions: String = "DENY"
     var contentTypeOptions: String = "nosniff"
     var permissionsPolicy: String? = null
+    var exposedClaims: List<String> = listOf(
+        "sub",
+        "name",
+        "given_name",
+        "family_name",
+        "email",
+        "email_verified",
+        "preferred_username",
+        "role",
+        "roles"
+    )
 
     fun build() = SecurityConfiguration(
         enableCsrf,
@@ -88,18 +145,27 @@ class SecurityConfigurationBuilder {
         csp,
         frameOptions,
         contentTypeOptions,
-        permissionsPolicy
+        permissionsPolicy,
+        exposedClaims
     )
 }
 
 class ProxyConfigurationBuilder {
     private val endpoints = mutableListOf<ProxyEndpoint>()
+    var maxResponseBytes: Long = 25L * 1024 * 1024
+    var requestTimeoutMillis: Long = 30_000
+    var maxConcurrentRequests: Int = 100
 
-    fun endpoint(path: String, targetUrl: String) {
-        endpoints.add(ProxyEndpoint(path, targetUrl))
+    fun endpoint(path: String, targetUrl: String, safeMethods: Set<String> = emptySet()) {
+        endpoints.add(ProxyEndpoint(path, targetUrl, safeMethods.map { it.uppercase() }.toSet()))
     }
 
-    fun build() = ProxyConfiguration(endpoints.toList())
+    fun build() = ProxyConfiguration(
+        endpoints = endpoints.toList(),
+        maxResponseBytes = maxResponseBytes,
+        requestTimeoutMillis = requestTimeoutMillis,
+        maxConcurrentRequests = maxConcurrentRequests
+    )
 }
 
 @Serializable
@@ -140,5 +206,39 @@ class KbffConfiguration {
         if (isProduction && oidc.sslTrustAll) {
             throw IllegalStateException("Security breach: sslTrustAll=true is strictly prohibited in production mode.")
         }
+        if (!isProduction) return
+
+        listOf(
+            "OIDC authority" to oidc.authority,
+            "OIDC discovery URL" to oidc.discoveryUrl,
+            "OIDC redirect URI" to oidc.redirectUri,
+            "OIDC post-logout redirect URI" to oidc.postLogoutRedirectUri
+        ).forEach { (name, value) ->
+            if (value.isNotBlank()) requireHttpsUrl(value, name)
+        }
+        oidc.allowedEndpointOrigins.forEach { origin ->
+            val uri = requireHttpsUrl(origin, "OIDC allowed endpoint origin")
+            if (
+                (!uri.rawPath.isNullOrEmpty() && uri.rawPath != "/") ||
+                uri.rawQuery != null || uri.rawFragment != null
+            ) {
+                throw IllegalStateException("OIDC allowed endpoint entries must be origins without paths")
+            }
+        }
+        proxy.endpoints.forEach { endpoint ->
+            requireHttpsUrl(endpoint.targetUrl, "Proxy endpoint ${endpoint.path}")
+        }
+    }
+
+    private fun requireHttpsUrl(value: String, name: String): URI {
+        val uri = runCatching { URI.create(value) }.getOrNull()
+            ?: throw IllegalStateException("$name must be a valid HTTPS URL")
+        if (
+            !uri.scheme.equals("https", ignoreCase = true) || uri.host.isNullOrBlank() ||
+            uri.rawUserInfo != null || uri.rawFragment != null
+        ) {
+            throw IllegalStateException("$name must use HTTPS and a valid host")
+        }
+        return uri
     }
 }

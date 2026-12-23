@@ -9,14 +9,22 @@ import com.knowledgespike.feature.kbff.domain.service.OidcService
 import io.ktor.client.*
 import io.ktor.client.engine.mock.*
 import io.ktor.client.request.*
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
+import io.ktor.utils.io.ByteReadChannel
 import io.ktor.server.application.*
 import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
 import io.ktor.server.testing.*
 import io.mockk.coEvery
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.core.read.ListAppender
 import org.junit.jupiter.api.Test
 import org.koin.dsl.module
 import org.koin.ktor.plugin.Koin
@@ -24,8 +32,11 @@ import strikt.api.expectThat
 import strikt.assertions.isEqualTo
 import strikt.assertions.isNotNull
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import org.slf4j.LoggerFactory
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class KbffProxyRoutesTest {
 
@@ -35,6 +46,192 @@ class KbffProxyRoutesTest {
         override suspend fun write(id: String, value: String) = Unit
 
         override suspend fun invalidate(id: String) = Unit
+    }
+
+    @Test
+    fun `proxy rejects an oversized upstream response`() = testApplication {
+        val session = newActiveSession()
+        val oidcService = mockk<OidcService>()
+        var upstreamHits = 0
+        val httpClient = HttpClient(MockEngine {
+            upstreamHits += 1
+            respond("0123456789", headers = headersOf(HttpHeaders.ContentLength, "10"))
+        })
+        val config = testProxyConfiguration().apply {
+            proxy {
+                endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
+                maxResponseBytes = 4
+            }
+            security { enableCsrf = false }
+        }
+
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, oidcService) }
+        }
+
+        val response = client.get("/api/large") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+
+        assertEquals(HttpStatusCode.PayloadTooLarge, response.status)
+        assertEquals(1, upstreamHits)
+    }
+
+    @Test
+    fun `proxy rejects safe methods unless endpoint explicitly enables them`() = testApplication {
+        val session = newActiveSession()
+        var upstreamHits = 0
+        val httpClient = HttpClient(MockEngine {
+            upstreamHits += 1
+            respond("ok")
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "http://downstream.example/api") }
+            security { enableCsrf = false }
+        }
+
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+
+        val response = client.get("/api/resource") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+
+        assertEquals(HttpStatusCode.MethodNotAllowed, response.status)
+        assertEquals(0, upstreamHits)
+    }
+
+    @Test
+    fun `proxy caps chunked upstream response while streaming`() = testApplication {
+        val session = newActiveSession()
+        val httpClient = HttpClient(MockEngine {
+            respond(
+                ByteReadChannel("0123456789".toByteArray()),
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Plain.toString())
+            )
+        })
+        val config = testProxyConfiguration().apply {
+            proxy {
+                endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
+                maxResponseBytes = 4
+            }
+            security { enableCsrf = false }
+        }
+
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+
+        val response = client.get("/api/chunked") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+        val body = runCatching { response.bodyAsText() }.getOrDefault("")
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertTrue(body.length <= 4)
+    }
+
+    @Test
+    fun `proxy timeout cancels upstream request`() = testApplication {
+        val session = newActiveSession()
+        val oidcService = mockk<OidcService>()
+        val upstreamStarted = CompletableDeferred<Unit>()
+        val upstreamCancelled = AtomicBoolean(false)
+        val httpClient = HttpClient(MockEngine {
+            upstreamStarted.complete(Unit)
+            try {
+                awaitCancellation()
+            } finally {
+                upstreamCancelled.set(true)
+            }
+        })
+        val config = testProxyConfiguration().apply {
+            proxy {
+                endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
+                requestTimeoutMillis = 100
+            }
+            security { enableCsrf = false }
+        }
+
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, oidcService) }
+        }
+
+        val response = client.get("/api/slow") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+
+        upstreamStarted.await()
+        assertEquals(HttpStatusCode.GatewayTimeout, response.status)
+        assertTrue(upstreamCancelled.get())
+    }
+
+
+    @Test
+    fun `proxy rejects requests over configured concurrency limit`() = testApplication {
+        val session = newActiveSession()
+        val oidcService = mockk<OidcService>()
+        val upstreamStarted = CompletableDeferred<Unit>()
+        val releaseUpstream = CompletableDeferred<Unit>()
+        val httpClient = HttpClient(MockEngine {
+            upstreamStarted.complete(Unit)
+            releaseUpstream.await()
+            respond("ok")
+        })
+        val config = testProxyConfiguration().apply {
+            proxy {
+                endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
+                maxConcurrentRequests = 1
+                requestTimeoutMillis = 5_000
+            }
+            security { enableCsrf = false }
+        }
+
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, oidcService) }
+        }
+
+        coroutineScope {
+            val firstRequest = async {
+                client.get("/api/first") {
+                    header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+                }
+            }
+            upstreamStarted.await()
+            val secondResponse = client.get("/api/second") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            }
+            releaseUpstream.complete(Unit)
+
+            assertEquals(HttpStatusCode.ServiceUnavailable, secondResponse.status)
+            assertEquals(HttpStatusCode.OK, firstRequest.await().status)
+        }
     }
 
     @Test
@@ -55,9 +252,9 @@ class KbffProxyRoutesTest {
             respond("ok", headers = headers)
         })
         val oidcService = mockk<OidcService>()
-        val config = KbffConfiguration().apply {
+        val config = testProxyConfiguration().apply {
             proxy {
-                endpoint("/api", "https://downstream.com/api")
+                endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
             }
             security {
                 enableCsrf = false
@@ -89,11 +286,154 @@ class KbffProxyRoutesTest {
     }
 
     @Test
+    fun `proxy request query secrets are not logged`() = testApplication {
+        val session = newActiveSession()
+        val httpClient = HttpClient(MockEngine { respond("ok") })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD", "OPTIONS")) }
+            security { enableCsrf = false }
+        }
+        val logger = LoggerFactory.getLogger(
+            "com.knowledgespike.feature.kbff.presentation.route.KbffProxyRoutes"
+        ) as Logger
+        val appender = ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>().apply { start() }
+        logger.addAppender(appender)
+
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+
+        try {
+            val response = client.get("/api/test?access_token=proxy-query-secret") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            }
+            assertEquals(HttpStatusCode.OK, response.status)
+        } finally {
+            logger.detachAppender(appender)
+        }
+
+        assertTrue(appender.list.none { it.formattedMessage.contains("proxy-query-secret") })
+    }
+
+    @Test
+    fun `active upstream content is isolated and forced to download`() = testApplication {
+        val session = newActiveSession()
+        val activeContentTypes = listOf("text/html", "image/svg+xml")
+        val responseIndex = AtomicInteger()
+        val httpClient = HttpClient(MockEngine {
+            val contentType = activeContentTypes[responseIndex.getAndIncrement()]
+            respond(
+                "<script>active-content-sentinel</script>",
+                headers = headersOf(
+                    HttpHeaders.ContentType to listOf(contentType),
+                    HttpHeaders.ContentDisposition to listOf("inline")
+                )
+            )
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD", "OPTIONS")) }
+            security { enableCsrf = false }
+        }
+
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+
+        activeContentTypes.forEachIndexed { index, _ ->
+            val response = client.get("/api/active-$index") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            }
+
+            assertEquals("attachment", response.headers[HttpHeaders.ContentDisposition])
+            assertTrue(response.headers["Content-Security-Policy"].orEmpty().contains("sandbox"))
+            assertEquals("nosniff", response.headers["X-Content-Type-Options"])
+        }
+    }
+
+    @Test
+    fun `proxy preserves status-specific response headers`() = testApplication {
+        val session = newActiveSession()
+        val responseCases = listOf(
+            Triple("unauthorized", HttpStatusCode.Unauthorized, HttpHeaders.WWWAuthenticate to "Bearer realm=api"),
+            Triple("method", HttpStatusCode.MethodNotAllowed, HttpHeaders.Allow to "GET, POST"),
+            Triple("rate-limit", HttpStatusCode.TooManyRequests, HttpHeaders.RetryAfter to "60"),
+            Triple("partial", HttpStatusCode.PartialContent, HttpHeaders.ContentRange to "bytes 0-3/10")
+        )
+        val httpClient = HttpClient(MockEngine { request ->
+            val (_, status, header) = responseCases.single { it.first == request.url.encodedPath.substringAfterLast('/') }
+            respond("data", status, headersOf(header.first, header.second))
+        }) {
+            expectSuccess = true
+        }
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD", "OPTIONS")) }
+            security { enableCsrf = false }
+        }
+
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+
+        responseCases.forEach { (path, status, header) ->
+            val response = client.get("/api/$path") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            }
+
+            assertEquals(status, response.status)
+            assertEquals(header.second, response.headers[header.first])
+        }
+    }
+
+    @Test
+    fun `unexpected upstream client failures return a generic bad gateway`() = testApplication {
+        val session = newActiveSession()
+        val httpClient = HttpClient(MockEngine {
+            throw IllegalStateException("upstream-internal-secret")
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD", "OPTIONS")) }
+            security { enableCsrf = false }
+        }
+
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+
+        val response = client.get("/api/failure") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+        val body = response.bodyAsText()
+
+        assertEquals(HttpStatusCode.BadGateway, response.status)
+        assertTrue(!body.contains("upstream-internal-secret"))
+    }
+
+    @Test
     fun `test proxy fails when csrf enabled but header missing`() = testApplication {
         val oidcService = mockk<OidcService>()
-        val config = KbffConfiguration().apply {
+        val config = testProxyConfiguration().apply {
             proxy {
-                endpoint("/api/player", "http://localhost:8080/api/player")
+                endpoint("/api/player", "http://localhost:8080/api/player", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
             }
             security {
                 enableCsrf = true
@@ -144,9 +484,9 @@ class KbffProxyRoutesTest {
     @Test
     fun `test proxy fails when csrf enabled but header mismatched`() = testApplication {
         val oidcService = mockk<OidcService>()
-        val config = KbffConfiguration().apply {
+        val config = testProxyConfiguration().apply {
             proxy {
-                endpoint("/api/player", "http://localhost:8080/api/player")
+                endpoint("/api/player", "http://localhost:8080/api/player", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
             }
             security {
                 enableCsrf = true
@@ -197,9 +537,9 @@ class KbffProxyRoutesTest {
     @Test
     fun `test proxy succeeds when csrf enabled and header matches`() = testApplication {
         val oidcService = mockk<OidcService>()
-        val config = KbffConfiguration().apply {
+        val config = testProxyConfiguration().apply {
             proxy {
-                endpoint("/api/player", "http://localhost:8080/api/player")
+                endpoint("/api/player", "http://localhost:8080/api/player", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
             }
             security {
                 enableCsrf = true
@@ -255,9 +595,9 @@ class KbffProxyRoutesTest {
     @Test
     fun `test proxy downstream failure returns bad gateway`() = testApplication {
         val oidcService = mockk<OidcService>()
-        val config = KbffConfiguration().apply {
+        val config = testProxyConfiguration().apply {
             proxy {
-                endpoint("/api/player", "http://localhost:8080/api/player")
+                endpoint("/api/player", "http://localhost:8080/api/player", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
             }
             security {
                 enableCsrf = false
@@ -310,9 +650,9 @@ class KbffProxyRoutesTest {
     @Test
     fun `test player proxy route forwards bearer token`() = testApplication {
         val oidcService = mockk<OidcService>()
-        val config = KbffConfiguration().apply {
+        val config = testProxyConfiguration().apply {
             proxy {
-                endpoint("/api/player", "http://localhost:8080/api/player")
+                endpoint("/api/player", "http://localhost:8080/api/player", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
             }
             security {
                 enableCsrf = false
@@ -372,9 +712,9 @@ class KbffProxyRoutesTest {
     @Test
     fun `test proxy forwarding with token injection`() = testApplication {
         val oidcService = mockk<OidcService>()
-        val config = KbffConfiguration().apply {
+        val config = testProxyConfiguration().apply {
             proxy {
-                endpoint("/api", "https://downstream.com/api")
+                endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
             }
             security {
                 enableCsrf = false
@@ -436,9 +776,9 @@ class KbffProxyRoutesTest {
     @Test
     fun `test proxy with token refresh`() = testApplication {
         val oidcService = mockk<OidcService>()
-        val config = KbffConfiguration().apply {
+        val config = testProxyConfiguration().apply {
             proxy {
-                endpoint("/api", "https://downstream.com/api")
+                endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
             }
             security {
                 enableCsrf = false
@@ -515,9 +855,9 @@ class KbffProxyRoutesTest {
         val oidcService = mockk<OidcService>()
         coEvery { oidcService.refreshTokens("refresh-token", any()) } returns
             MetadataUnavailableError("provider unavailable").left()
-        val config = KbffConfiguration().apply {
+        val config = testProxyConfiguration().apply {
             proxy {
-                endpoint("/api", "https://downstream.com/api")
+                endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
             }
             security {
                 enableCsrf = false
@@ -554,9 +894,9 @@ class KbffProxyRoutesTest {
     @Test
     fun `test proxy without CSRF header should fail for POST`() = testApplication {
         val oidcService = mockk<OidcService>()
-        val config = KbffConfiguration().apply {
+        val config = testProxyConfiguration().apply {
             proxy {
-                endpoint("/api", "https://downstream.com/api")
+                endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
             }
             security {
                 enableCsrf = true
@@ -608,9 +948,9 @@ class KbffProxyRoutesTest {
     @Test
     fun `test proxy with CSRF header should succeed for POST`() = testApplication {
         val oidcService = mockk<OidcService>()
-        val config = KbffConfiguration().apply {
+        val config = testProxyConfiguration().apply {
             proxy {
-                endpoint("/api", "https://downstream.com/api")
+                endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
             }
             security {
                 enableCsrf = true
@@ -663,9 +1003,9 @@ class KbffProxyRoutesTest {
     @Test
     fun `test proxy blocking untrusted target`() = testApplication {
         val oidcService = mockk<OidcService>()
-        val config = KbffConfiguration().apply {
+        val config = testProxyConfiguration().apply {
             proxy {
-                endpoint("/api", "http://trusted-internal-api/api")
+                endpoint("/api", "http://trusted-internal-api/api", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
             }
             security {
                 enableCsrf = false
@@ -726,9 +1066,9 @@ class KbffProxyRoutesTest {
     @Test
     fun `test proxy forwards POST data`() = testApplication {
         val oidcService = mockk<OidcService>()
-        val config = KbffConfiguration().apply {
+        val config = testProxyConfiguration().apply {
             proxy {
-                endpoint("/api", "https://downstream.com/api")
+                endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
             }
             security {
                 enableCsrf = false
@@ -790,7 +1130,7 @@ class KbffProxyRoutesTest {
     @Test
     fun `test proxy forwards data with Content-Length header`() = testApplication {
         val oidcService = mockk<OidcService>()
-        val config = KbffConfiguration().apply {
+        val config = testProxyConfiguration().apply {
             proxy {
                 endpoint("/api", "https://downstream.com/api")
             }
@@ -852,9 +1192,9 @@ class KbffProxyRoutesTest {
     @Test
     fun `test proxy encodes remaining path before forwarding downstream`() = testApplication {
         val oidcService = mockk<OidcService>()
-        val config = KbffConfiguration().apply {
+        val config = testProxyConfiguration().apply {
             proxy {
-                endpoint("/api", "https://downstream.com/api")
+                endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
             }
             security {
                 enableCsrf = false
@@ -917,4 +1257,19 @@ private fun KbffSession.asActiveTestSession(): KbffSession {
         createdAt = createdAt ?: now,
         lastAccessedAt = lastAccessedAt ?: now
     )
+}
+
+private fun newActiveSession(): KbffSession = KbffSession(
+    sessionId = "resource-limit-session",
+    accessToken = "access-token"
+).asActiveTestSession()
+
+private fun testProxyConfiguration() = KbffConfiguration().apply {
+    environment(isProduction = false)
+}
+
+private fun proxySessionSerializer(session: KbffSession) = object : SessionSerializer<KbffSession> {
+    override fun deserialize(text: String): KbffSession = session
+
+    override fun serialize(session: KbffSession): String = "mock-session"
 }

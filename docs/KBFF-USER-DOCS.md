@@ -22,6 +22,7 @@ The library uses a DSL-based configuration model via the `KbffConfiguration` cla
 
 ```kotlin
 val config = KbffConfiguration().apply {
+    environment(isProduction = false) // Local development only
     oidc {
         authority = "https://identity-server"
         discoveryUrl = "https://identity-server/.well-known/openid-configuration"
@@ -34,7 +35,7 @@ val config = KbffConfiguration().apply {
 }
 ```
 
-- `authority`: The OIDC provider's authority URL.
+- `authority`: The expected OIDC issuer URL. Use HTTPS in production.
 - `discoveryUrl`: The URL to the OIDC discovery document.
 - `clientId` & `clientSecret`: Your application credentials.
 - `scopes`: The list of scopes to request.
@@ -56,7 +57,7 @@ val config = KbffConfiguration().apply {
     }
 ```
 
-- `enableCsrf`: If true, non-GET requests will require a CSRF header matching the session's token.
+- `enableCsrf`: If true, POST, PUT, DELETE, and PATCH requests require a CSRF header matching the session's token.
 - `csrfHeaderName`: The name of the header expected (default: `X-BFF-CSRF`).
 - `hsts`: Enable HTTP Strict Transport Security (HSTS).
 - `csp`: Define your Content-Security-Policy.
@@ -67,12 +68,18 @@ val config = KbffConfiguration().apply {
 
 ```kotlin
     proxy {
-        endpoint(path = "/api/v1", targetUrl = "https://downstream-service/v1")
+        endpoint(
+            path = "/api/v1",
+            targetUrl = "https://downstream-service/v1",
+            safeMethods = setOf("GET", "HEAD", "OPTIONS")
+        )
         endpoint(path = "/api/v2", targetUrl = "https://another-service/v2")
     }
 ```
 
 - Each `endpoint` maps a local path prefix to a downstream target URL. Requests to these paths will include the authenticated user's access token in the `Authorization: Bearer` header.
+- In production, OIDC and proxy endpoints must use HTTPS. `GET`, `HEAD`, and `OPTIONS` are denied unless the endpoint lists them in `safeMethods`. List only methods that do not change downstream state.
+- Production OIDC and proxy URLs must use HTTPS. Safe methods are denied unless the endpoint lists them in `safeMethods`. Only list methods that do not change downstream state.
 
 ---
 
@@ -98,6 +105,10 @@ install(Sessions) {
 ```
 
 `InMemoryKbffSessionStorage` is for local development and tests. Use a durable, shared `KbffSessionStorage` implementation in production. Do not configure a value-based `cookie<KbffSession>` without a storage argument. Its browser cookie can contain tokens and claims. KBFF rejects value-based sessions for login and authentication.
+
+Login state and PKCE data use a separate server-side transaction. A production `KbffSessionStorage` must implement atomic `consume` across application instances. A store without this operation fails closed on callbacks.
+
+Login state, nonce, and verifier are stored separately from the authenticated session. A production `KbffSessionStorage` must implement atomic `consume` across instances. A store without this operation rejects callbacks.
 
 1. **Install Security Headers**:
    Apply security headers to your Ktor application.
@@ -137,8 +148,8 @@ install(Sessions) {
 
 - `GET /bff/login?returnUrl=...`: Initiates the OIDC login flow.
 - `GET /signin-oidc`: The callback endpoint for the OIDC provider (as configured in `redirectUri`).
-- `POST /bff/logout`: Logs the user out locally and (if configured) from the OIDC provider. Requires a valid CSRF header.
-- `GET /bff/user`: Returns the current user's claims in JSON format.
+- `POST /bff/logout`: Logs the user out locally and (if configured) from the OIDC provider. Send the `csrfToken` from `/bff/user` in the configured CSRF header. Do not put it in a URL. GET logout is not supported.
+- `GET /bff/user`: Returns only claims listed in `security.exposedClaims`. The `bff:` claim prefix is reserved.
 
 ---
 
@@ -151,7 +162,7 @@ The library automatically manages access tokens for proxied requests:
 
 ### CSRF Protection
 
-When `enableCsrf` is active, all state-changing requests (POST, PUT, DELETE, PATCH) must include a header matching the session's `csrfToken`. The token can be retrieved from the `/bff/user` endpoint or directly from the session if accessible.
+When `enableCsrf` is active, all state-changing requests (POST, PUT, DELETE, PATCH) must include a header matching the session's `csrfToken`. The token can be retrieved from the `/bff/user` endpoint. Do not put it in a URL.
 
 ```http
 POST /api/v1/update-data

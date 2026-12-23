@@ -112,12 +112,12 @@ internal suspend fun ApplicationCall.respondCsrfRejected() {
 }
 
 internal suspend fun ApplicationCall.respondOidcError(error: OidcFlowError) {
-    val (status, code) = when (error) {
-        is NetworkError -> HttpStatusCode.BadGateway to "oidc_network_failure"
-        is MetadataUnavailableError -> HttpStatusCode.BadGateway to "oidc_metadata_unavailable"
-        is InvalidTokenResponseError -> HttpStatusCode.Unauthorized to "authentication_failed"
-        is ParseValidationError -> HttpStatusCode.BadRequest to "oidc_parse_validation_failure"
-        is ValidationError -> HttpStatusCode.BadRequest to "oidc_validation_failure"
+    val (status, code, message) = when (error) {
+        is NetworkError -> Triple(HttpStatusCode.BadGateway, "oidc_network_failure", "Authentication provider is unavailable")
+        is MetadataUnavailableError -> Triple(HttpStatusCode.BadGateway, "oidc_metadata_unavailable", "Authentication provider is unavailable")
+        is InvalidTokenResponseError -> Triple(HttpStatusCode.Unauthorized, "authentication_failed", "Authentication failed")
+        is ParseValidationError -> Triple(HttpStatusCode.BadRequest, "oidc_parse_validation_failure", "Authentication response is invalid")
+        is ValidationError -> Triple(HttpStatusCode.BadRequest, "oidc_validation_failure", "Authentication could not be validated")
     }
-    respond(status, KbffErrorResponse(code, error.message))
+    respond(status, KbffErrorResponse(code, message))
 }

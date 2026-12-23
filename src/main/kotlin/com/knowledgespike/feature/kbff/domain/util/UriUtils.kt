@@ -37,7 +37,7 @@ object UriUtils {
                 it.equals(host, ignoreCase = true)
             }
         } catch (e: Exception) {
-            logger.warn("Failed to parse target URL: {}", targetUrl.encodeURLPath(), e)
+            logger.warn("Failed to parse proxy target URL: {}", e::class.simpleName)
             false
         }
     }

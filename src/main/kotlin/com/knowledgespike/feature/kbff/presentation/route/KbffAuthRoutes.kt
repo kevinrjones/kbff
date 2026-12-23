@@ -5,6 +5,7 @@ import com.knowledgespike.feature.kbff.domain.model.KbffClaim
 import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffErrorResponse
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import com.knowledgespike.feature.kbff.domain.model.ValidationError
 import com.knowledgespike.feature.kbff.domain.model.isExpired
 import com.knowledgespike.feature.kbff.domain.repository.KbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.service.OidcService
@@ -15,6 +16,10 @@ import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
 import io.ktor.util.AttributeKey
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -22,6 +27,14 @@ import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("com.knowledgespike.feature.kbff.presentation.route.KbffAuthRoutes")
 private val KTOR_SESSION_ID_ATTRIBUTE = AttributeKey<String>("SessionId")
+private const val LOGIN_TRANSACTION_PREFIX = "kbff-login-transaction-"
+private const val LOGIN_BINDING_COOKIE = "KBFF_LOGIN_BINDING"
+
+@Serializable
+private data class StoredLoginTransaction(
+    val bindingId: String,
+    val session: KbffSession
+)
 
 fun Route.kbffAuthRoutes(
     oidcService: OidcService,
@@ -31,6 +44,10 @@ fun Route.kbffAuthRoutes(
     logoutPath: String = "/bff/logout",
     sessionStorage: KbffSessionStorage? = null
 ) {
+    configuration.validate()
+    application.monitor.subscribe(ApplicationStopped) {
+        oidcService.close()
+    }
 
     route(loginPath) {
         get {
@@ -48,13 +65,12 @@ fun Route.kbffAuthRoutes(
                 returnUrl = requestedReturnUrl,
                 callbackPath = callbackPath
             )
-            logger.debug("Handling login request, returnUrl: {}", returnUrl)
+            logger.debug("Handling login request")
             val state = oidcService.generateState()
             val nonce = oidcService.generateNonce()
             val codeVerifier = oidcService.generateCodeVerifier()
             val codeChallenge = oidcService.generateCodeChallenge(codeVerifier)
             val now = System.currentTimeMillis()
-
             val initialSession = KbffSession(
                 sessionId = java.util.UUID.randomUUID().toString(),
                 createdAt = now,
@@ -65,17 +81,29 @@ fun Route.kbffAuthRoutes(
                 returnUrl = returnUrl,
                 csrfToken = oidcService.generateState()
             )
-            call.sessions.set(initialSession)
+            val configuredStorage = sessionStorage
+            val cookieName = loginBindingCookieName(configuration)
+            val existingBindings = call.cookieValues(cookieName)
+            val bindingId = existingBindings.singleOrNull()
+                ?.takeIf(::isValidLoginBindingId)
+                ?: oidcService.generateState()
+            val transactionKey = loginTransactionKey(state)
+            configuredStorage.write(
+                transactionKey,
+                Json.encodeToString(StoredLoginTransaction(bindingId, initialSession))
+            )
 
             val authUrl =
                 when (val authorizationResult = oidcService.getAuthorizationUrl(state, nonce, codeChallenge)) {
                     is arrow.core.Either.Left -> {
+                        configuredStorage.invalidate(transactionKey)
                         call.respondOidcError(authorizationResult.value)
                         return@get
                     }
 
                     is arrow.core.Either.Right -> authorizationResult.value
                 }
+            call.setLoginBindingCookie(cookieName, bindingId, configuration)
             call.respondRedirect(authUrl)
         }
     }
@@ -84,77 +112,131 @@ fun Route.kbffAuthRoutes(
         get {
             val code = call.parameters["code"]
             val state = call.parameters["state"]
-            val session = call.sessions.get<KbffSession>()
-
-            logger.debug("Handling callback request, state: {}", state)
-
-            if (
-                code == null || state == null || session == null || state != session.state ||
-                session.nonce.isNullOrBlank() || session.isExpired()
-            ) {
-                logger.warn(
-                    "Invalid callback or session. code: {}, state: {}, session exists: {}, state match: {}",
-                    code != null, state != null, session != null, state == session?.state
-                )
-                call.respond(
-                    HttpStatusCode.BadRequest,
-                    KbffErrorResponse("invalid_request", "Invalid callback or session")
-                )
+            logger.debug("Handling OIDC callback request")
+            if (code.isNullOrBlank() || state.isNullOrBlank()) {
+                call.respondInvalidLoginTransaction()
                 return@get
             }
 
-            val codeVerifier = session.codeVerifier
-            if (codeVerifier == null) {
-                logger.error("Missing code verifier in session for state: {}", state)
-                call.respond(
-                    HttpStatusCode.BadRequest,
-                    KbffErrorResponse("invalid_session", "Missing code verifier in session")
-                )
-                return@get
-            }
-
-            val transportSessionId = call.kbffSessionTransportId()
             val configuredStorage = sessionStorage
-            if (transportSessionId.isNullOrBlank() || configuredStorage == null) {
-                logger.error("Refusing callback because server-side KBFF session storage is not configured")
+            if (configuredStorage == null) {
                 call.respondSessionConfigurationError()
                 return@get
             }
 
-            when (configuredStorage.readSession(transportSessionId)) {
+            val cookieName = loginBindingCookieName(configuration)
+            val bindingIds = call.cookieValues(cookieName)
+            val bindingId = bindingIds.singleOrNull()?.takeIf(::isValidLoginBindingId)
+            if (bindingId == null) {
+                call.respondInvalidLoginTransaction()
+                return@get
+            }
+
+            val transactionKey = loginTransactionKey(state)
+            val transactionJson = when (val result = configuredStorage.readSession(transactionKey)) {
                 is arrow.core.Either.Left -> {
-                    logger.error("Refusing callback because its session ID is not present in the configured store")
-                    call.respondSessionConfigurationError()
+                    call.respondInvalidLoginTransaction()
                     return@get
                 }
 
-                is arrow.core.Either.Right -> Unit
+                is arrow.core.Either.Right -> result.value
+            }
+            val loginTransaction = runCatching {
+                Json.decodeFromString<StoredLoginTransaction>(transactionJson)
+            }.getOrNull()
+            if (loginTransaction == null) {
+                call.respondInvalidLoginTransaction()
+                return@get
+            }
+            val loginSession = loginTransaction.session
+            if (
+                loginTransaction.bindingId != bindingId ||
+                loginSession.state != state || loginSession.nonce.isNullOrBlank() ||
+                loginSession.codeVerifier.isNullOrBlank() || loginSession.isExpired()
+            ) {
+                call.respondInvalidLoginTransaction()
+                return@get
             }
 
-            val updatedSession =
-                when (val tokenResult = oidcService.exchangeCodeForTokens(code, codeVerifier, session)) {
+            val existingSession = call.sessions.get<KbffSession>()
+            val transportSessionId = call.kbffSessionTransportId()
+            if (existingSession != null) {
+                if (transportSessionId.isNullOrBlank()) {
+                    call.respondSessionConfigurationError()
+                    return@get
+                }
+                when (configuredStorage.readSession(transportSessionId)) {
                     is arrow.core.Either.Left -> {
-                        logger.error("Token exchange failed for state: {}", state)
-                        call.respondOidcError(tokenResult.value)
+                        call.respondSessionConfigurationError()
                         return@get
                     }
 
-                    is arrow.core.Either.Right -> tokenResult.value
+                    is arrow.core.Either.Right -> Unit
+                }
+            }
+
+            val consumedTransaction = when (val result = configuredStorage.consume(transactionKey)) {
+                is arrow.core.Either.Left -> {
+                    call.respondInvalidLoginTransaction()
+                    return@get
                 }
 
+                is arrow.core.Either.Right -> result.value
+            }
+            if (consumedTransaction != transactionJson) {
+                call.respondInvalidLoginTransaction()
+                return@get
+            }
+
+            val codeVerifier = loginSession.codeVerifier
+            val updatedSession = when (
+                val tokenResult = oidcService.exchangeCodeForTokens(code, codeVerifier, loginSession)
+            ) {
+                is arrow.core.Either.Left -> {
+                    logger.error("OIDC token exchange failed")
+                    call.respondOidcError(tokenResult.value)
+                    return@get
+                }
+
+                is arrow.core.Either.Right -> tokenResult.value
+            }
+
             val finalSession = if (updatedSession.accessToken != null) {
-                val userInfoClaims = oidcService.getUserInfoClaims(updatedSession.accessToken).getOrElse { emptyList() }
-                updatedSession.copy(userInfoClaims = userInfoClaims, csrfToken = oidcService.generateState())
+                val expectedSubject = updatedSession.claims.singleOrNull { it.type == "sub" }?.value
+                if (expectedSubject.isNullOrBlank()) {
+                    call.respondOidcError(ValidationError("Validated ID token did not contain a subject"))
+                    return@get
+                }
+                val userInfoClaims = when (
+                    val userInfoResult = oidcService.getUserInfoClaims(updatedSession.accessToken, expectedSubject)
+                ) {
+                    is arrow.core.Either.Left -> {
+                        call.respondOidcError(userInfoResult.value)
+                        return@get
+                    }
+
+                    is arrow.core.Either.Right -> userInfoResult.value
+                }
+                updatedSession.copy(
+                    userInfoClaims = userInfoClaims,
+                    csrfToken = oidcService.generateState(),
+                    createdAt = loginSession.createdAt,
+                    lastAccessedAt = System.currentTimeMillis()
+                )
             } else {
-                updatedSession.copy(csrfToken = oidcService.generateState())
+                updatedSession.copy(
+                    csrfToken = oidcService.generateState(),
+                    createdAt = loginSession.createdAt,
+                    lastAccessedAt = System.currentTimeMillis()
+                )
             }
 
             val redirectUrl = normalizeReturnUrl(
-                returnUrl = session.returnUrl,
+                returnUrl = loginSession.returnUrl,
                 callbackPath = callbackPath
             )
-            logger.info("Successfully authenticated user, redirecting to: {}", redirectUrl)
-            configuredStorage.invalidate(transportSessionId)
+            logger.info("Successfully authenticated user")
+            transportSessionId?.let { configuredStorage.invalidate(it) }
             call.attributes.remove(KTOR_SESSION_ID_ATTRIBUTE)
             call.sessions.set(finalSession)
             call.respondRedirect(redirectUrl)
@@ -162,32 +244,6 @@ fun Route.kbffAuthRoutes(
     }
 
     route(logoutPath) {
-        get {
-            logger.debug("Handling GET logout request")
-            val session = call.sessions.get<KbffSession>()
-            val sidParam = call.parameters["sid"]
-            // Validate CSRF via query parameter match
-            if (session != null && (sidParam.isNullOrBlank() || sidParam != session.csrfToken)) {
-                logger.warn("Logout failed: Missing or mismatched sid parameter")
-                call.respond(HttpStatusCode.Forbidden, KbffErrorResponse("forbidden", "Missing or mismatched logout sid"))
-                return@get
-            }
-            val logoutUrl = when (val logoutResult = oidcService.getLogoutUrl(session?.idToken)) {
-                is arrow.core.Either.Left -> {
-                    call.sessions.clear<KbffSession>()
-                    call.respondOidcError(logoutResult.value)
-                    return@get
-                }
-                is arrow.core.Either.Right -> logoutResult.value
-            }
-            logger.info("Logging out user via GET, session exists: {}", session != null)
-            call.sessions.clear<KbffSession>()
-            if (logoutUrl != null) {
-                call.respondRedirect(logoutUrl)
-            } else {
-                call.respondRedirect("/")
-            }
-        }
         post {
             logger.debug("Handling logout request")
             if (!call.verifyCsrfToken(configuration)) {
@@ -220,8 +276,11 @@ fun Route.kbffAuthRoutes(
             val session = call.requireAuthenticatedSession() ?: return@get
             call.response.headers.append(HttpHeaders.CacheControl, "no-store")
 
-            val mergedClaims = (session.claims + session.userInfoClaims).distinctBy { it.type to it.value }
-            val logoutUrlClaim = KbffClaim("bff:logout_url", "$logoutPath?sid=${session.csrfToken}")
+            val exposedClaimTypes = configuration.security.exposedClaims.toSet()
+            val mergedClaims = (session.claims + session.userInfoClaims)
+                .filter { it.type in exposedClaimTypes && !it.type.startsWith("bff:", ignoreCase = true) }
+                .distinctBy { it.type to it.value }
+            val logoutUrlClaim = KbffClaim("bff:logout_url", logoutPath)
             val claimsArray = buildJsonObject {
                 put("claims", buildJsonArray {
                     (mergedClaims + logoutUrlClaim).forEach { claim ->
@@ -259,4 +318,44 @@ private suspend fun ApplicationCall.respondSessionConfigurationError() {
         HttpStatusCode.InternalServerError,
         KbffErrorResponse("session_configuration_error", "Server-side session storage is required")
     )
+}
+
+private suspend fun ApplicationCall.respondInvalidLoginTransaction() {
+    respond(HttpStatusCode.BadRequest, KbffErrorResponse("invalid_request", "Invalid login transaction"))
+}
+
+private fun loginBindingCookieName(configuration: KbffConfiguration): String =
+    if (configuration.isProduction) "__Host-$LOGIN_BINDING_COOKIE" else LOGIN_BINDING_COOKIE
+
+private fun loginTransactionKey(state: String): String = "$LOGIN_TRANSACTION_PREFIX$state"
+
+private fun isValidLoginBindingId(value: String): Boolean =
+    value.length in 32..64 && value.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+
+private fun ApplicationCall.cookieValues(name: String): List<String> =
+    request.headers.getAll(HttpHeaders.Cookie).orEmpty().flatMap { header ->
+        header.split(';').mapNotNull { item ->
+            val separator = item.indexOf('=')
+            if (separator <= 0 || item.substring(0, separator).trim() != name) {
+                null
+            } else {
+                item.substring(separator + 1).trim()
+            }
+        }
+    }
+
+private fun ApplicationCall.setLoginBindingCookie(
+    name: String,
+    bindingId: String,
+    configuration: KbffConfiguration
+) {
+    val attributes = buildList {
+        add("$name=$bindingId")
+        add("Path=/")
+        add("Max-Age=${KbffSession.IDLE_TIMEOUT_MILLIS / 1000}")
+        add("HttpOnly")
+        add("SameSite=Lax")
+        if (configuration.isProduction) add("Secure")
+    }
+    response.headers.append(HttpHeaders.SetCookie, attributes.joinToString("; "))
 }

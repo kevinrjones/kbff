@@ -1,6 +1,7 @@
 package com.knowledgespike.feature.kbff.domain.service
 
 import arrow.core.Either
+import com.knowledgespike.feature.kbff.domain.model.KbffClaim
 import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
 import com.nimbusds.jose.JWSAlgorithm
@@ -23,6 +24,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Test
+import java.net.URI
 import java.net.InetSocketAddress
 import java.time.Instant
 import java.util.Date
@@ -46,7 +48,7 @@ class OidcServiceIdTokenValidationTest {
             }
 
             assertTrue(result is Either.Right)
-            val session = (result as Either.Right).value
+            val session = result.value
             assertEquals("access-token", session.accessToken)
             assertEquals("refresh-token", session.refreshToken)
             assertEquals("user-123", session.claims.single { it.type == "sub" }.value)
@@ -84,6 +86,182 @@ class OidcServiceIdTokenValidationTest {
     }
 
     @Test
+    fun `discovery issuer must match configured authority before token exchange`() =
+        withJwksServer { jwksUri, signingKey ->
+            val tokenRequests = AtomicInteger()
+            val (service, client) = createService(
+                jwksUri = jwksUri,
+                tokenBody = tokenResponse(signedIdToken(signingKey)),
+                tokenRequests = tokenRequests,
+                metadataIssuer = "https://attacker.example.com"
+            )
+            try {
+                val result = runBlocking {
+                    service.exchangeCodeForTokens("authorization-code", "verifier", loginSession())
+                }
+
+                assertTrue(result is Either.Left<*>)
+                assertEquals(0, tokenRequests.get())
+            } finally {
+                client.close()
+            }
+        }
+
+    @Test
+    fun `discovery endpoints outside the configured trust origin are rejected`() =
+        withJwksServer { jwksUri, signingKey ->
+            val (service, client) = createService(
+                jwksUri = jwksUri,
+                tokenBody = tokenResponse(signedIdToken(signingKey)),
+                authorizationEndpoint = "https://attacker.example.com/authorize"
+            )
+            try {
+                val result = runBlocking {
+                    service.getAuthorizationUrl("state", expectedNonce, "challenge")
+                }
+
+                assertTrue(result is Either.Left<*>)
+            } finally {
+                client.close()
+            }
+        }
+
+    @Test
+    fun `discovery rejects insecure endpoint origins`() = withJwksServer { jwksUri, signingKey ->
+        val (service, client) = createService(
+            jwksUri = jwksUri,
+            tokenBody = tokenResponse(signedIdToken(signingKey)),
+            authorizationEndpoint = "http://auth.example.com/authorize"
+        )
+        try {
+            val result = runBlocking {
+                service.getAuthorizationUrl("state", expectedNonce, "challenge")
+            }
+
+            assertTrue(result is Either.Left<*>)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun `discovery redirects are not followed`() = withJwksServer { jwksUri, signingKey ->
+        val (service, client) = createService(
+            jwksUri = jwksUri,
+            tokenBody = tokenResponse(signedIdToken(signingKey)),
+            discoveryRedirect = "https://attacker.example.com/.well-known/openid-configuration"
+        )
+        try {
+            val result = runBlocking {
+                service.getAuthorizationUrl("state", expectedNonce, "challenge")
+            }
+
+            assertTrue(result is Either.Left<*>)
+        } finally {
+            client.close()
+        }
+
+    @Test
+    fun `JWKS redirects are rejected`() = withJwksServer { jwksUri, signingKey ->
+        val redirectJwksUri = jwksUri.replace("/jwks", "/jwks-redirect")
+        val (service, client) = createService(
+            jwksUri = redirectJwksUri,
+            tokenBody = tokenResponse(signedIdToken(signingKey))
+        )
+        try {
+            val result = runBlocking {
+                service.exchangeCodeForTokens("authorization-code", "verifier", loginSession())
+            }
+
+            assertTrue(result is Either.Left<*>)
+        } finally {
+            client.close()
+        }
+    }
+    }
+
+    @Test
+    fun `userinfo rejects missing and mismatched subjects`() = withJwksServer { jwksUri, signingKey ->
+        val responses = listOf(
+            "mismatched" to """{"sub":"different-user","name":"User"}""",
+            "missing" to """{"name":"User"}"""
+        )
+        responses.forEach { (case, userInfoBody) ->
+            val (service, client) = createService(
+                jwksUri = jwksUri,
+                tokenBody = tokenResponse(signedIdToken(signingKey)),
+                userInfoBody = userInfoBody
+            )
+            try {
+                val result = runBlocking {
+                    service.getUserInfoClaims("access-token", expectedSubject = "user-123")
+                }
+
+                assertTrue(result is Either.Left<*>, "Expected $case UserInfo subject to be rejected")
+            } finally {
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun `JWKS redirects are rejected`() = withJwksServer { jwksUri, signingKey ->
+        val redirectJwksUri = jwksUri.replace("/jwks", "/jwks-redirect")
+        val (service, client) = createService(
+            jwksUri = redirectJwksUri,
+            tokenBody = tokenResponse(signedIdToken(signingKey))
+        )
+        try {
+            val result = runBlocking {
+                service.exchangeCodeForTokens("authorization-code", "verifier", loginSession())
+            }
+
+            assertTrue(result is Either.Left<*>)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun `refresh rejects a replacement ID token with a different subject`() = withJwksServer { jwksUri, signingKey ->
+        val replacement = signedIdToken(signingKey, nonce = null, subject = "different-user")
+        val (service, client) = createService(jwksUri, tokenResponse(replacement))
+        val previousSession = loginSession().copy(
+            idToken = "previous-id-token",
+            claims = listOf(
+                KbffClaim("iss", issuer),
+                KbffClaim("sub", "user-123"),
+                KbffClaim("aud", "test-client")
+            )
+        )
+        try {
+            val result = runBlocking {
+                service.refreshTokens("previous-refresh-token", previousSession)
+            }
+
+            assertTrue(result is Either.Left<*>)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun `refresh rejects a replacement ID token with a different audience set`() =
+        withJwksServer { jwksUri, signingKey ->
+            val replacement = signedIdToken(signingKey, nonce = null, additionalAudiences = listOf("other-client"))
+            val (service, client) = createService(jwksUri, tokenResponse(replacement))
+            try {
+                val result = runBlocking {
+                    service.refreshTokens("previous-refresh-token", loginSession())
+                }
+
+                assertTrue(result is Either.Left<*>)
+            } finally {
+                client.close()
+            }
+        }
+
+    @Test
     fun `missing or blank session nonce prevents token exchange`() = withJwksServer { jwksUri, signingKey ->
         val tokenRequests = AtomicInteger()
         val (service, client) = createService(
@@ -111,7 +289,7 @@ class OidcServiceIdTokenValidationTest {
             accessToken = "old-access-token",
             idToken = "previous-id-token",
             refreshToken = "previous-refresh-token",
-            claims = listOf(com.knowledgespike.feature.kbff.domain.model.KbffClaim("sub", "user-123"))
+            claims = listOf(KbffClaim("sub", "user-123"))
         )
         try {
             val result = runBlocking {
@@ -119,7 +297,7 @@ class OidcServiceIdTokenValidationTest {
             }
 
             assertTrue(result is Either.Right)
-            val refreshedSession = (result as Either.Right).value
+            val refreshedSession = result.value
             assertEquals("access-token", refreshedSession.accessToken)
             assertEquals("previous-id-token", refreshedSession.idToken)
             assertEquals("previous-refresh-token", refreshedSession.refreshToken)
@@ -139,7 +317,7 @@ class OidcServiceIdTokenValidationTest {
             }
 
             assertTrue(result is Either.Right)
-            assertEquals(replacement, (result as Either.Right).value.idToken)
+            assertEquals(replacement, result.value.idToken)
         } finally {
             client.close()
         }
@@ -163,12 +341,16 @@ class OidcServiceIdTokenValidationTest {
     private fun createService(
         jwksUri: String,
         tokenBody: String,
-        tokenRequests: AtomicInteger = AtomicInteger()
+        tokenRequests: AtomicInteger = AtomicInteger(),
+        metadataIssuer: String = issuer,
+        authorizationEndpoint: String = "$issuer/connect/authorize",
+        userInfoBody: String? = null,
+        discoveryRedirect: String? = null
     ): Pair<OidcService, HttpClient> {
         val metadata = """
             {
-              "issuer": "$issuer",
-              "authorization_endpoint": "$issuer/connect/authorize",
+              "issuer": "$metadataIssuer",
+              "authorization_endpoint": "$authorizationEndpoint",
               "token_endpoint": "$issuer/connect/token",
               "userinfo_endpoint": "$issuer/connect/userinfo",
               "jwks_uri": "$jwksUri",
@@ -180,25 +362,34 @@ class OidcServiceIdTokenValidationTest {
         """.trimIndent()
         val client = HttpClient(MockEngine { request ->
             when (request.url.encodedPath) {
-                "/.well-known/openid-configuration" -> respond(
-                    metadata,
-                    HttpStatusCode.OK,
-                    headersOf(HttpHeaders.ContentType, "application/json")
-                )
+                "/.well-known/openid-configuration" -> if (discoveryRedirect == null) {
+                    respond(metadata, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                } else {
+                    respond(
+                        "",
+                        HttpStatusCode.Found,
+                        headersOf(HttpHeaders.Location, discoveryRedirect)
+                    )
+                }
                 "/connect/token" -> {
                     tokenRequests.incrementAndGet()
                     respond(tokenBody, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
                 }
+                "/connect/userinfo" -> userInfoBody?.let {
+                    respond(it, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                } ?: respondError(HttpStatusCode.NotFound)
                 else -> respondError(HttpStatusCode.NotFound)
             }
         })
         val configuration = KbffConfiguration().apply {
+            environment(isProduction = false)
             oidc {
                 authority = issuer
                 clientId = "test-client"
                 clientSecret = "test-secret"
                 redirectUri = "https://app.example.com/callback"
                 postLogoutRedirectUri = "https://app.example.com/logout-callback"
+                allowedEndpointOrigins = listOf(jwksUri.toOrigin())
             }
         }
         return OidcService(client, configuration) to client
@@ -208,8 +399,18 @@ class OidcServiceIdTokenValidationTest {
         sessionId = "test-session",
         state = "test-state",
         nonce = nonce,
-        codeVerifier = "test-verifier"
+        codeVerifier = "test-verifier",
+        claims = listOf(
+            KbffClaim("iss", issuer),
+            KbffClaim("sub", "user-123"),
+            KbffClaim("aud", "test-client")
+        )
     )
+
+    private fun String.toOrigin(): String {
+        val uri = URI.create(this)
+        return "${uri.scheme}://${uri.host}:${uri.port}"
+    }
 
     private fun tokenResponse(idToken: String?, refreshToken: String? = "refresh-token"): String =
         buildJsonObject {
@@ -225,15 +426,20 @@ class OidcServiceIdTokenValidationTest {
         tokenIssuer: String = issuer,
         audience: String = "test-client",
         nonce: String? = expectedNonce,
+        subject: String = "user-123",
+        additionalAudiences: List<String> = emptyList(),
         expiration: Date = Date.from(Instant.now().plusSeconds(3600))
     ): String {
         val claims = JWTClaimsSet.Builder()
             .issuer(tokenIssuer)
-            .subject("user-123")
-            .audience(audience)
+            .subject(subject)
+            .audience(listOf(audience) + additionalAudiences)
             .issueTime(Date.from(Instant.now().minusSeconds(10)))
             .expirationTime(expiration)
-            .apply { nonce?.let { claim("nonce", it) } }
+            .apply {
+                nonce?.let { claim("nonce", it) }
+                if (additionalAudiences.isNotEmpty()) claim("azp", audience)
+            }
             .build()
         val jwt = SignedJWT(
             JWSHeader.Builder(JWSAlgorithm.RS256).keyID(signingKey.keyID).build(),
@@ -246,6 +452,11 @@ class OidcServiceIdTokenValidationTest {
     private fun <T> withJwksServer(block: (String, RSAKey) -> T): T {
         val signingKey = RSAKeyGenerator(2048).keyID("test-key").generate()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/jwks-redirect") { exchange ->
+                exchange.responseHeaders.add("Location", "/jwks")
+                exchange.sendResponseHeaders(302, -1)
+                exchange.close()
+            }
             createContext("/jwks") { exchange ->
                 val body = JWKSet(listOf(signingKey.toPublicJWK())).toString().toByteArray()
                 exchange.responseHeaders.add("Content-Type", "application/json")
