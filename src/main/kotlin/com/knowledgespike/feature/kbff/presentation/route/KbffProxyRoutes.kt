@@ -9,6 +9,7 @@ import io.ktor.client.*
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
+import io.ktor.http.content.OutgoingContent
 import io.ktor.server.application.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
@@ -27,6 +28,13 @@ fun Route.kbffProxyRoutes(
     httpClient: HttpClient,
     oidcService: OidcService,
 ) {
+    val proxyHttpClient = HttpClient(httpClient.engine) {
+        followRedirects = false
+    }
+    application.monitor.subscribe(ApplicationStopped) {
+        proxyHttpClient.close()
+    }
+
     configuration.proxy.endpoints.forEach { endpoint ->
         val path = endpoint.path.removePrefix("/")
         route("/$path/{proxy...}") {
@@ -61,7 +69,7 @@ fun Route.kbffProxyRoutes(
                 logger.debug("Proxying {} request to {}", call.request.httpMethod.value, targetUrl)
 
                 val proxiedResponse = try {
-                    executeProxyRequest(httpClient, targetUrl, call, currentSession)
+                    executeProxyRequest(proxyHttpClient, targetUrl, call, currentSession)
                 } catch (exception: IOException) {
                     logger.error(
                         "Proxy request failed for {} {} to {}: {}",
@@ -160,28 +168,57 @@ private fun buildTargetUrl(targetBaseUrl: String, call: ApplicationCall): Url {
  * Executes a proxy request by forwarding the incoming `ApplicationCall` to the specified target URL,
  * transferring headers, body, and method while adding an authorization header using the given session's access token.
  *
- * @param httpClient The `HttpClient` instance used to prepare and execute the request.
+ * @param proxyHttpClient The isolated `HttpClient` used to prepare and execute the request.
  * @param targetUrl The `Url` to which the incoming request should be proxied.
  * @param call The incoming `ApplicationCall` that contains the headers, method, and body to forward.
  * @param session The `KbffSession` containing the access token used for authorization.
  * @return The `HttpResponse` returned by the proxied request.
  */
 private suspend fun executeProxyRequest(
-    httpClient: HttpClient,
+    proxyHttpClient: HttpClient,
     targetUrl: Url,
     call: ApplicationCall,
     session: KbffSession,
 ): HttpResponse {
-    return httpClient.prepareRequest {
+    val connectionHeaders = call.request.headers.getAll(HttpHeaders.Connection)
+        .orEmpty()
+        .flatMap { it.split(',') }
+        .map { it.trim().lowercase() }
+        .toSet()
+    val requestContentType = if (HttpHeaders.ContentType.lowercase() in connectionHeaders) {
+        null
+    } else {
+        call.request.headers[HttpHeaders.ContentType]?.let { runCatching { ContentType.parse(it) }.getOrNull() }
+    }
+    val requestContentLength = if (HttpHeaders.ContentLength.lowercase() in connectionHeaders) {
+        null
+    } else {
+        call.request.headers[HttpHeaders.ContentLength]
+            ?.toLongOrNull()
+            ?.takeIf { it >= 0 }
+    }
+    val requestBody = call.request.receiveChannel()
+
+    return proxyHttpClient.prepareRequest {
         method = call.request.httpMethod
         url(targetUrl)
         headers {
-            appendAll(call.request.headers.filter { key, _ ->
-                !key.equals(HttpHeaders.Host, ignoreCase = true)
-            })
+            call.request.headers.forEach { name, values ->
+                if (name.lowercase() in PROXY_REQUEST_HEADERS && name.lowercase() !in connectionHeaders) {
+                    values.forEach { value -> append(name, value) }
+                }
+            }
+            requestContentLength?.let { append(HttpHeaders.ContentLength, it.toString()) }
             append(HttpHeaders.Authorization, "Bearer ${session.accessToken}")
         }
-        setBody(call.request.receiveChannel())
+        setBody(
+            object : OutgoingContent.ReadChannelContent() {
+                override val contentType: ContentType? = requestContentType
+                override val contentLength: Long? = requestContentLength
+
+                override fun readFrom() = requestBody
+            }
+        )
     }.execute()
 }
 
@@ -210,4 +247,22 @@ private val FORWARDED_RESPONSE_HEADERS = setOf(
     HttpHeaders.Expires.lowercase(),
     HttpHeaders.ContentDisposition.lowercase(),
     HttpHeaders.Vary.lowercase()
+)
+
+private val PROXY_REQUEST_HEADERS = setOf(
+    HttpHeaders.Accept.lowercase(),
+    HttpHeaders.AcceptCharset.lowercase(),
+    HttpHeaders.AcceptEncoding.lowercase(),
+    HttpHeaders.AcceptLanguage.lowercase(),
+    HttpHeaders.CacheControl.lowercase(),
+    HttpHeaders.ContentEncoding.lowercase(),
+    HttpHeaders.ContentLanguage.lowercase(),
+    HttpHeaders.ContentType.lowercase(),
+    HttpHeaders.IfMatch.lowercase(),
+    HttpHeaders.IfModifiedSince.lowercase(),
+    HttpHeaders.IfNoneMatch.lowercase(),
+    HttpHeaders.IfRange.lowercase(),
+    HttpHeaders.IfUnmodifiedSince.lowercase(),
+    HttpHeaders.Range.lowercase(),
+    HttpHeaders.UserAgent.lowercase()
 )

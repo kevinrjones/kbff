@@ -1,16 +1,19 @@
 package com.knowledgespike.feature.kbff.presentation.route
 
 import arrow.core.right
+import com.knowledgespike.feature.kbff.data.repository.InMemoryKbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.model.KbffClaim
 import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
 import com.knowledgespike.feature.kbff.domain.service.OidcService
 import io.ktor.client.call.*
 import io.ktor.client.request.*
+import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
 import io.ktor.server.application.*
 import io.ktor.server.plugins.contentnegotiation.*
+import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
 import io.ktor.server.testing.*
@@ -28,6 +31,9 @@ import strikt.assertions.contains
 import strikt.assertions.hasSize
 import strikt.assertions.isEqualTo
 import strikt.assertions.isNotNull
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 
 class KbffAuthRoutesTest {
 
@@ -79,6 +85,7 @@ class KbffAuthRoutesTest {
         every { oidcService.generateCodeVerifier() } returns "verifier789"
         every { oidcService.generateCodeChallenge(any()) } returns "challenge012"
         coEvery { oidcService.getAuthorizationUrl(any(), any(), any()) } returns "https://auth.com/login".right()
+        val storage = InMemoryKbffSessionStorage()
 
         application {
             install(ContentNegotiation) {
@@ -92,10 +99,10 @@ class KbffAuthRoutesTest {
                 })
             }
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION")
+                cookie<KbffSession>("KBFF_SESSION", storage)
             }
             routing {
-                kbffAuthRoutes(oidcService, config)
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
             }
         }
 
@@ -110,6 +117,25 @@ class KbffAuthRoutesTest {
     }
 
     @Test
+    fun `login rejects value-based session configuration`() = testApplication {
+        application {
+            install(ContentNegotiation) {
+                json()
+            }
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION")
+            }
+            routing {
+                kbffAuthRoutes(mockk(), KbffConfiguration())
+            }
+        }
+
+        val response = createClient { followRedirects = false }.get("/bff/login")
+
+        assertEquals(HttpStatusCode.InternalServerError, response.status)
+    }
+
+    @Test
     fun `test callback success`() = testApplication {
         val oidcService = mockk<OidcService>()
         every { oidcService.generateState() } returns "new-csrf-token"
@@ -120,6 +146,7 @@ class KbffAuthRoutesTest {
             returnUrl = "/dashboard"
         )
         val updatedSession = initialSession.copy(accessToken = "access-token", idToken = "id-token")
+        val storage = InMemoryKbffSessionStorage()
 
         coEvery { oidcService.exchangeCodeForTokens("code123", "verifier789", any()) } returns updatedSession.right()
         coEvery { oidcService.getUserInfoClaims("access-token") } returns listOf<KbffClaim>(KbffClaim("given_name", "John")).right()
@@ -136,24 +163,107 @@ class KbffAuthRoutesTest {
                 })
             }
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION") {
-                    serializer = object : SessionSerializer<KbffSession> {
-                        override fun deserialize(text: String): KbffSession = initialSession
-                        override fun serialize(session: KbffSession): String = "mock-session"
-                    }
-                }
+                cookie<KbffSession>("KBFF_SESSION", storage)
             }
             routing {
-                kbffAuthRoutes(oidcService, config)
+                get("/seed-session") {
+                    call.sessions.set(initialSession)
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
             }
         }
 
-        val response = createClient { followRedirects = false }.get("/signin-oidc?code=code123&state=state123") {
-            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        val client = createClient { followRedirects = false }
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val response = client.get("/signin-oidc?code=code123&state=state123") {
+            header(HttpHeaders.Cookie, sessionCookie)
         }
 
         expectThat(response.status).isEqualTo(HttpStatusCode.Found)
         expectThat(response.headers[HttpHeaders.Location]).isEqualTo("/dashboard")
+    }
+
+    @Test
+    fun `callback rotates server-side session identifier`() = testApplication {
+        val oidcService = mockk<OidcService>()
+        every { oidcService.generateState() } returns "state123"
+        every { oidcService.generateNonce() } returns "nonce456"
+        every { oidcService.generateCodeVerifier() } returns "verifier789"
+        every { oidcService.generateCodeChallenge(any()) } returns "challenge012"
+        coEvery { oidcService.getAuthorizationUrl(any(), any(), any()) } returns "https://auth.com/login".right()
+        coEvery { oidcService.exchangeCodeForTokens("code123", "verifier789", any()) } returns KbffSession(
+            sessionId = "domain-session-id",
+            accessToken = "access-token-secret",
+            idToken = "id-token-secret",
+            refreshToken = "refresh-token-secret",
+            claims = listOf(KbffClaim("private_claim", "private-claim-secret"))
+        ).right()
+        coEvery { oidcService.getUserInfoClaims("access-token-secret") } returns emptyList<KbffClaim>().right()
+
+        val storage = InMemoryKbffSessionStorage()
+        application {
+            install(ContentNegotiation) {
+                json()
+            }
+            val config = KbffConfiguration()
+            install(Koin) {
+                modules(module {
+                    single { oidcService }
+                    single { config }
+                })
+            }
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage) {
+                    cookie.path = "/"
+                    cookie.httpOnly = true
+                    cookie.secure = true
+                    cookie.extensions["SameSite"] = "Lax"
+                }
+            }
+            routing {
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
+                get("/session-probe") {
+                    call.respondText(call.sessions.get<KbffSession>()?.accessToken ?: "none")
+                }
+            }
+        }
+
+        val client = createClient { followRedirects = false }
+        val loginResponse = client.get("/bff/login")
+        val loginCookie = loginResponse.headers[HttpHeaders.SetCookie]
+            ?.substringBefore(";")
+            ?: error("Login response did not set a session cookie")
+
+        val callbackResponse = client.get("/signin-oidc?code=code123&state=state123") {
+            header(HttpHeaders.Cookie, loginCookie)
+        }
+        val authenticatedCookie = callbackResponse.headers[HttpHeaders.SetCookie]
+            ?.substringBefore(";")
+            ?: error("Callback response did not set a session cookie")
+
+        assertEquals(HttpStatusCode.Found, callbackResponse.status)
+        assertNotEquals(loginCookie, authenticatedCookie)
+        listOf("access-token-secret", "id-token-secret", "refresh-token-secret", "private-claim-secret")
+            .forEach { secret ->
+                assertFalse(authenticatedCookie.contains(secret), "Session cookie exposed $secret")
+            }
+
+        val authenticatedResponse = client.get("/session-probe") {
+            header(HttpHeaders.Cookie, authenticatedCookie)
+        }
+        assertEquals("access-token-secret", authenticatedResponse.bodyAsText())
+
+        val oldIdentifierResponse = client.get("/session-probe") {
+            header(HttpHeaders.Cookie, loginCookie)
+        }
+        assertEquals("none", oldIdentifierResponse.bodyAsText())
+
+        val tamperedCookie = authenticatedCookie.replaceAfter("=", "unknown-session-id")
+        val tamperedResponse = client.get("/session-probe") {
+            header(HttpHeaders.Cookie, tamperedCookie)
+        }
+        assertEquals("none", tamperedResponse.bodyAsText())
     }
 
     @Test
@@ -167,6 +277,7 @@ class KbffAuthRoutesTest {
             returnUrl = "/signin-oidc"
         )
         val updatedSession = initialSession.copy(accessToken = "access-token", idToken = "id-token")
+        val storage = InMemoryKbffSessionStorage()
 
         coEvery { oidcService.exchangeCodeForTokens("code123", "verifier789", any()) } returns updatedSession.right()
         coEvery { oidcService.getUserInfoClaims("access-token") } returns emptyList<KbffClaim>().right()
@@ -183,20 +294,21 @@ class KbffAuthRoutesTest {
                 })
             }
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION") {
-                    serializer = object : SessionSerializer<KbffSession> {
-                        override fun deserialize(text: String): KbffSession = initialSession
-                        override fun serialize(session: KbffSession): String = "mock-session"
-                    }
-                }
+                cookie<KbffSession>("KBFF_SESSION", storage)
             }
             routing {
-                kbffAuthRoutes(oidcService, config)
+                get("/seed-session") {
+                    call.sessions.set(initialSession)
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
             }
         }
 
-        val response = createClient { followRedirects = false }.get("/signin-oidc?code=code123&state=state123") {
-            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        val client = createClient { followRedirects = false }
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val response = client.get("/signin-oidc?code=code123&state=state123") {
+            header(HttpHeaders.Cookie, sessionCookie)
         }
 
         expectThat(response.status).isEqualTo(HttpStatusCode.Found)
@@ -214,6 +326,7 @@ class KbffAuthRoutesTest {
             returnUrl = "https://evil.example/phish"
         )
         val updatedSession = initialSession.copy(accessToken = "access-token", idToken = "id-token")
+        val storage = InMemoryKbffSessionStorage()
 
         coEvery { oidcService.exchangeCodeForTokens("code123", "verifier789", any()) } returns updatedSession.right()
         coEvery { oidcService.getUserInfoClaims("access-token") } returns emptyList<KbffClaim>().right()
@@ -230,20 +343,21 @@ class KbffAuthRoutesTest {
                 })
             }
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION") {
-                    serializer = object : SessionSerializer<KbffSession> {
-                        override fun deserialize(text: String): KbffSession = initialSession
-                        override fun serialize(session: KbffSession): String = "mock-session"
-                    }
-                }
+                cookie<KbffSession>("KBFF_SESSION", storage)
             }
             routing {
-                kbffAuthRoutes(oidcService, config)
+                get("/seed-session") {
+                    call.sessions.set(initialSession)
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
             }
         }
 
-        val response = createClient { followRedirects = false }.get("/signin-oidc?code=code123&state=state123") {
-            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        val client = createClient { followRedirects = false }
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val response = client.get("/signin-oidc?code=code123&state=state123") {
+            header(HttpHeaders.Cookie, sessionCookie)
         }
 
         expectThat(response.status).isEqualTo(HttpStatusCode.Found)
@@ -267,6 +381,7 @@ class KbffAuthRoutesTest {
                 KbffClaim("name", "John Doe") // Duplicate
             )
         )
+        val storage = InMemoryKbffSessionStorage()
 
         val client = createClient {
             install(io.ktor.client.plugins.contentnegotiation.ContentNegotiation) {
@@ -290,20 +405,20 @@ class KbffAuthRoutesTest {
                 })
             }
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION") {
-                    serializer = object : SessionSerializer<KbffSession> {
-                        override fun deserialize(text: String): KbffSession = session
-                        override fun serialize(session: KbffSession): String = "mock-session"
-                    }
-                }
+                cookie<KbffSession>("KBFF_SESSION", storage)
             }
             routing {
-                kbffAuthRoutes(oidcService, config)
+                get("/seed-session") {
+                    call.sessions.set(session)
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
             }
         }
 
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
         val response = client.get("/bff/user") {
-            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            header(HttpHeaders.Cookie, sessionCookie)
         }
 
         expectThat(response.status).isEqualTo(HttpStatusCode.OK)
@@ -321,6 +436,39 @@ class KbffAuthRoutesTest {
         expectThat(roleValues).contains("user", "admin")
 
         expectThat(body["csrfToken"]?.jsonPrimitive?.content).isEqualTo(session.csrfToken)
+    }
+
+    @Test
+    fun `user endpoint rejects value-based session`() = testApplication {
+        val session = KbffSession(
+            sessionId = "forged-session",
+            accessToken = "forged-access-token",
+            claims = listOf(KbffClaim("name", "Forged User"))
+        )
+
+        application {
+            install(ContentNegotiation) {
+                json()
+            }
+            val config = KbffConfiguration()
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION") {
+                    serializer = object : SessionSerializer<KbffSession> {
+                        override fun deserialize(text: String): KbffSession = session
+                        override fun serialize(session: KbffSession): String = "mock-session"
+                    }
+                }
+            }
+            routing {
+                kbffAuthRoutes(mockk(), config)
+            }
+        }
+
+        val response = createClient { followRedirects = false }.get("/bff/user") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+
+        assertEquals(HttpStatusCode.Unauthorized, response.status)
     }
 
     @Test

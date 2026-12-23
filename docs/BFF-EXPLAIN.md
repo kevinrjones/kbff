@@ -88,9 +88,11 @@ import com.knowledgespike.feature.kbff.data.repository.InMemoryKbffSessionStorag
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
 import io.ktor.server.sessions.*
 
+val kbffSessionStorage = InMemoryKbffSessionStorage()
+
 fun Application.module() {
     install(Sessions) {
-        cookie<KbffSession>("kbff_session", InMemoryKbffSessionStorage()) {
+        cookie<KbffSession>("kbff_session", kbffSessionStorage) {
             cookie.path = "/"
             cookie.httpOnly = true
             cookie.secure = true // Ensure you are using HTTPS
@@ -99,6 +101,10 @@ fun Application.module() {
     }
 }
 ```
+
+Pass the same `kbffSessionStorage` instance to `kbffAuthRoutes`, using its `sessionStorage` argument. The browser cookie then contains an opaque session identifier, while tokens and claims stay in the server-side store. The callback invalidates the pre-login identifier and creates a new one. KBFF rejects value-based session providers.
+
+Use `InMemoryKbffSessionStorage` only for local development and tests. Production deployments need a durable, shared `KbffSessionStorage` implementation.
 
 #### 5.2. Using the Configuration DSL
 

@@ -318,7 +318,12 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
      */
     override suspend fun onAuthenticate(context: AuthenticationContext) {
         val session = context.call.sessions.get<KbffSession>()
-        if (session == null) {
+        val hasServerSideSession = try {
+            context.call.sessionId<KbffSession>() != null
+        } catch (_: IllegalStateException) {
+            false
+        }
+        if (session == null || !hasServerSideSession) {
             context.challenge("kbff-oidc", AuthenticationFailedCause.NoCredentials) { challenge, _ ->
                 challengeFunction(context.call)
                 challenge.complete()

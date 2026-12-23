@@ -1,0 +1,380 @@
+package com.knowledgespike.feature.kbff.presentation.route
+
+import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
+import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import com.knowledgespike.feature.kbff.domain.service.OidcService
+import com.sun.net.httpserver.HttpsConfigurator
+import com.sun.net.httpserver.HttpsServer
+import io.ktor.client.*
+import io.ktor.client.engine.cio.*
+import io.ktor.client.plugins.*
+import io.ktor.client.plugins.cookies.*
+import io.ktor.client.request.*
+import io.ktor.http.*
+import io.ktor.server.application.*
+import io.ktor.server.engine.*
+import io.ktor.server.netty.*
+import io.ktor.server.request.*
+import io.ktor.server.response.*
+import io.ktor.server.routing.*
+import io.ktor.server.sessions.*
+import io.ktor.server.testing.*
+import io.mockk.mockk
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.KeyStore
+import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
+
+class KbffProxySecurityIntegrationTest {
+
+    private object StaticSessionStorage : SessionStorage {
+        override suspend fun read(id: String): String = "integration-session"
+
+        override suspend fun write(id: String, value: String) = Unit
+
+        override suspend fun invalidate(id: String) = Unit
+    }
+
+    @Test
+    fun `proxy forwards only allowed request headers and one session bearer`() = testApplication {
+        val receivedHeaders = AtomicReference<Map<String, List<String>>>(emptyMap())
+        val receivedBody = AtomicReference("")
+        val upstream = embeddedServer(Netty, host = "0.0.0.0", port = 0) {
+            routing {
+                get("/seed-cookie") {
+                    call.response.headers.append(HttpHeaders.SetCookie, "client-default-cookie=client-default-value; Path=/")
+                    call.respondText("cookie seeded")
+                }
+                post("/api/resource") {
+                    receivedBody.set(call.receiveText())
+                    receivedHeaders.set(
+                        listOf(
+                            HttpHeaders.Authorization,
+                            HttpHeaders.Cookie,
+                            HttpHeaders.Accept,
+                            HttpHeaders.AcceptLanguage,
+                            HttpHeaders.ContentType,
+                            HttpHeaders.Connection,
+                            "X-CSRF",
+                            "X-Forwarded-For",
+                            "X-Authenticated-User",
+                            "X-Client-Default"
+                        ).associate { header ->
+                            header.lowercase() to call.request.headers.getAll(header).orEmpty()
+                        }
+                    )
+                    call.respondText("ok")
+                }
+            }
+        }.start(wait = false)
+        val port = upstream.engine.resolvedConnectors().single().port
+        val suppliedClient = HttpClient(CIO) {
+            followRedirects = true
+            defaultRequest {
+                header("X-Client-Default", "client-default")
+                header(HttpHeaders.Authorization, "Bearer client-default-token")
+            }
+            install(HttpCookies) {
+                storage = AcceptAllCookiesStorage()
+            }
+        }
+        suppliedClient.get("http://127.0.0.1:$port/seed-cookie")
+        val configuration = proxyConfiguration("http://127.0.0.1:$port/api")
+        val session = authenticatedSession()
+
+        try {
+            application {
+                install(Sessions) {
+                    cookie<KbffSession>("KBFF_SESSION", StaticSessionStorage) {
+                        serializer = sessionSerializer(session)
+                    }
+                }
+                routing {
+                    kbffProxyRoutes(configuration, suppliedClient, mockk<OidcService>())
+                }
+            }
+
+            val requestBody = """{"player":"sample"}"""
+            val response = client.post("/api/resource") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session; browser-cookie=secret")
+                header(HttpHeaders.Authorization, "Basic browser-credential")
+                header(HttpHeaders.Authorization, "Bearer caller-token")
+                header("X-CSRF", "browser-csrf-token")
+                header("X-Forwarded-For", "198.51.100.10")
+                header("X-Authenticated-User", "attacker")
+                header(HttpHeaders.AcceptLanguage, "en")
+                header(HttpHeaders.Accept, "application/json")
+                contentType(ContentType.Application.Json)
+                setBody(requestBody)
+            }
+
+            assertEquals(HttpStatusCode.OK, response.status)
+            val captured = receivedHeaders.get()
+            assertEquals(listOf("Bearer session-access-token"), captured[HttpHeaders.Authorization.lowercase()])
+            assertTrue(captured[HttpHeaders.Accept.lowercase()].orEmpty().contains("application/json"))
+            assertTrue(captured[HttpHeaders.AcceptLanguage.lowercase()].orEmpty().contains("en"))
+            assertTrue(captured[HttpHeaders.ContentType.lowercase()].orEmpty().any { it.startsWith("application/json") })
+            assertEquals(requestBody, receivedBody.get())
+            assertFalse(captured.values.flatten().any { value ->
+                listOf(
+                    "browser-cookie",
+                    "browser-csrf-token",
+                    "198.51.100.10",
+                    "attacker",
+                    "client-default",
+                    "client-default-cookie",
+                    "client-default-value",
+                    "client-default-token",
+                    "caller-token"
+                ).any(value::contains)
+            })
+            assertTrue(captured[HttpHeaders.Cookie.lowercase()].isNullOrEmpty())
+            assertTrue(captured["x-csrf"].isNullOrEmpty())
+            assertTrue(captured["x-forwarded-for"].isNullOrEmpty())
+            assertTrue(captured["x-authenticated-user"].isNullOrEmpty())
+            assertTrue(captured[HttpHeaders.Connection.lowercase()].isNullOrEmpty())
+            assertTrue(captured["x-client-default"].isNullOrEmpty())
+
+            val connectionNominatedResponse = client.post("/api/resource") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+                header(HttpHeaders.ContentType, "application/json")
+                header(HttpHeaders.Connection, HttpHeaders.ContentType)
+                setBody(requestBody)
+            }
+            assertEquals(HttpStatusCode.OK, connectionNominatedResponse.status)
+            assertFalse(
+                receivedHeaders.get()[HttpHeaders.ContentType.lowercase()].orEmpty()
+                    .any { it.startsWith("application/json") }
+            )
+        } finally {
+            suppliedClient.close()
+            upstream.stop(0, 1000)
+        }
+    }
+
+    @Test
+    fun `proxy does not follow same-host cross-host or internal redirects`() = testApplication {
+        val destinationHits = AtomicReference(0)
+        val internalHits = AtomicReference(0)
+        lateinit var primaryBaseUrl: String
+        val primary = embeddedServer(Netty, host = "0.0.0.0", port = 0) {
+            routing {
+                get("/api/{kind}") {
+                    val location = when (call.parameters["kind"]) {
+                        "same-host" -> "$primaryBaseUrl/redirect-destination"
+                        "cross-host" -> primaryBaseUrl.replace("127.0.0.1", "localhost") + "/redirect-destination"
+                        "internal" -> call.request.queryParameters["internal"]!!
+                        else -> error("Unknown redirect case")
+                    }
+                    call.response.headers.append(HttpHeaders.Location, location)
+                    call.respond(HttpStatusCode.Found)
+                }
+                get("/redirect-destination") {
+                    destinationHits.updateAndGet { it + 1 }
+                    call.respondText("followed")
+                }
+            }
+        }.start(wait = false)
+        val primaryPort = primary.engine.resolvedConnectors().single().port
+        primaryBaseUrl = "http://127.0.0.1:$primaryPort"
+        val internal = embeddedServer(Netty, host = "127.0.0.1", port = 0) {
+            routing {
+                get("/internal-target") {
+                    internalHits.updateAndGet { it + 1 }
+                    call.respondText("internal service reached")
+                }
+            }
+        }.start(wait = false)
+        val internalPort = internal.engine.resolvedConnectors().single().port
+        val suppliedClient = HttpClient(CIO) {
+            followRedirects = true
+        }
+        val configuration = proxyConfiguration("$primaryBaseUrl/api")
+        val session = authenticatedSession()
+
+        try {
+            application {
+                install(Sessions) {
+                    cookie<KbffSession>("KBFF_SESSION", StaticSessionStorage) {
+                        serializer = sessionSerializer(session)
+                    }
+                }
+                routing {
+                    kbffProxyRoutes(configuration, suppliedClient, mockk<OidcService>())
+                }
+            }
+
+            listOf("same-host", "cross-host").forEach { kind ->
+                val response = client.get("/api/$kind") {
+                    header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+                }
+                assertEquals(HttpStatusCode.Found, response.status, "$kind redirect must not be followed")
+            }
+            val internalResponse = client.get("/api/internal?internal=http://127.0.0.1:$internalPort/internal-target") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+            }
+            assertEquals(HttpStatusCode.Found, internalResponse.status, "internal redirect must not be followed")
+            assertEquals(0, destinationHits.get())
+            assertEquals(0, internalHits.get())
+        } finally {
+            suppliedClient.close()
+            internal.stop(0, 1000)
+            primary.stop(0, 1000)
+        }
+    }
+
+    @Test
+    fun `proxy does not follow https to http downgrade redirect`() = testApplication {
+        val internalHits = AtomicReference(0)
+        val internal = embeddedServer(Netty, host = "127.0.0.1", port = 0) {
+            routing {
+                get("/internal-target") {
+                    internalHits.updateAndGet { it + 1 }
+                    call.respondText("internal service reached")
+                }
+            }
+        }.start(wait = false)
+        val internalPort = internal.engine.resolvedConnectors().single().port
+        val keystore = createTestKeystore()
+        val keyManagerFactory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
+            init(keystore, TEST_KEYSTORE_PASSWORD.toCharArray())
+        }
+        val sslContext = SSLContext.getInstance("TLS").apply {
+            init(keyManagerFactory.keyManagers, null, null)
+        }
+        val redirectServer = HttpsServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            httpsConfigurator = HttpsConfigurator(sslContext)
+            createContext("/api/downgrade") { exchange ->
+                exchange.responseHeaders.add(
+                    HttpHeaders.Location,
+                    "http://127.0.0.1:$internalPort/internal-target"
+                )
+                exchange.sendResponseHeaders(HttpStatusCode.Found.value, -1)
+                exchange.close()
+            }
+            start()
+        }
+        val trustManager = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+            init(keystore)
+        }.trustManagers.filterIsInstance<X509TrustManager>().single()
+        val suppliedClient = HttpClient(CIO) {
+            followRedirects = true
+            engine {
+                https {
+                    this.trustManager = trustManager
+                }
+            }
+        }
+        val configuration = proxyConfiguration("https://127.0.0.1:${redirectServer.address.port}/api")
+        val session = authenticatedSession()
+
+        try {
+            application {
+                install(Sessions) {
+                    cookie<KbffSession>("KBFF_SESSION", StaticSessionStorage) {
+                        serializer = sessionSerializer(session)
+                    }
+                }
+                routing {
+                    kbffProxyRoutes(configuration, suppliedClient, mockk<OidcService>())
+                }
+            }
+
+            val response = client.get("/api/downgrade") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+            }
+
+            assertEquals(HttpStatusCode.Found, response.status)
+            assertEquals(0, internalHits.get())
+        } finally {
+            suppliedClient.close()
+            redirectServer.stop(0)
+            internal.stop(0, 1000)
+        }
+    }
+
+    private fun proxyConfiguration(targetUrl: String) = KbffConfiguration().apply {
+        proxy {
+            endpoint("/api", targetUrl)
+        }
+        security {
+            enableCsrf = false
+        }
+    }
+
+    private fun authenticatedSession() = KbffSession(
+        sessionId = "integration-session",
+        accessToken = "session-access-token",
+        expiresAt = System.currentTimeMillis() + 60_000
+    )
+
+    private fun sessionSerializer(session: KbffSession) = object : SessionSerializer<KbffSession> {
+        override fun deserialize(text: String): KbffSession = session
+
+        override fun serialize(session: KbffSession): String = "integration-session"
+    }
+
+    private fun createTestKeystore(): KeyStore {
+        val tempRoot = Path.of("build", "tmp")
+        Files.createDirectories(tempRoot)
+        val tempDirectory = Files.createTempDirectory(tempRoot, "kbff-test-keystore-")
+        val keystorePath = tempDirectory.resolve("test-keystore.p12")
+        val keytool = if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) {
+            "keytool.exe"
+        } else {
+            "keytool"
+        }
+
+        try {
+            val process = ProcessBuilder(
+                Path.of(System.getProperty("java.home"), "bin", keytool).toString(),
+                "-genkeypair",
+                "-alias",
+                "kbff-test",
+                "-keyalg",
+                "RSA",
+                "-keysize",
+                "2048",
+                "-validity",
+                "3650",
+                "-storetype",
+                "PKCS12",
+                "-keystore",
+                keystorePath.toString(),
+                "-storepass",
+                TEST_KEYSTORE_PASSWORD,
+                "-keypass",
+                TEST_KEYSTORE_PASSWORD,
+                "-dname",
+                "CN=localhost",
+                "-ext",
+                "SAN=dns:localhost,ip:127.0.0.1",
+                "-noprompt"
+            ).redirectErrorStream(true).start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            check(process.waitFor() == 0) { "Could not create test TLS keystore: $output" }
+
+            return KeyStore.getInstance("PKCS12").apply {
+                Files.newInputStream(keystorePath).use { input ->
+                    load(input, TEST_KEYSTORE_PASSWORD.toCharArray())
+                }
+            }
+        } finally {
+            Files.deleteIfExists(keystorePath)
+            Files.deleteIfExists(tempDirectory)
+        }
+    }
+
+    private companion object {
+        const val TEST_KEYSTORE_PASSWORD = "changeit"
+    }
+}

@@ -15,15 +15,23 @@ import io.ktor.server.sessions.*
 import io.ktor.server.testing.*
 import io.mockk.coEvery
 import io.mockk.mockk
-import java.io.IOException
 import org.junit.jupiter.api.Test
 import org.koin.dsl.module
 import org.koin.ktor.plugin.Koin
 import strikt.api.expectThat
 import strikt.assertions.isEqualTo
 import strikt.assertions.isNotNull
+import java.io.IOException
 
 class KbffProxyRoutesTest {
+
+    private object ProxyTestSessionStorage : SessionStorage {
+        override suspend fun read(id: String): String = "mock-session"
+
+        override suspend fun write(id: String, value: String) = Unit
+
+        override suspend fun invalidate(id: String) = Unit
+    }
 
     @Test
     fun `test proxy fails when csrf enabled but header missing`() = testApplication {
@@ -58,7 +66,7 @@ class KbffProxyRoutesTest {
                 })
             }
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION") {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
                         override fun deserialize(text: String): KbffSession = session
                         override fun serialize(session: KbffSession): String = "mock-session"
@@ -111,7 +119,7 @@ class KbffProxyRoutesTest {
                 })
             }
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION") {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
                         override fun deserialize(text: String): KbffSession = session
                         override fun serialize(session: KbffSession): String = "mock-session"
@@ -169,7 +177,7 @@ class KbffProxyRoutesTest {
                 })
             }
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION") {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
                         override fun deserialize(text: String): KbffSession = session
                         override fun serialize(session: KbffSession): String = "mock-session"
@@ -225,7 +233,7 @@ class KbffProxyRoutesTest {
                 })
             }
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION") {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
                         override fun deserialize(text: String): KbffSession = session
                         override fun serialize(session: KbffSession): String = "mock-session"
@@ -287,7 +295,7 @@ class KbffProxyRoutesTest {
                 })
             }
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION") {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
                         override fun deserialize(text: String): KbffSession = session
                         override fun serialize(session: KbffSession): String = "mock-session"
@@ -348,7 +356,7 @@ class KbffProxyRoutesTest {
                 })
             }
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION") {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
                         override fun deserialize(text: String): KbffSession = session
                         override fun serialize(session: KbffSession): String = "mock-session"
@@ -413,7 +421,7 @@ class KbffProxyRoutesTest {
                 })
             }
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION") {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
                         override fun deserialize(text: String): KbffSession = expiredSession
                         override fun serialize(session: KbffSession): String = "mock-session"
@@ -470,7 +478,7 @@ class KbffProxyRoutesTest {
                 })
             }
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION") {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
                         override fun deserialize(text: String): KbffSession = session
                         override fun serialize(session: KbffSession): String = "mock-session"
@@ -524,7 +532,7 @@ class KbffProxyRoutesTest {
                 })
             }
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION") {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
                         override fun deserialize(text: String): KbffSession = session
                         override fun serialize(session: KbffSession): String = "mock-session"
@@ -578,7 +586,7 @@ class KbffProxyRoutesTest {
                 })
             }
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION") {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
                         override fun deserialize(text: String): KbffSession = session
                         override fun serialize(session: KbffSession): String = "mock-session"
@@ -650,7 +658,7 @@ class KbffProxyRoutesTest {
                 })
             }
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION") {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
                         override fun deserialize(text: String): KbffSession = session
                         override fun serialize(session: KbffSession): String = "mock-session"
@@ -712,7 +720,7 @@ class KbffProxyRoutesTest {
                 })
             }
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION") {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
                         override fun deserialize(text: String): KbffSession = session
                         override fun serialize(session: KbffSession): String = "mock-session"
@@ -772,7 +780,7 @@ class KbffProxyRoutesTest {
                 })
             }
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION") {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
                     serializer = object : SessionSerializer<KbffSession> {
                         override fun deserialize(text: String): KbffSession = session
                         override fun serialize(session: KbffSession): String = "mock-session"

@@ -5,29 +5,40 @@ import com.knowledgespike.feature.kbff.domain.model.KbffClaim
 import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffErrorResponse
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import com.knowledgespike.feature.kbff.domain.repository.KbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.service.OidcService
 import com.knowledgespike.feature.kbff.presentation.auth.verifyCsrfToken
 import io.ktor.http.*
+import io.ktor.server.application.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
+import io.ktor.util.AttributeKey
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("com.knowledgespike.feature.kbff.presentation.route.KbffAuthRoutes")
+private val KTOR_SESSION_ID_ATTRIBUTE = AttributeKey<String>("SessionId")
 
 fun Route.kbffAuthRoutes(
     oidcService: OidcService,
     configuration: KbffConfiguration,
     loginPath: String = "/bff/login",
     callbackPath: String = "/signin-oidc",
-    logoutPath: String = "/bff/logout"
+    logoutPath: String = "/bff/logout",
+    sessionStorage: KbffSessionStorage? = null
 ) {
 
     route(loginPath) {
         get {
+            if (sessionStorage == null || !call.hasServerSideKbffSessionProvider()) {
+                logger.error("Refusing login because server-side KBFF session storage is not configured")
+                call.respondSessionConfigurationError()
+                return@get
+            }
+
             val requestedReturnUrl = call.parameters["returnUrl"]
             if (isUnsafeReturnUrl(requestedReturnUrl, callbackPath)) {
                 logger.warn("Rejected unsafe returnUrl during login")
@@ -95,6 +106,24 @@ fun Route.kbffAuthRoutes(
                 return@get
             }
 
+            val transportSessionId = call.kbffSessionTransportId()
+            val configuredStorage = sessionStorage
+            if (transportSessionId.isNullOrBlank() || configuredStorage == null) {
+                logger.error("Refusing callback because server-side KBFF session storage is not configured")
+                call.respondSessionConfigurationError()
+                return@get
+            }
+
+            when (configuredStorage.readSession(transportSessionId)) {
+                is arrow.core.Either.Left -> {
+                    logger.error("Refusing callback because its session ID is not present in the configured store")
+                    call.respondSessionConfigurationError()
+                    return@get
+                }
+
+                is arrow.core.Either.Right -> Unit
+            }
+
             val updatedSession =
                 when (val tokenResult = oidcService.exchangeCodeForTokens(code, codeVerifier, session)) {
                     is arrow.core.Either.Left -> {
@@ -118,6 +147,8 @@ fun Route.kbffAuthRoutes(
                 callbackPath = callbackPath
             )
             logger.info("Successfully authenticated user, redirecting to: {}", redirectUrl)
+            configuredStorage.invalidate(transportSessionId)
+            call.attributes.remove(KTOR_SESSION_ID_ATTRIBUTE)
             call.sessions.set(finalSession)
             call.respondRedirect(redirectUrl)
         }
@@ -196,4 +227,26 @@ fun Route.kbffAuthRoutes(
             call.respond(claimsArray)
         }
     }
+}
+
+private fun ApplicationCall.hasServerSideKbffSessionProvider(): Boolean =
+    try {
+        sessionId<KbffSession>()
+        true
+    } catch (_: IllegalStateException) {
+        false
+    }
+
+private fun ApplicationCall.kbffSessionTransportId(): String? =
+    try {
+        sessionId<KbffSession>()
+    } catch (_: IllegalStateException) {
+        null
+    }
+
+private suspend fun ApplicationCall.respondSessionConfigurationError() {
+    respond(
+        HttpStatusCode.InternalServerError,
+        KbffErrorResponse("session_configuration_error", "Server-side session storage is required")
+    )
 }

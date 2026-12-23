@@ -77,7 +77,12 @@ private fun isCallbackUrl(returnUrl: String, callbackPath: String): Boolean {
 
 internal suspend fun ApplicationCall.requireAuthenticatedSession(): KbffSession? {
     val session = sessions.get<KbffSession>()
-    if (session?.accessToken == null) {
+    val hasServerSideSession = try {
+        sessionId<KbffSession>() != null
+    } catch (_: IllegalStateException) {
+        false
+    }
+    if (session?.accessToken.isNullOrBlank() || !hasServerSideSession) {
         respondUnauthorized()
         return null
     }

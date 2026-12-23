@@ -78,6 +78,27 @@ val config = KbffConfiguration().apply {
 
 ### Installation and Setup
 
+Configure `Sessions` with a server-side store before you register the KBFF routes. Use the same store for both the session cookie and the auth routes.
+
+```kotlin
+import com.knowledgespike.feature.kbff.data.repository.InMemoryKbffSessionStorage
+import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import io.ktor.server.sessions.*
+
+val kbffSessionStorage = InMemoryKbffSessionStorage()
+
+install(Sessions) {
+    cookie<KbffSession>("BFF_SESSION", kbffSessionStorage) {
+        cookie.path = "/"
+        cookie.httpOnly = true
+        cookie.secure = true
+        cookie.extensions["SameSite"] = "Lax"
+    }
+}
+```
+
+`InMemoryKbffSessionStorage` is for local development and tests. Use a durable, shared `KbffSessionStorage` implementation in production. Do not configure a value-based `cookie<KbffSession>` without a storage argument. Its browser cookie can contain tokens and claims. KBFF rejects value-based sessions for login and authentication.
+
 1. **Install Security Headers**:
    Apply security headers to your Ktor application.
    ```kotlin
@@ -99,8 +120,7 @@ val config = KbffConfiguration().apply {
        kbffAuthRoutes(
            oidcService = oidcService,
            configuration = kbffConfiguration,
-           port = 8080,
-           host = "localhost"
+           sessionStorage = kbffSessionStorage
        )
        
        kbffProxyRoutes(

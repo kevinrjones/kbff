@@ -1,5 +1,6 @@
 package com.knowledgespike.feature.kbff.presentation.auth
 
+import com.knowledgespike.feature.kbff.data.repository.InMemoryKbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.model.KbffClaim
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
 import io.ktor.client.request.*
@@ -194,6 +195,45 @@ class KbffOidcAuthenticationProviderTest {
                 KbffClaim("email", "jane@example.com")
             )
         )
+        val storage = InMemoryKbffSessionStorage()
+
+        application {
+            install(Authentication) {
+                kbffOidc("kbff")
+            }
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage)
+            }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(session)
+                    call.respond("ok")
+                }
+                authenticate("kbff") {
+                    get("/user") {
+                        val principal = call.principal<KbffUserPrincipal>()
+                        val email = principal?.claims?.find { it.type == "email" }?.value
+                        call.respond("${principal?.name}:$email")
+                    }
+                }
+            }
+        }
+
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val response = client.get("/user") {
+            header(HttpHeaders.Cookie, sessionCookie)
+        }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertTrue(response.bodyAsText().contains("Jane Doe:jane@example.com"))
+    }
+
+    @Test
+    fun `rejects valid-looking value-based session`() = testApplication {
+        val session = KbffSession(
+            sessionId = "forged-session",
+            accessToken = "forged-access-token"
+        )
 
         application {
             install(Authentication) {
@@ -210,19 +250,17 @@ class KbffOidcAuthenticationProviderTest {
             routing {
                 authenticate("kbff") {
                     get("/user") {
-                        val principal = call.principal<KbffUserPrincipal>()
-                        val email = principal?.claims?.find { it.type == "email" }?.value
-                        call.respond("${principal?.name}:$email")
+                        call.respond("authenticated")
                     }
                 }
             }
         }
 
-        val response = client.get("/user") {
+        val response = createClient { followRedirects = false }.get("/user") {
             header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
         }
 
-        assertEquals(HttpStatusCode.OK, response.status)
-        assertTrue(response.bodyAsText().contains("Jane Doe:jane@example.com"))
+        assertEquals(HttpStatusCode.Found, response.status)
+        assertTrue(response.headers[HttpHeaders.Location].orEmpty().contains("/bff/login"))
     }
 }

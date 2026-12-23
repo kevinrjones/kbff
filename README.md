@@ -62,6 +62,9 @@ val kbffConfig = KbffConfiguration().apply {
 Integrating KBFF into your Ktor application:
 
 ```kotlin
+import com.knowledgespike.feature.kbff.data.repository.InMemoryKbffSessionStorage
+import com.knowledgespike.feature.kbff.domain.model.KbffSession
+
 fun Application.module() {
     // 1. Dependency Injection (Example using Koin)
     install(Koin) {
@@ -74,13 +77,14 @@ fun Application.module() {
 
     val oidcService by inject<OidcService>()
     val httpClient by inject<HttpClient>()
+    val kbffSessionStorage = InMemoryKbffSessionStorage()
 
     // 2. Setup Sessions (Required)
     install(Sessions) {
-        cookie<KbffSession>("BFF_SESSION") {
+        cookie<KbffSession>("BFF_SESSION", kbffSessionStorage) {
             cookie.path = "/"
             cookie.httpOnly = true
-            cookie.secure = true // Recommended for production
+            cookie.secure = true
             cookie.extensions["SameSite"] = "Lax"
         }
     }
@@ -95,7 +99,7 @@ fun Application.module() {
 
     // 5. Register BFF and Proxy Routes
     routing {
-        kbffAuthRoutes(oidcService, kbffConfig)
+        kbffAuthRoutes(oidcService, kbffConfig, sessionStorage = kbffSessionStorage)
         kbffProxyRoutes(kbffConfig, httpClient, oidcService)
         
         // Protect local routes with the BFF authentication
@@ -107,6 +111,10 @@ fun Application.module() {
     }
 }
 ```
+
+`KbffAuthRoutes` and `kbffOidc` require server-side session storage. Do not configure `cookie<KbffSession>` without a storage argument. A value-based cookie stores the session payload in the browser. That payload can include tokens and claims. The built-in login route and authentication provider reject value-based sessions.
+
+`InMemoryKbffSessionStorage` is for local development and tests. Use a durable, shared `KbffSessionStorage` implementation in production, especially when you run more than one application instance. Pass the same storage instance to the session cookie and `kbffAuthRoutes`.
 
 ## Built-in Endpoints
 
@@ -121,6 +129,11 @@ fun Application.module() {
 
 ### CSRF Protection
 When enabled, all `POST`, `PUT`, `DELETE`, and `PATCH` requests must include a CSRF header. By default, this header is `X-CSRF`.
+
+### Proxy Headers and Redirects
+The proxy forwards only these end-to-end request headers: `Accept`, `Accept-Charset`, `Accept-Encoding`, `Accept-Language`, `Cache-Control`, `Content-Encoding`, `Content-Language`, `Content-Type`, `If-Match`, `If-Modified-Since`, `If-None-Match`, `If-Range`, `If-Unmodified-Since`, `Range`, and `User-Agent`. It removes browser cookies, caller `Authorization`, CSRF, forwarding, identity, hop-by-hop, and `Connection`-nominated headers. It then sets one `Authorization: Bearer` header from the server-side session. The client frames the body and generates a valid `Content-Length` when it is known; it does not copy framing headers verbatim.
+
+The proxy uses a separate client over the supplied client's HTTP engine. It does not use that client's plugins or default request headers. This prevents a client cookie jar, authentication plugin, or default credential from adding headers to a proxied request. Engine settings, such as TLS trust, still apply. Client plugins, including `HttpTimeout`, do not carry over; configure engine-level timeout limits until proxy-specific timeout settings are available. The proxy does not follow upstream redirects. Configure each proxy endpoint to the final upstream URL and do not rely on client-level redirect or authentication plugins. A custom engine must not add credentials or follow redirects itself. The application owns the supplied client and must close it with the application lifecycle.
 
 ### Security Headers
 The `installKbffSecurityHeaders(config)` helper sets up:
