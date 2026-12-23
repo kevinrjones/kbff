@@ -137,6 +137,9 @@ The first login succeeds only when the token response contains a valid ID token.
 
 An ID token is optional in a refresh response. If the provider returns one, KBFF validates it. If the provider omits it, KBFF keeps the session's current ID token and claims. KBFF also keeps the current refresh token when the provider does not return a replacement. A refreshed identity is not yet compared with the original identity; see Workstream 11 in `docs/SECURITY-PLAN-2.md`.
 
+### Authenticated Response Caching
+Successful `/bff/user` and proxy responses include `Cache-Control: no-store`. The proxy does not forward upstream cache directives. Configure shared caches to respect this policy; deployment-specific cache behavior still requires verification.
+
 ### Proxy Headers and Redirects
 The proxy forwards only these end-to-end request headers: `Accept`, `Accept-Charset`, `Accept-Encoding`, `Accept-Language`, `Cache-Control`, `Content-Encoding`, `Content-Language`, `Content-Type`, `If-Match`, `If-Modified-Since`, `If-None-Match`, `If-Range`, `If-Unmodified-Since`, `Range`, and `User-Agent`. It removes browser cookies, caller `Authorization`, CSRF, forwarding, identity, hop-by-hop, and `Connection`-nominated headers. It then sets one `Authorization: Bearer` header from the server-side session. The client frames the body and generates a valid `Content-Length` when it is known; it does not copy framing headers verbatim.
 

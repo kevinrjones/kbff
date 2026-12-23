@@ -516,6 +516,7 @@ class KbffAuthRoutesTest {
         }
 
         expectThat(response.status).isEqualTo(HttpStatusCode.OK)
+        expectThat(response.headers[HttpHeaders.CacheControl]).isEqualTo("no-store")
         val body = response.body<kotlinx.serialization.json.JsonObject>()
         val claims = body["claims"] as JsonArray
         expectThat(claims).hasSize(5) // name, email, role (user), role (admin)

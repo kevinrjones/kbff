@@ -154,21 +154,21 @@ Dependencies:
 ### Workstream 7: Authenticated Response Caching (High)
 
 #### Objective
-- [ ] Prevent shared caches and browsers from storing authenticated responses by default.
+- [x] Prevent shared caches and browsers from storing authenticated responses by default.
 
 #### Affected files
-- [ ] `presentation/route/KbffProxyRoutes.kt`, `presentation/route/KbffAuthRoutes.kt`, and their tests.
+- [x] `presentation/route/KbffProxyRoutes.kt`, `presentation/route/KbffAuthRoutes.kt`, and their tests.
 
 #### Implementation steps
-- [ ] Set `Cache-Control: no-store` on authenticated proxy responses and `/bff/user` by default.
-- [ ] Allow any exception only through an explicit, reviewed cache policy.
+- [x] Set `Cache-Control: no-store` on authenticated proxy responses and `/bff/user` by default.
+- [x] Allow any exception only through an explicit, reviewed cache policy.
 
 #### Test updates
-- [ ] Check cache headers when the upstream supplies public, private, or no cache directives.
+- [x] Check cache headers when the upstream supplies public, private, or no cache directives.
 - [ ] Exercise two sessions through the deployed shared-cache configuration and confirm responses are not shared.
 
 #### Done criteria
-- [ ] Authenticated responses are not stored or shared under the default policy.
+- [x] Authenticated responses are not stored or shared under the default policy.
 
 ### Workstream 8: Vulnerable Dependencies (High)
 
@@ -386,7 +386,7 @@ Dependencies:
 - [ ] Review finding 4 -> Workstream 4 -> ID-token and nonce rejection evidence.
 - [x] Review finding 5 -> Workstream 5 -> local logout under provider failure evidence.
 - [x] Review finding 6 -> Workstream 6 -> session expiry and transport identifier rotation evidence.
-- [ ] Review finding 7 -> Workstream 7 -> authenticated cache isolation evidence.
+- [x] Review finding 7 -> Workstream 7 -> authenticated cache isolation evidence.
 - [ ] Review finding 8 -> Workstream 8 -> resolved dependency scan and upgrade evidence.
 - [ ] Review finding 9 -> Workstream 9 -> bounded session and proxy resource evidence.
 - [ ] Review finding 10 -> Workstream 10 -> POST logout and CSRF token non-disclosure evidence.

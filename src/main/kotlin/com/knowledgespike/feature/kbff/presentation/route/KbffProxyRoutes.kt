@@ -48,6 +48,7 @@ fun Route.kbffProxyRoutes(
                 }
 
                 val session = call.requireAuthenticatedSession(requireUnexpiredAccessToken = false) ?: return@handle
+                call.disableCaching()
                 val currentSession = ensureValidSession(call, session, oidcService) ?: return@handle
 
                 val targetUrl = buildTargetUrl(endpoint.targetUrl, call)
@@ -273,10 +274,13 @@ private fun forwardResponseHeaders(proxiedResponse: HttpResponse, call: Applicat
     }
 }
 
+private fun ApplicationCall.disableCaching() {
+    response.headers.append(HttpHeaders.CacheControl, "no-store")
+}
+
 private val FORWARDED_RESPONSE_HEADERS = setOf(
     HttpHeaders.ContentType.lowercase(),
     HttpHeaders.ContentEncoding.lowercase(),
-    HttpHeaders.CacheControl.lowercase(),
     HttpHeaders.ETag.lowercase(),
     HttpHeaders.LastModified.lowercase(),
     HttpHeaders.Expires.lowercase(),

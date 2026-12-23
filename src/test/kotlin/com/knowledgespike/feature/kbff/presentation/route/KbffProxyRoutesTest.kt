@@ -24,6 +24,7 @@ import strikt.api.expectThat
 import strikt.assertions.isEqualTo
 import strikt.assertions.isNotNull
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 
 class KbffProxyRoutesTest {
@@ -34,6 +35,57 @@ class KbffProxyRoutesTest {
         override suspend fun write(id: String, value: String) = Unit
 
         override suspend fun invalidate(id: String) = Unit
+    }
+
+    @Test
+    fun `authenticated proxy responses are not stored regardless of upstream cache policy`() = testApplication {
+        val now = System.currentTimeMillis()
+        val session = KbffSession(
+            sessionId = "cache-session",
+            accessToken = "access-token",
+            expiresAt = now + 60_000,
+            createdAt = now,
+            lastAccessedAt = now
+        )
+        val policies = listOf("public, max-age=3600", "private, max-age=60", null)
+        val responseIndex = AtomicInteger()
+        val httpClient = HttpClient(MockEngine {
+            val policy = policies[responseIndex.getAndIncrement()]
+            val headers = policy?.let { headersOf(HttpHeaders.CacheControl, it) } ?: headersOf()
+            respond("ok", headers = headers)
+        })
+        val oidcService = mockk<OidcService>()
+        val config = KbffConfiguration().apply {
+            proxy {
+                endpoint("/api", "https://downstream.com/api")
+            }
+            security {
+                enableCsrf = false
+            }
+        }
+
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = object : SessionSerializer<KbffSession> {
+                        override fun deserialize(text: String): KbffSession = session
+                        override fun serialize(session: KbffSession): String = "mock-session"
+                    }
+                }
+            }
+            routing {
+                kbffProxyRoutes(config, httpClient, oidcService)
+            }
+        }
+
+        policies.forEach {
+            val response = client.get("/api/test") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            }
+
+            assertEquals(HttpStatusCode.OK, response.status)
+            assertEquals("no-store", response.headers[HttpHeaders.CacheControl])
+        }
     }
 
     @Test

@@ -40,3 +40,11 @@
 - **Key decision:** A proxy refresh begins when the access token has 10 seconds or less remaining. Local logout and refresh failure invalidate KBFF state; they do not call the provider's token-revocation endpoint.
 - **Gotchas:** Previously stored sessions without the new timestamps are rejected. The timeout values are fixed constants, not per-deployment configuration. An access token already issued can remain usable at an upstream until its own expiry or provider-side revocation.
 - **Test coverage:** Auth-provider integration tests cover idle, absolute, and token expiry. Proxy route tests cover successful refresh and verify a failed refresh does not reach upstream. Workstream 1 tests cover identifier rotation and old-ID invalidation.
+
+### Authenticated Response Cache Policy
+
+- **Date completed:** 2026-12-23 21:53 GMT
+- **What shipped:** Authenticated proxy and `/bff/user` responses now use `Cache-Control: no-store`. Proxy responses ignore upstream cache directives.
+- **Key decision:** The BFF owns the authenticated response cache policy. Upstream `public`, `private`, or missing directives cannot enable storage.
+- **Gotchas:** A real shared-cache deployment was not available for a two-session integration test. The host must configure intermediaries to honor `no-store`.
+- **Test coverage:** Proxy route tests verify `public`, `private`, and absent upstream directives all produce `no-store`; the authenticated user route checks the same header.

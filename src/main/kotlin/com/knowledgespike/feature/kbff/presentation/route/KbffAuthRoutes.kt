@@ -218,6 +218,7 @@ fun Route.kbffAuthRoutes(
     route("/bff/user") {
         get {
             val session = call.requireAuthenticatedSession() ?: return@get
+            call.response.headers.append(HttpHeaders.CacheControl, "no-store")
 
             val mergedClaims = (session.claims + session.userInfoClaims).distinctBy { it.type to it.value }
             val logoutUrlClaim = KbffClaim("bff:logout_url", "$logoutPath?sid=${session.csrfToken}")
