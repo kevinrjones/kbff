@@ -2,7 +2,7 @@
 
 [![Build and Test](https://github.com/kevinrjones/kbff/actions/workflows/build.yml/badge.svg)](https://github.com/kevinrjones/kbff/actions/workflows/build.yml)
 ![Kotlin](https://img.shields.io/badge/kotlin-2.3.20-blue.svg?logo=kotlin)
-![Ktor](https://img.shields.io/badge/ktor-3.4.1-blue.svg?logo=ktor)
+![Ktor](https://img.shields.io/badge/ktor-3.6.3-blue.svg?logo=ktor)
 ![JDK](https://img.shields.io/badge/JDK-21-blue.svg)
 
 KBFF is a Ktor library designed to simplify the implementation of the **Backend-for-Frontend (BFF)** pattern using OpenID Connect (OIDC). It manages the complexities of authentication, secure session storage, and request proxying, allowing you to build secure modern web applications.
@@ -141,7 +141,7 @@ An ID token is optional in a refresh response. If the provider returns one, KBFF
 Successful `/bff/user` and proxy responses include `Cache-Control: no-store`. The proxy does not forward upstream cache directives. Configure shared caches to respect this policy; deployment-specific cache behavior still requires verification.
 
 ### Proxy Headers and Redirects
-The proxy forwards only these end-to-end request headers: `Accept`, `Accept-Charset`, `Accept-Encoding`, `Accept-Language`, `Cache-Control`, `Content-Encoding`, `Content-Language`, `Content-Type`, `If-Match`, `If-Modified-Since`, `If-None-Match`, `If-Range`, `If-Unmodified-Since`, `Range`, and `User-Agent`. It removes browser cookies, caller `Authorization`, CSRF, forwarding, identity, hop-by-hop, and `Connection`-nominated headers. It then sets one `Authorization: Bearer` header from the server-side session. The client frames the body and generates a valid `Content-Length` when it is known; it does not copy framing headers verbatim.
+The proxy forwards only these end-to-end request headers: `Accept`, `Accept-Encoding`, `Accept-Language`, `Cache-Control`, `Content-Encoding`, `Content-Language`, `Content-Type`, `If-Match`, `If-Modified-Since`, `If-None-Match`, `If-Range`, `If-Unmodified-Since`, `Range`, and `User-Agent`. It removes browser cookies, caller `Authorization`, CSRF, forwarding, identity, hop-by-hop, and `Connection`-nominated headers. It then sets one `Authorization: Bearer` header from the server-side session. The client frames the body and generates a valid `Content-Length` when it is known; it does not copy framing headers verbatim.
 
 The proxy uses a separate client over the supplied client's HTTP engine. It does not use that client's plugins or default request headers. This prevents a client cookie jar, authentication plugin, or default credential from adding headers to a proxied request. Engine settings, such as TLS trust, still apply. Client plugins, including `HttpTimeout`, do not carry over; configure engine-level timeout limits until proxy-specific timeout settings are available. The proxy does not follow upstream redirects. Configure each proxy endpoint to the final upstream URL and do not rely on client-level redirect or authentication plugins. A custom engine must not add credentials or follow redirects itself. The application owns the supplied client and must close it with the application lifecycle.
 

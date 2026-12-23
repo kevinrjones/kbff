@@ -290,7 +290,6 @@ private val FORWARDED_RESPONSE_HEADERS = setOf(
 
 private val PROXY_REQUEST_HEADERS = setOf(
     HttpHeaders.Accept.lowercase(),
-    HttpHeaders.AcceptCharset.lowercase(),
     HttpHeaders.AcceptEncoding.lowercase(),
     HttpHeaders.AcceptLanguage.lowercase(),
     HttpHeaders.CacheControl.lowercase(),

@@ -33,6 +33,8 @@ repositories {
 }
 
 dependencies {
+    implementation(platform(libs.netty.bom))
+
     implementation(libs.arrow.core)
     implementation(libs.arrow.functions)
 

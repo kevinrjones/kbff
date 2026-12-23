@@ -5,12 +5,13 @@ gitVersion-version = "5.0.0"
 junit = "6.0.3"
 koin = "4.2.1"
 kotlin = "2.3.21"
-ktor = "3.4.3"
+ktor = "3.6.3"
 logback = "1.5.32"
 mockk = "1.14.9"
 nimbus = "10.9"
 nodeGradle = "7.1.0"
 serialization = "1.11.0"
+netty = "4.2.22.Final"
 strikt = "0.35.1"
 updateVersion-version = "0.54.0"
 vanniktech-maven-publish = "0.36.0"
@@ -42,6 +43,7 @@ logback = { module = "ch.qos.logback:logback-classic", version.ref = "logback" }
 mockk = { module = "io.mockk:mockk", version.ref = "mockk" }
 nimbus-jose-jwt = { module = "com.nimbusds:nimbus-jose-jwt", version.ref = "nimbus" }
 nimbus-oauth2-oidc-sdk = "com.nimbusds:oauth2-oidc-sdk:11.37.1"
+netty-bom = { module = "io.netty:netty-bom", version.ref = "netty" }
 strikt-core = { module = "io.strikt:strikt-core", version.ref = "strikt" }
 
 [plugins]

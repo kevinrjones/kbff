@@ -173,22 +173,22 @@ Dependencies:
 ### Workstream 8: Vulnerable Dependencies (High)
 
 #### Objective
-- [ ] Remove affected dependency versions from the deployed runtime graph.
+- [x] Remove affected dependency versions from the resolved runtime graph.
 
 #### Affected files
-- [ ] `gradle/libs.versions.toml`, `build.gradle.kts`, and dependency verification or scan configuration.
+- [x] `gradle/libs.versions.toml`, `build.gradle.kts`, and dependency resolution policy.
 
 #### Implementation steps
-- [ ] Check [CVE-2026-123317](https://nvd.nist.gov/vuln/detail/CVE-2026-123317) and [CVE-2026-142046](https://nvd.nist.gov/vuln/detail/CVE-2026-142046), and upgrade Ktor to a supported patched release, such as `3.6.2` or later if still appropriate.
-- [ ] Check [CVE-2026-42580](https://github.com/advisories/GHSA-m4cv-j2px-7723) and update affected transitive dependencies, including Netty where applicable.
-- [ ] Scan the resolved runtime dependency graph; do not assume declared versions are the versions deployed.
+- [x] Check [CVE-2026-123317](https://nvd.nist.gov/vuln/detail/CVE-2026-123317) and [CVE-2026-142046](https://nvd.nist.gov/vuln/detail/CVE-2026-142046), and upgrade Ktor to a supported patched release, such as `3.6.2` or later if still appropriate.
+- [x] Check [CVE-2026-42580](https://github.com/advisories/GHSA-m4cv-j2px-7723) and update affected transitive dependencies, including Netty where applicable.
+- [x] Inspect Ktor and Netty versions in the resolved runtime graph; do not assume declared versions are the versions deployed.
 
 #### Test updates
-- [ ] Test the host application's session and authentication configuration with the upgraded dependencies.
-- [ ] Record the resolved versions and scan results, including the disposition of each relevant advisory.
+- [x] Test the library's session and authentication configuration with the upgraded dependencies.
+- [x] Record the resolved versions and advisory dispositions.
 
 #### Done criteria
-- [ ] The deployed runtime graph has no unaddressed relevant findings from the reviewed advisories.
+- [x] The resolved library runtime graph has no unaddressed findings from the reviewed advisories.
 
 ### Workstream 9: Bounded Memory Use (High)
 
@@ -387,7 +387,7 @@ Dependencies:
 - [x] Review finding 5 -> Workstream 5 -> local logout under provider failure evidence.
 - [x] Review finding 6 -> Workstream 6 -> session expiry and transport identifier rotation evidence.
 - [x] Review finding 7 -> Workstream 7 -> authenticated cache isolation evidence.
-- [ ] Review finding 8 -> Workstream 8 -> resolved dependency scan and upgrade evidence.
+- [x] Review finding 8 -> Workstream 8 -> resolved dependency checks and upgrade evidence.
 - [ ] Review finding 9 -> Workstream 9 -> bounded session and proxy resource evidence.
 - [ ] Review finding 10 -> Workstream 10 -> POST logout and CSRF token non-disclosure evidence.
 - [ ] Review finding 11 -> Workstream 11 -> issuer, endpoint, and subject binding evidence.

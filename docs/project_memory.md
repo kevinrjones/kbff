@@ -43,8 +43,17 @@
 
 ### Authenticated Response Cache Policy
 
-- **Date completed:** 2026-12-23 21:53 GMT
+- **Date completed:** 2026-12-23 21:52 GMT
 - **What shipped:** Authenticated proxy and `/bff/user` responses now use `Cache-Control: no-store`. Proxy responses ignore upstream cache directives.
 - **Key decision:** The BFF owns the authenticated response cache policy. Upstream `public`, `private`, or missing directives cannot enable storage.
 - **Gotchas:** A real shared-cache deployment was not available for a two-session integration test. The host must configure intermediaries to honor `no-store`.
 - **Test coverage:** Proxy route tests verify `public`, `private`, and absent upstream directives all produce `no-store`; the authenticated user route checks the same header.
+
+### Patched Runtime Dependencies
+
+- **Date completed:** 2026-12-23 21:52 GMT
+- **What shipped:** Ktor and its Gradle plugin are upgraded to `3.6.3`. A catalog-managed Netty BOM pins runtime Netty modules to `4.2.22.Final`.
+- **Key decision:** Use the latest stable Ktor release available and a Netty BOM newer than the minimum advisory fix, so every Netty runtime module resolves consistently.
+- **Gotchas:** Ktor `3.6.3` deprecates `Accept-Charset`; the proxy no longer forwards that header. No general SCA tool was run; the three advisories in the plan were checked against resolved Ktor and Netty artifacts.
+- **Test coverage:** `./gradlew test` passes on the upgraded runtime graph. Gradle dependency insight confirms Ktor server sessions `3.6.3`, Netty HTTP codecs and transport `4.2.22.Final`.
+- **Advisories:** Ktor `3.6.3` includes fixes for CVE-2026-123317 (fixed in `3.6.1`) and CVE-2026-142046 (fixed in `3.6.2`); Netty `4.2.22.Final` is later than the `4.2.13.Final` fix for CVE-2026-42580.
