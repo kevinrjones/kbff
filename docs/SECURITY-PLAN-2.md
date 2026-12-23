@@ -118,18 +118,18 @@ Dependencies:
 - [ ] End the local session even when provider logout cannot be started.
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt`, session storage, and auth route tests.
+- [x] `presentation/route/KbffAuthRoutes.kt`, session storage integration, and auth route tests.
 
 #### Implementation steps
-- [ ] Invalidate the local server-side session regardless of provider logout URL generation or discovery failure.
-- [ ] Report provider logout failure separately from the local logout result.
+- [x] Invalidate the local server-side session regardless of provider logout URL generation or discovery failure.
+- [x] Report provider logout failure separately from the local logout result.
 
 #### Test updates
-- [ ] Simulate provider discovery and logout URL failures; confirm the local session and its old identifier no longer work.
-- [ ] Test successful local and provider logout paths.
+- [x] Simulate provider discovery and logout URL failures; confirm the local session and its old identifier no longer work.
+- [x] Test successful local and provider logout paths.
 
 #### Done criteria
-- [ ] Provider availability cannot prevent local session invalidation.
+- [x] Provider availability cannot prevent local session invalidation.
 
 ### Workstream 6: Session Lifetime and Fixation (High)
 
@@ -384,7 +384,7 @@ Dependencies:
 - [ ] Review finding 2 -> Workstream 2 -> upstream and redirect credential isolation evidence.
 - [ ] Review finding 3 -> Workstream 3 -> path boundary and query collision evidence.
 - [ ] Review finding 4 -> Workstream 4 -> ID-token and nonce rejection evidence.
-- [ ] Review finding 5 -> Workstream 5 -> local logout under provider failure evidence.
+- [x] Review finding 5 -> Workstream 5 -> local logout under provider failure evidence.
 - [ ] Review finding 6 -> Workstream 6 -> session expiry and transport identifier rotation evidence.
 - [ ] Review finding 7 -> Workstream 7 -> authenticated cache isolation evidence.
 - [ ] Review finding 8 -> Workstream 8 -> resolved dependency scan and upgrade evidence.

@@ -24,3 +24,11 @@
 - **Gotchas:** If a refresh response omits its ID token or refresh token, KBFF keeps the session's previous ID token, claims, and refresh token. Refresh identity is not yet compared with the original identity, and discovery metadata is not yet bound to the configured issuer; those remain separate workstreams.
 - **Test coverage:** Signed JWTs served from a local JWKS endpoint cover valid tokens, missing and malformed tokens, expired tokens, wrong issuer, audience, nonce and signature, absent or blank session nonce, and refresh replacement or omission behavior. Route tests cover missing-nonce rejection and failure without creating an authenticated session.
 - **Complexity:** `lizard` found no threshold violations. The changed exchange and refresh functions have cyclomatic complexity 8 and 9; the file maximum is 13 in provider-metadata handling. No refactor was added because all functions remain within the configured limit and that broader cleanup is outside this workstream.
+
+### Reliable Local Logout
+
+- **Date completed:** 2026-12-23 21:40:15 GMT
+- **What shipped:** Local server-side sessions are cleared before returning provider logout setup errors. Successful provider logout still redirects, and the previous transport identifier no longer authenticates.
+- **Key decision:** Preserve CSRF validation before any logout side effect. A provider failure remains visible as its mapped HTTP error after local logout completes.
+- **Gotchas:** The response can report provider failure even though the local session is already gone. GET logout remains supported temporarily; the planned CSRF-protected POST-only contract is Workstream 10.
+- **Test coverage:** Auth route tests cover provider metadata failure on GET and POST, invalid POST CSRF preserving the session, and successful POST logout invalidating the old server-side identifier.

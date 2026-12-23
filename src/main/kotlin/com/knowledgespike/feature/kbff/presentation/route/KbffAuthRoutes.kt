@@ -170,6 +170,7 @@ fun Route.kbffAuthRoutes(
             }
             val logoutUrl = when (val logoutResult = oidcService.getLogoutUrl(session?.idToken)) {
                 is arrow.core.Either.Left -> {
+                    call.sessions.clear<KbffSession>()
                     call.respondOidcError(logoutResult.value)
                     return@get
                 }
@@ -193,6 +194,7 @@ fun Route.kbffAuthRoutes(
             val session = call.sessions.get<KbffSession>()
             val logoutUrl = when (val logoutResult = oidcService.getLogoutUrl(session?.idToken)) {
                 is arrow.core.Either.Left -> {
+                    call.sessions.clear<KbffSession>()
                     call.respondOidcError(logoutResult.value)
                     return@post
                 }

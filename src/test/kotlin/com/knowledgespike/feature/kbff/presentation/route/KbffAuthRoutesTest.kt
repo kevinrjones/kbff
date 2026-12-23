@@ -6,6 +6,7 @@ import com.knowledgespike.feature.kbff.data.repository.InMemoryKbffSessionStorag
 import com.knowledgespike.feature.kbff.domain.model.KbffClaim
 import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import com.knowledgespike.feature.kbff.domain.model.MetadataUnavailableError
 import com.knowledgespike.feature.kbff.domain.model.ValidationError
 import com.knowledgespike.feature.kbff.domain.service.OidcService
 import io.ktor.client.call.*
@@ -565,9 +566,138 @@ class KbffAuthRoutesTest {
     }
 
     @Test
+    fun `post logout invalidates local session when provider logout setup fails`() = testApplication {
+        val oidcService = mockk<OidcService>()
+        coEvery { oidcService.getLogoutUrl("id-token") } returns MetadataUnavailableError("provider unavailable").left()
+        val storage = InMemoryKbffSessionStorage()
+        val session = KbffSession(
+            sessionId = "logout-session",
+            accessToken = "access-token",
+            idToken = "id-token",
+            csrfToken = "csrf-token"
+        )
+
+        application {
+            install(ContentNegotiation) {
+                json()
+            }
+            val config = KbffConfiguration()
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage)
+            }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(session)
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
+            }
+        }
+
+        val client = createClient { followRedirects = false }
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val logoutResponse = client.post("/bff/logout") {
+            header(HttpHeaders.Cookie, sessionCookie)
+            header("X-CSRF", "csrf-token")
+        }
+        val userResponse = client.get("/bff/user") {
+            header(HttpHeaders.Cookie, sessionCookie)
+        }
+
+        assertEquals(HttpStatusCode.BadGateway, logoutResponse.status)
+        assertEquals(HttpStatusCode.Unauthorized, userResponse.status)
+    }
+
+    @Test
+    fun `get logout invalidates local session when provider logout setup fails`() = testApplication {
+        val oidcService = mockk<OidcService>()
+        coEvery { oidcService.getLogoutUrl("id-token") } returns MetadataUnavailableError("provider unavailable").left()
+        val storage = InMemoryKbffSessionStorage()
+        val session = KbffSession(
+            sessionId = "logout-session",
+            accessToken = "access-token",
+            idToken = "id-token",
+            csrfToken = "csrf-token"
+        )
+
+        application {
+            install(ContentNegotiation) {
+                json()
+            }
+            val config = KbffConfiguration()
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage)
+            }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(session)
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
+            }
+        }
+
+        val client = createClient { followRedirects = false }
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val logoutResponse = client.get("/bff/logout?sid=csrf-token") {
+            header(HttpHeaders.Cookie, sessionCookie)
+        }
+        val userResponse = client.get("/bff/user") {
+            header(HttpHeaders.Cookie, sessionCookie)
+        }
+
+        assertEquals(HttpStatusCode.BadGateway, logoutResponse.status)
+        assertEquals(HttpStatusCode.Unauthorized, userResponse.status)
+    }
+
+    @Test
+    fun `post logout csrf failure preserves local session`() = testApplication {
+        val oidcService = mockk<OidcService>()
+        val storage = InMemoryKbffSessionStorage()
+        val session = KbffSession(
+            sessionId = "logout-session",
+            accessToken = "access-token",
+            idToken = "id-token",
+            csrfToken = "csrf-token"
+        )
+
+        application {
+            install(ContentNegotiation) {
+                json()
+            }
+            val config = KbffConfiguration()
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage)
+            }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(session)
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
+            }
+        }
+
+        val client = createClient { followRedirects = false }
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val logoutResponse = client.post("/bff/logout") {
+            header(HttpHeaders.Cookie, sessionCookie)
+            header("X-CSRF", "wrong-token")
+        }
+        val userResponse = client.get("/bff/user") {
+            header(HttpHeaders.Cookie, sessionCookie)
+        }
+
+        assertEquals(HttpStatusCode.Forbidden, logoutResponse.status)
+        assertEquals(HttpStatusCode.OK, userResponse.status)
+        coVerify(exactly = 0) { oidcService.getLogoutUrl(any()) }
+    }
+
+    @Test
     fun `test logout`() = testApplication {
         val oidcService = mockk<OidcService>()
         coEvery { oidcService.getLogoutUrl(any()) } returns "https://auth.com/logout".right()
+        val storage = InMemoryKbffSessionStorage()
 
         application {
             install(ContentNegotiation) {
@@ -580,26 +710,36 @@ class KbffAuthRoutesTest {
                     single { config }
                 })
             }
-            val session = KbffSession("sid", csrfToken = "csrf-token")
+            val session = KbffSession(
+                sessionId = "sid",
+                accessToken = "access-token",
+                idToken = "id-token",
+                csrfToken = "csrf-token"
+            )
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION") {
-                   serializer = object : SessionSerializer<KbffSession> {
-                        override fun deserialize(text: String): KbffSession = session
-                        override fun serialize(session: KbffSession): String = "mock-session"
-                    }
-                }
+                cookie<KbffSession>("KBFF_SESSION", storage)
             }
             routing {
-                kbffAuthRoutes(oidcService, config)
+                get("/seed-session") {
+                    call.sessions.set(session)
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
             }
         }
 
-        val response = createClient { followRedirects = false }.post("/bff/logout") {
-            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        val client = createClient { followRedirects = false }
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val response = client.post("/bff/logout") {
+            header(HttpHeaders.Cookie, sessionCookie)
             header("X-CSRF", "csrf-token")
+        }
+        val userResponse = client.get("/bff/user") {
+            header(HttpHeaders.Cookie, sessionCookie)
         }
 
         expectThat(response.status).isEqualTo(HttpStatusCode.Found)
         expectThat(response.headers[HttpHeaders.Location]).isEqualTo("https://auth.com/logout")
+        assertEquals(HttpStatusCode.Unauthorized, userResponse.status)
     }
 }
