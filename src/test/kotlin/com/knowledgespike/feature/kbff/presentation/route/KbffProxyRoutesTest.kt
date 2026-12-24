@@ -83,11 +83,15 @@ class KbffProxyRoutesTest {
     }
 
     @Test
-    fun `proxy rejects safe methods unless endpoint explicitly enables them`() = testApplication {
+    fun `proxy allows authenticated GET and HEAD by default and rejects OPTIONS`() = testApplication {
         val session = newActiveSession()
         var upstreamHits = 0
+        var authorizationHeader: String? = null
+        var headAuthorizationHeader: String? = null
         val httpClient = HttpClient(MockEngine {
             upstreamHits += 1
+            authorizationHeader = it.headers[HttpHeaders.Authorization]
+            if (it.method == HttpMethod.Head) headAuthorizationHeader = it.headers[HttpHeaders.Authorization]
             respond("ok")
         })
         val config = testProxyConfiguration().apply {
@@ -107,8 +111,56 @@ class KbffProxyRoutesTest {
         val response = client.get("/api/resource") {
             header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
         }
+        val headResponse = client.head("/api/resource") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+        val optionsResponse = client.options("/api/resource") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+        val unauthenticatedResponse = client.get("/api/resource")
+        val unauthenticatedHeadResponse = client.head("/api/resource")
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals("Bearer access-token", authorizationHeader)
+        assertEquals(HttpStatusCode.OK, headResponse.status)
+        assertEquals("Bearer access-token", headAuthorizationHeader)
+        assertEquals(HttpStatusCode.MethodNotAllowed, optionsResponse.status)
+        assertEquals(HttpStatusCode.Unauthorized, unauthenticatedResponse.status)
+        assertEquals(HttpStatusCode.Unauthorized, unauthenticatedHeadResponse.status)
+        assertEquals(2, upstreamHits)
+    }
+
+    @Test
+    fun `proxy can explicitly disable default GET and HEAD`() = testApplication {
+        val session = newActiveSession()
+        var upstreamHits = 0
+        val httpClient = HttpClient(MockEngine {
+            upstreamHits += 1
+            respond("ok")
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "http://downstream.example/api", safeMethods = emptySet()) }
+            security { enableCsrf = false }
+        }
+
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+
+        val response = client.get("/api/resource") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+        val headResponse = client.head("/api/resource") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
 
         assertEquals(HttpStatusCode.MethodNotAllowed, response.status)
+        assertEquals(HttpStatusCode.MethodNotAllowed, headResponse.status)
         assertEquals(0, upstreamHits)
     }
 

@@ -246,6 +246,7 @@ fun Route.kbffAuthRoutes(
     route(logoutPath) {
         post {
             logger.debug("Handling logout request")
+            call.response.headers.append(HttpHeaders.CacheControl, "no-store")
             if (!call.verifyCsrfToken(configuration)) {
                 logger.warn("Logout failed: Missing or invalid CSRF header")
                 call.respond(HttpStatusCode.Forbidden, KbffErrorResponse("forbidden", "Missing or invalid CSRF header"))
@@ -263,10 +264,13 @@ fun Route.kbffAuthRoutes(
             }
             logger.info("Logging out user, session exists: {}", session != null)
             call.sessions.clear<KbffSession>()
-            if (logoutUrl != null) {
-                call.respondRedirect(logoutUrl)
+            val redirectUrl = logoutUrl ?: "/"
+            if (call.acceptsJson()) {
+                call.respond(HttpStatusCode.OK, buildJsonObject {
+                    put("redirectUrl", redirectUrl)
+                })
             } else {
-                call.respondRedirect("/")
+                call.respondRedirect(redirectUrl)
             }
         }
     }
@@ -312,6 +316,20 @@ private fun ApplicationCall.kbffSessionTransportId(): String? =
     } catch (_: IllegalStateException) {
         null
     }
+
+private fun ApplicationCall.acceptsJson(): Boolean =
+    request.headers.getAll(HttpHeaders.Accept).orEmpty()
+        .asSequence()
+        .flatMap { it.split(',').asSequence() }
+        .map { it.trim().split(';') }
+        .any { mediaRange ->
+            val mediaType = mediaRange.firstOrNull()?.trim()
+            val quality = mediaRange.drop(1)
+                .firstOrNull { it.trim().startsWith("q=", ignoreCase = true) }
+                ?.substringAfter('=')
+                ?.toDoubleOrNull() ?: 1.0
+            mediaType.equals(ContentType.Application.Json.toString(), ignoreCase = true) && quality > 0
+        }
 
 private suspend fun ApplicationCall.respondSessionConfigurationError() {
     respond(

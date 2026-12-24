@@ -61,7 +61,7 @@ data class SecurityConfiguration(
 data class ProxyEndpoint(
     val path: String,
     val targetUrl: String,
-    val safeMethods: Set<String> = emptySet()
+    val safeMethods: Set<String> = setOf("GET", "HEAD")
 ) {
     init {
         require(safeMethods.all { it in setOf("GET", "HEAD", "OPTIONS") }) {
@@ -156,7 +156,7 @@ class ProxyConfigurationBuilder {
     var requestTimeoutMillis: Long = 30_000
     var maxConcurrentRequests: Int = 100
 
-    fun endpoint(path: String, targetUrl: String, safeMethods: Set<String> = emptySet()) {
+    fun endpoint(path: String, targetUrl: String, safeMethods: Set<String> = setOf("GET", "HEAD")) {
         endpoints.add(ProxyEndpoint(path, targetUrl, safeMethods.map { it.uppercase() }.toSet()))
     }
 

@@ -70,16 +70,15 @@ val config = KbffConfiguration().apply {
     proxy {
         endpoint(
             path = "/api/v1",
-            targetUrl = "https://downstream-service/v1",
-            safeMethods = setOf("GET", "HEAD", "OPTIONS")
+            targetUrl = "https://downstream-service/v1"
         )
         endpoint(path = "/api/v2", targetUrl = "https://another-service/v2")
     }
 ```
 
 - Each `endpoint` maps a local path prefix to a downstream target URL. Requests to these paths will include the authenticated user's access token in the `Authorization: Bearer` header.
-- In production, OIDC and proxy endpoints must use HTTPS. `GET`, `HEAD`, and `OPTIONS` are denied unless the endpoint lists them in `safeMethods`. List only methods that do not change downstream state.
-- Production OIDC and proxy URLs must use HTTPS. Safe methods are denied unless the endpoint lists them in `safeMethods`. Only list methods that do not change downstream state.
+- In production, OIDC and proxy endpoints must use HTTPS. Proxy `GET` and `HEAD` are allowed by default; `OPTIONS` requires an explicit `safeMethods` entry. Set `safeMethods = emptySet()` to disable `GET` and `HEAD`. A custom set replaces the defaults, so include both methods when enabling another safe method and keeping them enabled.
+- Safe methods do not require the CSRF header. Confirm that each downstream `GET`, `HEAD`, and `OPTIONS` operation is read-only before exposing its endpoint through the BFF. Serialized endpoint configurations that omit `safeMethods` now allow `GET` and `HEAD`; explicit method sets are unchanged.
 
 ---
 
@@ -148,7 +147,7 @@ Login state, nonce, and verifier are stored separately from the authenticated se
 
 - `GET /bff/login?returnUrl=...`: Initiates the OIDC login flow.
 - `GET /signin-oidc`: The callback endpoint for the OIDC provider (as configured in `redirectUri`).
-- `POST /bff/logout`: Logs the user out locally and (if configured) from the OIDC provider. Send the `csrfToken` from `/bff/user` in the configured CSRF header. Do not put it in a URL. GET logout is not supported.
+- `POST /bff/logout`: Logs out locally and, if configured, from the OIDC provider. Send the `csrfToken` from `/bff/user` in the configured CSRF header. Do not put it in a URL. GET logout is not supported. The route redirects by default. Send `Accept: application/json` to receive `{"redirectUrl":"..."}` instead.
 - `GET /bff/user`: Returns only claims listed in `security.exposedClaims`. The `bff:` claim prefix is reserved.
 
 ---
@@ -163,6 +162,25 @@ The library automatically manages access tokens for proxied requests:
 ### CSRF Protection
 
 When `enableCsrf` is active, all state-changing requests (POST, PUT, DELETE, PATCH) must include a header matching the session's `csrfToken`. The token can be retrieved from the `/bff/user` endpoint. Do not put it in a URL.
+
+To control browser navigation after logout, send `Accept: application/json` and use the returned `redirectUrl`:
+
+```javascript
+const userResponse = await fetch('/bff/user');
+if (!userResponse.ok) throw new Error('Could not load the current session');
+const { csrfToken } = await userResponse.json();
+
+const response = await fetch('/bff/logout', {
+  method: 'POST',
+  headers: { 'X-BFF-CSRF': csrfToken, 'Accept': 'application/json' }
+});
+if (!response.ok) throw new Error('Logout could not be completed');
+
+const { redirectUrl } = await response.json();
+window.location.assign(redirectUrl);
+```
+
+Use the CSRF header name configured by your application. If provider logout is not configured, `redirectUrl` is `/`. The URL may contain an ID-token hint. Do not log or store it. The response uses `Cache-Control: no-store`. If provider logout setup fails, KBFF clears the local session before it returns an error. A CSRF failure does not clear the session.
 
 ```http
 POST /api/v1/update-data

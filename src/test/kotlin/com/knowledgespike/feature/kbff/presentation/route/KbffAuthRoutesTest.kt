@@ -24,6 +24,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -778,12 +779,14 @@ class KbffAuthRoutesTest {
         val logoutResponse = client.post("/bff/logout") {
             header(HttpHeaders.Cookie, sessionCookie)
             header("X-CSRF", "csrf-token")
+            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
         }
         val userResponse = client.get("/bff/user") {
             header(HttpHeaders.Cookie, sessionCookie)
         }
 
         assertEquals(HttpStatusCode.BadGateway, logoutResponse.status)
+        assertEquals("no-store", logoutResponse.headers[HttpHeaders.CacheControl])
         assertEquals(HttpStatusCode.Unauthorized, userResponse.status)
     }
 
@@ -862,6 +865,7 @@ class KbffAuthRoutesTest {
         val logoutResponses = listOf(null, "wrong-token", "stale-token").map { csrfToken ->
             client.post("/bff/logout") {
                 header(HttpHeaders.Cookie, sessionCookie)
+                header(HttpHeaders.Accept, ContentType.Application.Json.toString())
                 csrfToken?.let { header("X-CSRF", it) }
             }
         }
@@ -870,6 +874,7 @@ class KbffAuthRoutesTest {
         }
 
         logoutResponses.forEach { assertEquals(HttpStatusCode.Forbidden, it.status) }
+        logoutResponses.forEach { assertEquals("no-store", it.headers[HttpHeaders.CacheControl]) }
         assertEquals(HttpStatusCode.OK, userResponse.status)
         coVerify(exactly = 0) { oidcService.getLogoutUrl(any()) }
     }
@@ -921,7 +926,111 @@ class KbffAuthRoutesTest {
 
         expectThat(response.status).isEqualTo(HttpStatusCode.Found)
         expectThat(response.headers[HttpHeaders.Location]).isEqualTo("https://auth.com/logout")
+        expectThat(response.headers[HttpHeaders.CacheControl]).isEqualTo("no-store")
         assertEquals(HttpStatusCode.Unauthorized, userResponse.status)
+    }
+
+    @Test
+    fun `post logout returns no-store JSON navigation target when requested`() = testApplication {
+        val oidcService = mockk<OidcService>()
+        coEvery { oidcService.getLogoutUrl("id-token") } returns "https://auth.com/logout?id_token_hint=secret".right()
+        val storage = InMemoryKbffSessionStorage()
+
+        application {
+            install(ContentNegotiation) {
+                json()
+            }
+            val config = KbffConfiguration()
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage)
+            }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(
+                        KbffSession(
+                            sessionId = "json-logout-session",
+                            accessToken = "access-token",
+                            idToken = "id-token",
+                            csrfToken = "csrf-token"
+                        ).asActiveTestSession()
+                    )
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
+            }
+        }
+
+        val client = createClient { followRedirects = false }
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val logoutResponse = client.post("/bff/logout") {
+            header(HttpHeaders.Cookie, sessionCookie)
+            header("X-CSRF", "csrf-token")
+            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+        }
+        val userResponse = client.get("/bff/user") {
+            header(HttpHeaders.Cookie, sessionCookie)
+        }
+        val redirectUrl = Json.parseToJsonElement(logoutResponse.bodyAsText())
+            .jsonObject["redirectUrl"]?.jsonPrimitive?.content
+
+        assertEquals(HttpStatusCode.OK, logoutResponse.status)
+        assertEquals(
+            ContentType.Application.Json.toString(),
+            logoutResponse.headers[HttpHeaders.ContentType]?.substringBefore(';')
+        )
+        assertEquals("no-store", logoutResponse.headers[HttpHeaders.CacheControl])
+        assertEquals(null, logoutResponse.headers[HttpHeaders.Location])
+        assertEquals("https://auth.com/logout?id_token_hint=secret", redirectUrl)
+        assertEquals(HttpStatusCode.Unauthorized, userResponse.status)
+    }
+
+    @Test
+    fun `post logout returns local fallback as JSON when provider logout is not configured`() = testApplication {
+        val oidcService = mockk<OidcService>()
+        coEvery { oidcService.getLogoutUrl("id-token") } returns null.right()
+        val storage = InMemoryKbffSessionStorage()
+
+        application {
+            install(ContentNegotiation) {
+                json()
+            }
+            val config = KbffConfiguration()
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage)
+            }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(
+                        KbffSession(
+                            sessionId = "local-logout-session",
+                            accessToken = "access-token",
+                            idToken = "id-token",
+                            csrfToken = "csrf-token"
+                        ).asActiveTestSession()
+                    )
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
+            }
+        }
+
+        val client = createClient { followRedirects = false }
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val logoutResponse = client.post("/bff/logout") {
+            header(HttpHeaders.Cookie, sessionCookie)
+            header("X-CSRF", "csrf-token")
+            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+        }
+        val userResponse = client.get("/bff/user") {
+            header(HttpHeaders.Cookie, sessionCookie)
+        }
+        val redirectUrl = Json.parseToJsonElement(logoutResponse.bodyAsText())
+            .jsonObject["redirectUrl"]?.jsonPrimitive?.content
+
+        assertEquals(HttpStatusCode.OK, logoutResponse.status)
+        assertEquals("/", redirectUrl)
+        assertEquals(HttpStatusCode.Unauthorized, userResponse.status)
+        coVerify(exactly = 1) { oidcService.getLogoutUrl("id-token") }
     }
 }
 

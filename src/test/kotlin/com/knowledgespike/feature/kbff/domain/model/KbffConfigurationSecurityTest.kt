@@ -1,9 +1,41 @@
 package com.knowledgespike.feature.kbff.domain.model
 
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
 class KbffConfigurationSecurityTest {
+    @Test
+    fun `proxy GET and HEAD defaults apply to direct DSL and serialized configuration`() {
+        val defaultEndpoint = ProxyEndpoint("/api", "https://api.example.com")
+        val explicitlyDisabledEndpoint = ProxyEndpoint("/private", "https://api.example.com", emptySet())
+        val explicitlyConfiguredEndpoint = ProxyEndpoint("/custom", "https://api.example.com", setOf("OPTIONS"))
+        val configuration = KbffConfiguration().apply {
+            proxy {
+                endpoint("/api", "https://api.example.com")
+                endpoint("/private", "https://api.example.com", safeMethods = emptySet())
+                endpoint("/custom", "https://api.example.com", safeMethods = setOf("OPTIONS"))
+            }
+        }
+        val omittedSafeMethods = Json.decodeFromString<ProxyEndpoint>(
+            """{"path":"/api","targetUrl":"https://api.example.com"}"""
+        )
+        val explicitlyEmptySafeMethods = Json.decodeFromString<ProxyEndpoint>(
+            """{"path":"/api","targetUrl":"https://api.example.com","safeMethods":[]}"""
+        )
+
+        assertEquals(setOf("GET", "HEAD"), defaultEndpoint.safeMethods)
+        assertEquals(emptySet(), explicitlyDisabledEndpoint.safeMethods)
+        assertEquals(setOf("OPTIONS"), explicitlyConfiguredEndpoint.safeMethods)
+        assertEquals(setOf("GET", "HEAD"), configuration.proxy.endpoints.first().safeMethods)
+        assertEquals(emptySet(), configuration.proxy.endpoints[1].safeMethods)
+        assertEquals(setOf("OPTIONS"), configuration.proxy.endpoints.last().safeMethods)
+        assertEquals(setOf("GET", "HEAD"), omittedSafeMethods.safeMethods)
+        assertEquals(emptySet(), explicitlyEmptySafeMethods.safeMethods)
+    }
+
     @Test
     fun `production rejects insecure oidc endpoints`() {
         val configuration = KbffConfiguration().apply {

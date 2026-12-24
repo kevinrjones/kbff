@@ -1,3 +1,27 @@
+### Browser-Compatible Provider Logout
+
+- **Date completed:** 2026-12-24 17:20 local
+- **What shipped:** `POST /bff/logout` returns a JSON `redirectUrl` when the request explicitly accepts `application/json`. Requests without that header retain the existing redirect response. Logout responses use `Cache-Control: no-store`.
+- **Key decision:** The browser performs the CSRF-protected POST, then navigates to the trusted URL supplied by the OIDC service. If no provider logout URL exists, JSON mode returns `/`.
+- **Gotchas:** The provider URL may contain an ID-token hint; clients must not log or store it. Provider logout setup errors still clear the local session, while CSRF failures preserve it.
+- **Test coverage:** Route tests cover JSON provider navigation, local fallback, cache headers, session invalidation, CSRF rejection, provider setup failure, and legacy redirects.
+
+### Default Proxy GET and HEAD Policy
+
+- **Date completed:** 2026-12-24 17:15 local
+- **What shipped:** Proxy endpoints now allow authenticated `GET` and `HEAD` requests by default. `OPTIONS` remains opt-in, and an explicit `safeMethods` set replaces both defaults.
+- **Key decision:** `safeMethods = emptySet()` disables both `GET` and `HEAD`; explicit method sets are preserved. Serialized endpoint configurations that omit `safeMethods` now allow both methods.
+- **Gotchas:** `HEAD` is CSRF-exempt. Hosts must confirm downstream `HEAD` handlers do not change state; enabling another method with a custom set requires listing `GET` and `HEAD` if both are still needed.
+- **Test coverage:** Proxy route tests cover authenticated GET and HEAD forwarding with bearer injection, unauthenticated rejection, default OPTIONS rejection, and explicit opt-out. Configuration tests cover direct construction, DSL defaults, omitted serialization defaults, and explicit sets.
+
+### Default Proxy GET Policy
+
+- **Date completed:** 2026-12-24 16:57 local
+- **What shipped:** Proxy endpoints now allow authenticated `GET` requests by default. `HEAD` and `OPTIONS` remain opt-in, and `safeMethods = emptySet()` disables GET.
+- **Key decision:** A supplied `safeMethods` set fully replaces the default. Deployments must include `GET` in that set if they enable another safe method and still need GET.
+- **Gotchas:** Safe methods do not require the CSRF header. Hosts must confirm downstream GET, HEAD, and OPTIONS operations are read-only. Serialized endpoint configurations that omit `safeMethods` now allow GET.
+- **Test coverage:** Proxy route tests cover authenticated default GET with bearer injection, unauthenticated rejection, HEAD/OPTIONS rejection, and explicit GET opt-out. Configuration tests cover direct construction, DSL defaults, and omitted or empty serialized method sets.
+
 ### Proxy Credential and Redirect Protection
 
 - **Date completed:** 2026-12-23 17:29:11 GMT

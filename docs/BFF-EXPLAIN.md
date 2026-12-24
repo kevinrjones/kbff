@@ -261,9 +261,11 @@ Returns information about the currently authenticated user.
   ```
 
 #### 7.4. Logout Endpoint (`/bff/logout`)
-Only `POST` is supported. Include the current session CSRF token in the configured CSRF header. Do not put the token in the URL. The route clears the local session and may redirect to the IdP's logout endpoint.
+Only `POST` is supported. Include the current session CSRF token in the configured CSRF header. Do not put the token in the URL. By default, the route clears the local session and redirects to the IdP's logout endpoint.
 - **Session Invalidation**: Clears the `kbff_session` cookie and server-side session data.
-- **OIDC Logout**: If `postLogoutRedirectUri` is configured in the OIDC settings, the BFF will redirect the user to the IdP's logout URL to terminate the global SSO session.
+- **Browser Navigation**: Send `Accept: application/json` to receive a JSON object with a `redirectUrl` field instead of an HTTP redirect. The frontend can navigate to that URL after the POST completes. If the provider has no logout endpoint, the URL is `/` and only the local session is cleared.
+- **Cache and URL Handling**: Logout responses use `Cache-Control: no-store`. The provider URL may contain an ID-token hint. Do not log or store it.
+- **Provider Errors**: If KBFF cannot prepare the provider logout URL, it clears the local session before returning an error. A CSRF failure does not clear the session.
 
 ---
 
@@ -277,7 +279,7 @@ When you call `kbffProxyRoutes()`, the library sets up routes for each endpoint 
 - **Path Mapping**: A local path like `/api/poc` can be mapped to a remote URL like `https://api.example.com/poc`.
 - **Sub-path Handling**: Any path segments following the prefix are automatically appended to the target URL (e.g., `/api/poc/users` -> `https://api.example.com/poc/users`).
 - **Query Parameters**: All query parameters from the original request are preserved and forwarded.
-- **Safe Methods**: `GET`, `HEAD`, and `OPTIONS` are denied unless the proxy endpoint lists them in `safeMethods`. List only methods that do not change downstream state. Production OIDC and proxy endpoints must use HTTPS.
+- **Safe Methods**: `GET` and `HEAD` are allowed by default; `OPTIONS` requires an explicit `safeMethods` entry. Set `safeMethods = emptySet()` to disable `GET` and `HEAD`. A custom set replaces the defaults, so include both methods when enabling another safe method and keeping them enabled. These methods do not require the CSRF header, so use them only when downstream operations do not change state. Production OIDC and proxy endpoints must use HTTPS. Serialized endpoint configurations that omit `safeMethods` now allow `GET` and `HEAD`; explicit method sets are unchanged.
 
 #### 8.2. Token Injection
 For every proxied request, the BFF:

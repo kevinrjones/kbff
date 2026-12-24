@@ -1,7 +1,7 @@
 ### Security Remediation Plan 2
 
 Derived from: the security review completed in this session
-Last updated: `2026-12-23`
+Last updated: `2026-12-24`
 
 Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src/main/kotlin/com/knowledgespike/feature/kbff/`. Other paths are relative to the project root. Test file names refer to matching packages under `src/test/kotlin`.
 
@@ -360,12 +360,12 @@ Dependencies:
 #### Implementation steps
 - [x] Require HTTPS and an explicit destination policy for production OIDC and proxy endpoints.
 - [x] Pin CI actions to immutable references, reduce job permissions, and add a Gradle distribution checksum.
-- [x] Deny proxied `GET`, `HEAD`, and `OPTIONS` unless the endpoint explicitly enables them as safe methods.
+- [x] Allow proxied `GET` and `HEAD` by default; keep `OPTIONS` opt-in, and support an explicit endpoint opt-out for both defaults.
 
 #### Test updates
 - [x] Reject insecure production endpoint configuration and disallowed destinations.
 - [x] Verify pinned actions, CI permissions, and the Gradle wrapper checksum.
-- [x] Confirm safe methods are denied by default and require endpoint-level opt-in.
+- [x] Confirm default GET and HEAD forwarding, explicit opt-out, and default rejection of OPTIONS.
 - [ ] Verify each host-approved safe method against state-changing upstream operations.
 
 #### Done criteria

@@ -53,8 +53,7 @@ val kbffConfig = KbffConfiguration().apply {
         // Map local path to downstream service
         endpoint(
             "/api",
-            "https://downstream-service.com/api/v1",
-            safeMethods = setOf("GET", "HEAD", "OPTIONS")
+            "https://downstream-service.com/api/v1"
         )
     }
     security {
@@ -135,7 +134,7 @@ KBFF expires an authenticated session after 30 minutes without activity or 8 hou
 |----------|--------|-------------|
 | `/bff/login` | `GET` | Initiates the OIDC login flow. Accepts `returnUrl` parameter. |
 | `/signin-oidc` | `GET` | OIDC callback handler (configured via `redirectUri`). |
-| `/bff/logout` | `POST` | Logs out the user locally and from the IDP. Requires CSRF header. |
+| `/bff/logout` | `POST` | Logs out locally and, if configured, at the IDP. Requires the CSRF header. Returns a redirect by default or JSON when `Accept: application/json` is sent. |
 | `/bff/user` | `GET` | Returns the current user's claims as JSON. |
 
 ## Security
@@ -143,8 +142,31 @@ KBFF expires an authenticated session after 30 minutes without activity or 8 hou
 ### CSRF Protection
 When enabled, all `POST`, `PUT`, `DELETE`, and `PATCH` requests must include a CSRF header. By default, this header is `X-CSRF`.
 Send the current `csrfToken` from `/bff/user` in the configured header when calling `POST /bff/logout`. Do not put this token in a URL. GET logout is not supported.
-Proxy `GET`, `HEAD`, and `OPTIONS` methods are rejected unless the endpoint lists them in `safeMethods`. Only list methods that do not change state upstream.
-KBFF cannot know if a downstream `GET`, `HEAD`, or `OPTIONS` operation changes state. Test these operations from a different origin in each deployment before you list them as safe.
+
+For a browser app that must control navigation after the POST, request JSON and navigate to the returned URL:
+
+```javascript
+const userResponse = await fetch('/bff/user');
+if (!userResponse.ok) throw new Error('Could not load the current session');
+const { csrfToken } = await userResponse.json();
+
+const logoutResponse = await fetch('/bff/logout', {
+  method: 'POST',
+  headers: {
+    'X-CSRF': csrfToken,
+    'Accept': 'application/json'
+  }
+});
+if (!logoutResponse.ok) throw new Error('Logout could not be completed');
+
+const { redirectUrl } = await logoutResponse.json();
+window.location.assign(redirectUrl);
+```
+
+Replace `X-CSRF` if you configured another header name. The JSON response has a `redirectUrl` field. If the provider has no logout endpoint, this field is `/` and only the local session is cleared. The URL may contain an ID-token hint. Do not log or store it. The response uses `Cache-Control: no-store`. If provider logout setup fails, KBFF still clears the local session and returns an error; a CSRF failure does not clear the session.
+
+Proxy `GET` and `HEAD` requests are allowed by default. `OPTIONS` is rejected unless the endpoint lists it in `safeMethods`. Set `safeMethods = emptySet()` to disable `GET` and `HEAD`. A custom `safeMethods` set replaces the defaults, so include `GET` and `HEAD` if you enable another safe method and still need them.
+Safe methods do not require the CSRF header. Confirm that each downstream `GET`, `HEAD`, and `OPTIONS` operation is read-only before exposing its endpoint through the BFF. Existing serialized endpoint configurations that omit `safeMethods` now allow `GET` and `HEAD`; explicit method sets are unchanged.
 
 ### OIDC Token Validation
 The first login succeeds only when the token response contains a valid ID token. KBFF checks the token signature, expiry, issuer against the configured `authority`, client audience, and the nonce stored for that login. A missing or invalid ID token, or a missing login nonce, stops the login. KBFF does not store tokens from that failed response in the session.
