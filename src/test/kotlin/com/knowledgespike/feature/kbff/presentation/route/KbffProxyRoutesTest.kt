@@ -1305,7 +1305,7 @@ class KbffProxyRoutesTest {
 private fun KbffSession.asActiveTestSession(): KbffSession {
     val now = System.currentTimeMillis()
     return copy(
-        expiresAt = expiresAt ?: now + 60_000,
+        expiresAt = expiresAt ?: (now + 60_000),
         createdAt = createdAt ?: now,
         lastAccessedAt = lastAccessedAt ?: now
     )

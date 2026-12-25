@@ -1,191 +1,500 @@
-### kbff (Kotlin Backend-for-Frontend) Library Documentation
+# KBFF user guide
 
-The `kbff` library provides Ktor-based infrastructure for building a Backend-for-Frontend (BFF) with OpenID Connect (OIDC) authentication, secure request proxying, and comprehensive security headers.
+This guide explains how to add KBFF to a Ktor server and connect a browser app. It includes examples for Angular and React.
 
----
+KBFF is a Backend-for-Frontend (BFF) library. The browser uses a session cookie with the Ktor application. The Ktor application uses OpenID Connect (OIDC) to sign in and adds the user's access token to requests sent to configured APIs. The browser does not need to read or store OAuth tokens.
 
-### Key Features
+## 1. How the request flow works
 
-- **OIDC Authentication**: Built-in routes for login, callback, and logout using standard OIDC flows (including PKCE).
-- **Secure Proxying**: Automatically proxy requests to downstream APIs while injecting Bearer tokens and managing token refresh.
-- **Security Headers**: Easy configuration of HSTS, CSP, X-Frame-Options, and more.
-- **CSRF Protection**: Optional, configurable CSRF header verification for state-changing requests (POST, PUT, DELETE, etc.).
-- **User Information**: Endpoint to expose authenticated user claims to the frontend.
+1. The browser opens `/bff/login`.
+2. KBFF starts the OIDC authorization-code flow with PKCE and redirects the browser to the identity provider.
+3. The provider sends the browser to the configured callback, such as `/signin-oidc`.
+4. KBFF checks the one-time login transaction, exchanges the code, validates the ID token, and stores the authenticated session on the server.
+5. The browser calls `/bff/user` to read allowed claims and the session's CSRF token.
+6. The browser calls a same-origin path such as `/api/grounds`. KBFF checks the session and CSRF header, then sends the request to the configured API with one server-side bearer token.
 
----
+Keep the browser app and the KBFF routes on one origin where possible. For example, serve the SPA and `/bff/*`, `/signin-oidc`, and `/api/*` through `https://stats.example.com`. Do not send access tokens or refresh tokens to browser code.
 
-### Configuration
+## 2. Before you start
 
-The library uses a DSL-based configuration model via the `KbffConfiguration` class.
+You need:
 
-#### OIDC Configuration
+- Java 21 or later.
+- A Ktor 3.x server.
+- An OIDC provider that supports Authorization Code Flow and PKCE with `S256`.
+- A registered confidential OIDC client for a server-side web application.
+- An API that accepts the access token issued by the provider.
+- A same-origin route from the browser app to the Ktor server, or a deliberate cross-origin design with its own CORS and cookie review.
+
+Use the same Ktor version for the KBFF host's Ktor modules and its client engine. The examples below use CIO. You can use another Ktor HTTP engine if it is available to the host application.
+
+## 3. Add the dependencies
+
+Add the current KBFF release and the Ktor modules used by your application. Replace `<kbff-version>` and `<ktor-version>` with versions used by your build.
 
 ```kotlin
-val config = KbffConfiguration().apply {
-    environment(isProduction = false) // Local development only
-    oidc {
-        authority = "https://identity-server"
-        discoveryUrl = "https://identity-server/.well-known/openid-configuration"
-        clientId = "your-client-id"
-        clientSecret = "your-client-secret"
-        scopes = listOf("openid", "profile", "api-scope")
-        redirectUri = "https://your-app/signin-oidc"
-        postLogoutRedirectUri = "https://your-app/"
-    }
+dependencies {
+    implementation("com.knowledgespike:kbff:<kbff-version>")
+
+    implementation("io.ktor:ktor-server-netty:<ktor-version>")
+    implementation("io.ktor:ktor-server-auth:<ktor-version>")
+    implementation("io.ktor:ktor-server-sessions:<ktor-version>")
+    implementation("io.ktor:ktor-server-content-negotiation:<ktor-version>")
+    implementation("io.ktor:ktor-serialization-kotlinx-json:<ktor-version>")
+    implementation("io.ktor:ktor-client-cio:<ktor-version>")
 }
 ```
 
-- `authority`: The expected OIDC issuer URL. Use HTTPS in production.
-- `discoveryUrl`: The URL to the OIDC discovery document.
-- `clientId` & `clientSecret`: Your application credentials.
-- `scopes`: The list of scopes to request.
-- `redirectUri`: The URI where the provider will redirect after authentication.
-- `postLogoutRedirectUri`: The URI to redirect to after logout.
+If the server already uses Ktor, keep one aligned Ktor version. Add only the modules that the host does not already provide. See the [KBFF artifact on Maven Central](https://central.sonatype.com/artifact/com.knowledgespike/kbff) for released versions.
 
-#### Security Configuration
+## 4. Register the OIDC client
 
-```kotlin
-    security {
-        enableCsrf = true
-        csrfHeaderName = "X-BFF-CSRF"
-        hsts = true
-        hstsIncludeSubdomains = true
-        csp = "default-src 'self'; ..."
-        frameOptions = "DENY"
-        contentTypeOptions = "nosniff"
-        permissionsPolicy = "geolocation=()"
-    }
-```
+Create a web or confidential client in the identity provider. Configure the provider to:
 
-- `enableCsrf`: If true, POST, PUT, DELETE, and PATCH requests require a CSRF header matching the session's token.
-- `csrfHeaderName`: The name of the header expected (default: `X-BFF-CSRF`).
-- `hsts`: Enable HTTP Strict Transport Security (HSTS).
-- `csp`: Define your Content-Security-Policy.
-- `frameOptions`: Set the `X-Frame-Options` header.
-- `contentTypeOptions`: Set the `X-Content-Type-Options` header.
+1. Allow Authorization Code Flow.
+2. Require or allow PKCE with `S256`.
+3. Register the exact KBFF callback URI. For example, `https://stats.example.com/signin-oidc`.
+4. Register the exact post-logout URI. For example, `https://stats.example.com/`.
+5. Issue an access token for each API scope that KBFF must call.
+6. Keep the client secret on the server. Do not put it in an Angular or React environment file.
 
-#### Proxy Configuration
+The callback URI must match `redirectUri`, including scheme, host, port, path, and trailing slash rules used by your provider. The post-logout URI must match `postLogoutRedirectUri` in the same way. The identity provider decides whether it returns automatically or shows a logged-out page after logout.
 
-```kotlin
-    proxy {
-        endpoint(
-            path = "/api/v1",
-            targetUrl = "https://downstream-service/v1"
-        )
-        endpoint(path = "/api/v2", targetUrl = "https://another-service/v2")
-    }
-```
+`authority` is the expected issuer. `discoveryUrl` is the URL of that issuer's OIDC discovery document. KBFF checks the discovered issuer and the token issuer. Provider endpoints must use HTTPS in production. If a valid provider publishes its keys, UserInfo, or token endpoint on another origin, add only that exact origin to `allowedEndpointOrigins` after review.
 
-- Each `endpoint` maps a local path prefix to a downstream target URL. Requests to these paths will include the authenticated user's access token in the `Authorization: Bearer` header.
-- In production, OIDC and proxy endpoints must use HTTPS. Proxy `GET` and `HEAD` are allowed by default; `OPTIONS` requires an explicit `safeMethods` entry. Set `safeMethods = emptySet()` to disable `GET` and `HEAD`. A custom set replaces the defaults, so include both methods when enabling another safe method and keeping them enabled.
-- Safe methods do not require the CSRF header. Confirm that each downstream `GET`, `HEAD`, and `OPTIONS` operation is read-only before exposing its endpoint through the BFF. Serialized endpoint configurations that omit `safeMethods` now allow `GET` and `HEAD`; explicit method sets are unchanged.
+The default client authentication method is `CLIENT_SECRET_BASIC`. Use `CLIENT_SECRET_POST` only if the provider requires it. Use `NONE` only for an intentionally public client. KBFF does not retry with a weaker client method after an authentication error.
 
----
+## 5. Configure and install KBFF in Ktor
 
-### Installation and Setup
-
-Configure `Sessions` with a server-side store before you register the KBFF routes. Use the same store for both the session cookie and the auth routes.
+The following example shows the main pieces in one Ktor module. It is a single-instance development example because it uses in-memory storage. Do not deploy it as-is. The identity provider, API URLs, client ID, and secret are examples. Use your own values.
 
 ```kotlin
 import com.knowledgespike.feature.kbff.data.repository.InMemoryKbffSessionStorage
+import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
-import io.ktor.server.sessions.*
+import com.knowledgespike.feature.kbff.domain.service.OidcService
+import com.knowledgespike.feature.kbff.presentation.auth.installKbffSecurityHeaders
+import com.knowledgespike.feature.kbff.presentation.auth.kbffOidc
+import com.knowledgespike.feature.kbff.presentation.route.kbffAuthRoutes
+import com.knowledgespike.feature.kbff.presentation.route.kbffProxyRoutes
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.cio.CIO
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationStopped
+import io.ktor.server.application.install
+import io.ktor.server.auth.Authentication
+import io.ktor.server.auth.authenticate
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.get
+import io.ktor.server.routing.routing
+import io.ktor.server.sessions.Sessions
+import io.ktor.server.sessions.cookie
 
-val kbffSessionStorage = InMemoryKbffSessionStorage()
+fun Application.module() {
+    val oidcClientSecret = System.getenv("OIDC_CLIENT_SECRET")
+        ?: error("Set OIDC_CLIENT_SECRET before starting the server")
 
-install(Sessions) {
-    cookie<KbffSession>("BFF_SESSION", kbffSessionStorage) {
-        cookie.path = "/"
-        cookie.httpOnly = true
-        cookie.secure = true
-        cookie.extensions["SameSite"] = "Lax"
+    val kbffConfig = KbffConfiguration().apply {
+        environment(isProduction = false)
+        oidc {
+            authority = "https://identity.example.com/realms/stats"
+            discoveryUrl = "https://identity.example.com/realms/stats/.well-known/openid-configuration"
+            clientId = "stats-web"
+            clientSecret = oidcClientSecret
+            scopes = listOf("openid", "profile", "email", "stats-api")
+            redirectUri = "https://stats.example.com/signin-oidc"
+            postLogoutRedirectUri = "https://stats.example.com/"
+            // Add an exact HTTPS origin only if the provider uses another origin.
+            // allowedEndpointOrigins = listOf("https://keys.example.net")
+        }
+        proxy {
+            endpoint(
+                path = "/api",
+                targetUrl = "https://api.example.com/v1"
+                // GET and HEAD are allowed by default. A custom set replaces them.
+            )
+        }
+        security {
+            enableCsrf = true
+            csrfHeaderName = "X-CSRF"
+            exposedClaims = listOf("sub", "name", "email", "roles")
+            hsts = false // Local development only. Enable HSTS on the HTTPS deployment.
+        }
+    }
+
+    // This store is for local development and tests. Replace it in production.
+    val sessionStorage = InMemoryKbffSessionStorage()
+    val httpClient = HttpClient(CIO)
+    val oidcService = OidcService(httpClient, kbffConfig)
+
+    // The host application owns and closes the original client.
+    environment.monitor.subscribe(ApplicationStopped) {
+        httpClient.close()
+    }
+
+    install(ContentNegotiation) {
+        json()
+    }
+    install(Sessions) {
+        cookie<KbffSession>("BFF_SESSION", sessionStorage) {
+            cookie.path = "/"
+            cookie.httpOnly = true
+            cookie.secure = false // Local HTTP only. Use true for every deployed environment.
+            cookie.extensions["SameSite"] = "Lax"
+        }
+    }
+    installKbffSecurityHeaders(kbffConfig)
+    install(Authentication) {
+        kbffOidc("kbff-auth")
+    }
+
+    routing {
+        kbffAuthRoutes(
+            oidcService = oidcService,
+            configuration = kbffConfig,
+            sessionStorage = sessionStorage
+        )
+        kbffProxyRoutes(
+            configuration = kbffConfig,
+            httpClient = httpClient,
+            oidcService = oidcService
+        )
+
+        // Use the provider to protect Ktor routes that are not proxy routes.
+        authenticate("kbff-auth") {
+            get("/private") {
+                call.respondText("This route requires a valid KBFF session")
+            }
+        }
     }
 }
 ```
 
-`InMemoryKbffSessionStorage` is for local development and tests. Use a durable, shared `KbffSessionStorage` implementation in production. Do not configure a value-based `cookie<KbffSession>` without a storage argument. Its browser cookie can contain tokens and claims. KBFF rejects value-based sessions for login and authentication.
+### Session storage requirements
 
-Login state and PKCE data use a separate server-side transaction. A production `KbffSessionStorage` must implement atomic `consume` across application instances. A store without this operation fails closed on callbacks.
+Use the **same `KbffSessionStorage` instance** in the Ktor `cookie<KbffSession>` provider and in `kbffAuthRoutes`. Do not use `cookie<KbffSession>("BFF_SESSION")` without a server-side storage argument. A value-based cookie can contain access tokens, refresh tokens, and claims. KBFF rejects value-based sessions for login and authentication.
 
-Login state, nonce, and verifier are stored separately from the authenticated session. A production `KbffSessionStorage` must implement atomic `consume` across instances. A store without this operation rejects callbacks.
+`InMemoryKbffSessionStorage` is for local development and tests. It has a limit of 2,000 entries and 32 KiB per serialized session. It expires sessions after 30 minutes idle or 8 hours absolute. It is not shared across instances and loses data on restart.
 
-1. **Install Security Headers**:
-   Apply security headers to your Ktor application.
-   ```kotlin
-   application.installKbffSecurityHeaders(kbffConfiguration)
-   ```
+For production, implement `KbffSessionStorage` with a durable, shared store. It must support `read`, `write`, and `invalidate`. It must also implement `consume` as an atomic read-and-delete operation across all application instances. KBFF stores state, nonce, PKCE verifier, and the return path in a separate one-time login transaction. The default `consume` implementation fails closed, so callback processing will fail if the production store does not provide atomic consumption.
 
-2. **Configure Authentication**:
-   Define the authentication provider in your security setup.
-   ```kotlin
-   install(Authentication) {
-       kbffOidc(kbffConfiguration)
-   }
-   ```
+Use HTTPS in production. The session cookie should be `HttpOnly`, `Secure`, and `SameSite=Lax`. Do not set a cookie `Domain` unless you have a reviewed need to share it across subdomains. Keep the store available to every instance that can receive the callback or later browser requests.
 
-3. **Register Routes**:
-   Add the authentication and proxy routes to your routing configuration.
-   ```kotlin
-   routing {
-       kbffAuthRoutes(
-           oidcService = oidcService,
-           configuration = kbffConfiguration,
-           sessionStorage = kbffSessionStorage
-       )
-       
-       kbffProxyRoutes(
-           configuration = kbffConfiguration,
-           httpClient = httpClient,
-           oidcService = oidcService
-       )
-   }
-   ```
+### Local HTTP development
 
----
+Production mode is the default. It requires valid HTTPS URLs for the OIDC issuer, discovery document, callback, post-logout URI, and proxy targets. For a trusted local-only setup, set `environment(isProduction = false)`, use loopback URLs, and explicitly allow the loopback origin if the provider endpoint policy requires it. Set the session cookie's `secure` flag to `false` only for local HTTP; keep `HttpOnly` and `SameSite=Lax` enabled.
 
-### Built-in Endpoints
+For example, use the same local origin consistently:
 
-- `GET /bff/login?returnUrl=...`: Initiates the OIDC login flow.
-- `GET /signin-oidc`: The callback endpoint for the OIDC provider (as configured in `redirectUri`).
-- `POST /bff/logout`: Logs out locally and, if configured, from the OIDC provider. Send the `csrfToken` from `/bff/user` in the configured CSRF header. Do not put it in a URL. GET logout is not supported. The route redirects by default. Send `Accept: application/json` to receive `{"redirectUrl":"..."}` instead.
-- `GET /bff/user`: Returns only claims listed in `security.exposedClaims`. The `bff:` claim prefix is reserved.
-
----
-
-### Token Management
-
-The library automatically manages access tokens for proxied requests:
-- If an access token is expired or close to expiration (within 10 seconds), and a refresh token is available, it will automatically attempt a token refresh.
-- If the refresh succeeds, the new tokens are stored in the session and used for the current and future requests.
-- If refresh fails, the request is rejected (401), and the user may need to re-authenticate.
-
-### CSRF Protection
-
-When `enableCsrf` is active, all state-changing requests (POST, PUT, DELETE, PATCH) must include a header matching the session's `csrfToken`. The token can be retrieved from the `/bff/user` endpoint. Do not put it in a URL.
-
-To control browser navigation after logout, send `Accept: application/json` and use the returned `redirectUrl`:
-
-```javascript
-const userResponse = await fetch('/bff/user');
-if (!userResponse.ok) throw new Error('Could not load the current session');
-const { csrfToken } = await userResponse.json();
-
-const response = await fetch('/bff/logout', {
-  method: 'POST',
-  headers: { 'X-BFF-CSRF': csrfToken, 'Accept': 'application/json' }
-});
-if (!response.ok) throw new Error('Logout could not be completed');
-
-const { redirectUrl } = await response.json();
-window.location.assign(redirectUrl);
+```kotlin
+environment(isProduction = false)
+oidc {
+    authority = "http://localhost:9000"
+    discoveryUrl = "http://localhost:9000/.well-known/openid-configuration"
+    redirectUri = "http://localhost:8080/signin-oidc"
+    postLogoutRedirectUri = "http://localhost:8080/"
+    allowedEndpointOrigins = listOf("http://localhost:9000")
+}
 ```
 
-Use the CSRF header name configured by your application. If provider logout is not configured, `redirectUrl` is `/`. The URL may contain an ID-token hint. Do not log or store it. The response uses `Cache-Control: no-store`. If provider logout setup fails, KBFF clears the local session before it returns an error. A CSRF failure does not clear the session.
+Keep this setting out of deployed configuration. Do not use `sslTrustAll` in production. Local HTTP may also be unsuitable when the identity provider does not accept a loopback callback or when the browser's cookie policy blocks the chosen setup.
 
-```http
-POST /api/v1/update-data
-X-BFF-CSRF: <your-session-csrf-token>
-Content-Type: application/json
+## 6. Configure a proxy endpoint
 
-{ ... }
+Each endpoint maps a local path prefix to a configured upstream base URL. For example, `/api/grounds/12` can be forwarded below the configured `/v1` path. KBFF authenticates the browser session, refreshes a near-expired token when possible, and sends one `Authorization: Bearer` header to the upstream.
+
+```kotlin
+proxy {
+    endpoint(path = "/api/grounds", targetUrl = "https://grounds.example.com/v1")
+    endpoint(
+        path = "/api/admin",
+        targetUrl = "https://admin.example.com/api",
+        safeMethods = emptySet()
+    )
+}
 ```
+
+Proxy `GET` and `HEAD` are enabled by default. `OPTIONS` is disabled unless it is listed. A custom `safeMethods` set replaces the defaults, so `emptySet()` disables both `GET` and `HEAD`; use `setOf("GET", "HEAD", "OPTIONS")` if all three are safe for that upstream. Only use these methods when the downstream operation does not change state. Safe methods do not require the CSRF header.
+
+All other proxy methods require the configured CSRF header when CSRF is enabled. The proxy does not forward the browser's cookies, caller `Authorization`, CSRF header, or identity and forwarding headers. It uses an explicit request-header allowlist and adds the session bearer token itself. It does not follow upstream redirects. Configure an endpoint to the final upstream URL; do not rely on an upstream redirect to another host.
+
+The proxy preserves query values separately from the path and rejects unsafe path segments. It streams responses with configured size, time, and concurrency limits. Defaults are 25 MiB per response, 30 seconds per request, and 100 concurrent requests. You can change these values inside `proxy { ... }` with `maxResponseBytes`, `requestTimeoutMillis`, and `maxConcurrentRequests`.
+
+## 7. Browser endpoints and response shapes
+
+| Endpoint | Method | Purpose |
+|---|---|---|
+| `/bff/login?returnUrl=%2F` | `GET` | Starts OIDC login. `returnUrl` must be a safe relative path. |
+| `/signin-oidc` | `GET` | Receives the provider callback. Register the absolute URI from `redirectUri`. |
+| `/bff/user` | `GET` | Returns the allowed claims and the current CSRF token. Returns `401` without a valid session. |
+| `/bff/logout` | `POST` | Clears the local session and, when available, starts provider logout. Requires the CSRF header. |
+| `/api/...` | varies | Proxies to a configured API endpoint. Requires an authenticated session. |
+
+`GET /bff/user` returns JSON in this shape:
+
+```json
+{
+  "claims": [
+    { "type": "sub", "value": "user-123", "valueType": null },
+    { "type": "email", "value": "user@example.com", "valueType": null },
+    { "type": "bff:logout_url", "value": "/bff/logout", "valueType": null }
+  ],
+  "csrfToken": "a-session-specific-value"
+}
+```
+
+Only claim names in `security.exposedClaims` are returned. The default list contains common profile and role claims. Provider claims beginning with `bff:` are reserved. Add only claims that your frontend needs. The endpoint returns `Cache-Control: no-store`.
+
+Use the `csrfToken` value exactly as returned. Do not use a fixed value such as `1`. Do not put the token in a URL, log it, or store it in `localStorage` or `sessionStorage`. Keep it in memory and send it only to your own same-origin KBFF routes.
+
+## 8. Angular example
+
+This example uses Angular's `HttpClient`. It keeps the CSRF token in the service's memory. It sends mutations only to the same-origin `/api/grounds` route. Adapt the API method and response types to your application.
+
+```typescript
+import { Injectable } from '@angular/core';
+import { HttpClient, HttpHeaders } from '@angular/common/http';
+import { Observable, switchMap, tap, catchError, throwError } from 'rxjs';
+
+interface BffClaim {
+  type: string;
+  value: string;
+  valueType: string | null;
+}
+
+interface BffUser {
+  claims: BffClaim[];
+  csrfToken: string;
+}
+
+interface LogoutResponse {
+  redirectUrl: string;
+}
+
+@Injectable({ providedIn: 'root' })
+export class BffService {
+  private csrfToken?: string;
+
+  constructor(private readonly http: HttpClient) {}
+
+  login(returnUrl = '/'): void {
+    const query = encodeURIComponent(returnUrl);
+    window.location.assign(`/bff/login?returnUrl=${query}`);
+  }
+
+  loadUser(): Observable<BffUser> {
+    return this.http.get<BffUser>('/bff/user').pipe(
+      tap(user => this.csrfToken = user.csrfToken)
+    );
+  }
+
+  updateGrounds(payload: unknown): Observable<unknown> {
+    return this.withCsrf(token => this.http.post(
+      '/api/grounds',
+      payload,
+      { headers: new HttpHeaders({ 'X-CSRF': token }) }
+    ));
+  }
+
+  logout(): Observable<LogoutResponse> {
+    return this.withCsrf(token => this.http.post<LogoutResponse>(
+      '/bff/logout',
+      null,
+      {
+        headers: new HttpHeaders({
+          'X-CSRF': token,
+          'Accept': 'application/json'
+        })
+      }
+    ).pipe(
+      tap(({ redirectUrl }) => {
+        this.csrfToken = undefined;
+        window.location.assign(redirectUrl);
+      }),
+      catchError(error => {
+        // A provider setup error can happen after KBFF clears the local session.
+        this.csrfToken = undefined;
+        return throwError(() => error);
+      })
+    ));
+  }
+
+  private withCsrf<T>(send: (token: string) => Observable<T>): Observable<T> {
+    if (this.csrfToken) {
+      return send(this.csrfToken);
+    }
+    return this.loadUser().pipe(
+      switchMap(user => send(user.csrfToken))
+    );
+  }
+}
+```
+
+Call `loadUser()` after the app starts if it needs to display the signed-in user. Call `updateGrounds()` for the protected mutation and `logout()` from the menu action. Handle request errors in the component. When login returns to the SPA, the page reloads and the service reads the new session token from `/bff/user` as needed.
+
+Do not register an interceptor that adds a constant `X-CSRF: 1`. If you use an interceptor, it must add the current token only to same-origin KBFF requests and must not attach it to external URLs. A same-origin relative URL is the simplest boundary. Same-origin browser requests send the session cookie automatically.
+
+## 9. React example
+
+This example uses `fetch`. It keeps the CSRF token in module memory. The API functions use relative paths, so the token and cookie go only to this application's origin.
+
+```tsx
+import { useEffect, useState } from 'react';
+
+type BffClaim = { type: string; value: string; valueType: string | null };
+type BffUser = { claims: BffClaim[]; csrfToken: string };
+type LogoutResponse = { redirectUrl: string };
+
+let csrfToken: string | undefined;
+
+async function loadUser(): Promise<BffUser> {
+  const response = await fetch('/bff/user', {
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json' }
+  });
+  if (!response.ok) throw new Error('Could not load the signed-in user');
+  const user = await response.json() as BffUser;
+  csrfToken = user.csrfToken;
+  return user;
+}
+
+function login(returnUrl = '/'): void {
+  window.location.assign(`/bff/login?returnUrl=${encodeURIComponent(returnUrl)}`);
+}
+
+async function updateGrounds(payload: unknown): Promise<void> {
+  const token = csrfToken ?? (await loadUser()).csrfToken;
+  const response = await fetch('/api/grounds', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRF': token
+    },
+    body: JSON.stringify(payload)
+  });
+  if (!response.ok) throw new Error('The update failed');
+}
+
+async function logout(): Promise<void> {
+  const token = csrfToken ?? (await loadUser()).csrfToken;
+  const response = await fetch('/bff/logout', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'X-CSRF': token,
+      Accept: 'application/json'
+    }
+  });
+
+  if (!response.ok) {
+    csrfToken = undefined;
+    throw new Error('Logout failed. The local session may already be cleared.');
+  }
+  const result = await response.json() as LogoutResponse;
+  csrfToken = undefined;
+  window.location.assign(result.redirectUrl);
+}
+
+export function AccountControls() {
+  const [user, setUser] = useState<BffUser | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    loadUser().then(setUser).catch(() => setUser(null));
+  }, []);
+
+  if (!user) {
+    return <button onClick={() => login('/')}>Sign in</button>;
+  }
+
+  return (
+    <div>
+      <button onClick={() => updateGrounds({ name: 'Example ground' })
+        .catch(() => setError('Could not update grounds'))}>
+        Save grounds
+      </button>
+      <button onClick={() => logout().catch(() => setError('Logout failed'))}>
+        Sign out
+      </button>
+      {error && <p role="alert">{error}</p>}
+    </div>
+  );
+}
+```
+
+In a larger React app, put the user and CSRF token in an in-memory context or a query/cache layer. Clear it on logout and when the session becomes unauthorized. Do not put the token in browser storage. Do not add the CSRF header to requests to a third-party API; call that API through a configured KBFF proxy route instead.
+
+## 10. Logout behavior
+
+`POST /bff/logout` requires the same CSRF token returned by `/bff/user`. By default, success is an HTTP redirect. For a JavaScript client, send `Accept: application/json`; a successful response is `200` with `{"redirectUrl":"..."}` and `Cache-Control: no-store`. Navigate to that URL after the response. Do not use `GET` for logout.
+
+When provider logout is not available, `redirectUrl` is `/`; the local KBFF session is still cleared. If KBFF cannot prepare provider logout, it clears the local session and returns an error. A CSRF failure returns `403` and does not clear the session. The provider URL can contain an ID-token hint. Do not log or store it.
+
+Register `postLogoutRedirectUri` at the identity provider. The provider may show a logged-out page before it returns to the application. Automatic return behavior is controlled by the provider, not by KBFF. Check exact URI matching, including a trailing slash.
+
+## 11. Security and lifecycle behavior
+
+### OIDC and tokens
+
+- KBFF uses state, nonce, PKCE with `S256`, and a one-time server-side login transaction.
+- An initial login requires a valid ID token. KBFF validates its signature, expiry, issuer, audience, and nonce before it creates an authenticated session.
+- The UserInfo subject must match the validated ID-token subject.
+- Tokens remain on the server. The proxy refreshes an access token when it expires within 10 seconds if a refresh token is available.
+- A refresh response may omit a replacement ID token or refresh token. KBFF keeps the existing value. A returned ID token must match the existing issuer, subject, and audience.
+- A missing or expired access-token expiry is not accepted as an authenticated session. Sessions expire after 30 minutes idle or 8 hours absolute.
+
+### CSRF
+
+CSRF is enabled by default. The default header is `X-CSRF`; set `security { csrfHeaderName = "..." }` to use another name. When enabled, unsafe proxy methods and logout require a header that exactly matches the current session token. `GET`, `HEAD`, and `OPTIONS` bypass this check. Confirm they do not change state in every downstream API.
+
+### Security headers
+
+`installKbffSecurityHeaders(kbffConfig)` installs the configured HSTS, CSP, `X-Frame-Options`, `X-Content-Type-Options`, Permissions Policy, and Referrer Policy headers. Defaults include HSTS, a restrictive same-origin CSP, `DENY` framing, and `nosniff`. Review the CSP against your SPA, assets, and identity-provider needs. Enable HSTS only when the public site uses HTTPS; `includeSubDomains` affects all subdomains.
+
+### Proxy response and request handling
+
+The proxy uses an isolated client over the supplied client's HTTP engine. It does not inherit client plugins, cookies, default headers, or redirect behavior. The application owns the supplied client and should close it on shutdown. Configure engine-level connection and TLS timeouts as well as KBFF's proxy request timeout.
+
+The proxy does not forward `Set-Cookie` from upstream. HTML, XHTML, and SVG responses are forced to download and receive sandbox and `nosniff` headers. Authenticated proxy responses and `/bff/user` use `Cache-Control: no-store`. An unknown-length response that exceeds the configured body limit after streaming starts can be truncated.
+
+## 12. Common errors and troubleshooting
+
+| Symptom | Check |
+|---|---|
+| Startup says an OIDC URL must use HTTPS | Production mode is the default. Use real HTTPS URLs in production. For local loopback-only HTTP, set `environment(isProduction = false)` and configure the allowed local origin. |
+| `/bff/login` returns `session_configuration_error` | Install `Sessions` with `cookie<KbffSession>("BFF_SESSION", sessionStorage)` and pass that exact storage instance to `kbffAuthRoutes`. Do not use value-based sessions. |
+| Callback rejects the login transaction | Check callback URI, cookies, storage availability, and provider state. In production, every instance must use shared storage with atomic `consume`. |
+| `/bff/user` returns `401` | The session may not exist, may have expired, or its access token may be expired. Check that the browser sends its session cookie and that the same server-side store is used. |
+| A protected `POST`, `PUT`, `PATCH`, or `DELETE` returns `403` | Load `/bff/user`, use its current `csrfToken` as the configured header value, and do not send a fixed value such as `1`. Check that the request is same-origin. |
+| `POST /bff/logout` returns `403` | The method needs the current CSRF header. A CSRF failure does not clear the session. GET logout is not supported. |
+| Logout reaches the provider but does not return to the SPA | Check the exact registered `postLogoutRedirectUri`, including scheme, port, path, and trailing slash. The identity provider controls the logged-out page and automatic redirect. |
+| Proxy returns `405` | Check `safeMethods`. `GET` and `HEAD` are enabled by default. A custom set replaces these defaults; `OPTIONS` must be added explicitly. |
+| Proxy returns `401`, `502`, `503`, `504`, or `413` | Check the session and token expiry, configured upstream URL, engine connectivity, concurrent request limit, timeout, and response size limit. KBFF does not follow upstream redirects. |
+
+Do not include full callback URLs, query strings, cookies, CSRF values, tokens, or provider logout URLs in bug reports. They can contain credentials or personal data.
+
+## 13. Configuration reference
+
+| Setting | Default or purpose |
+|---|---|
+| `environment(isProduction = ...)` | Production is the default. Production requires HTTPS OIDC and proxy URLs and rejects `sslTrustAll`. |
+| `oidc.authority` | Expected issuer from the provider. |
+| `oidc.discoveryUrl` | OIDC discovery document URL. |
+| `oidc.clientId`, `oidc.clientSecret` | Server-side client credentials. Keep the secret outside source control. |
+| `oidc.scopes` | Defaults to `openid` and `profile`; add API scopes required by the provider. |
+| `oidc.redirectUri` | Absolute callback URI registered at the provider. Default callback path is `/signin-oidc`. |
+| `oidc.postLogoutRedirectUri` | Absolute return URI registered at the provider. |
+| `oidc.allowedEndpointOrigins` | Exact additional provider origins. Use origins only; do not use wildcards. |
+| `oidc.clientAuthenticationMethod` | Defaults to `CLIENT_SECRET_BASIC`; use `CLIENT_SECRET_POST` or `NONE` only when required. |
+| `security.enableCsrf` | Defaults to `true`. Keep enabled for browser sessions. |
+| `security.csrfHeaderName` | Defaults to `X-CSRF`. |
+| `security.exposedClaims` | Claim names returned by `/bff/user`; defaults to common profile and role names. |
+| `proxy.endpoint(path, targetUrl, safeMethods)` | Maps a local path prefix to one configured upstream base URL. `GET` and `HEAD` are the default safe methods. |
+| `proxy.maxResponseBytes` | Defaults to 25 MiB per response. |
+| `proxy.requestTimeoutMillis` | Defaults to 30,000 milliseconds. |
+| `proxy.maxConcurrentRequests` | Defaults to 100. |
+
+For release information, see the [README](../README.md), [Maven Central](https://central.sonatype.com/artifact/com.knowledgespike/kbff), and the project's [security plan](SECURITY-PLAN-2.md).

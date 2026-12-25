@@ -1,3 +1,11 @@
+### Complete KBFF User Guide
+
+- **Date completed:** 2026-12-25 09:17 local
+- **What shipped:** Rewrote `docs/KBFF-USER-DOCS.md` as a first-time setup guide with OIDC client registration, Ktor installation, session-store requirements, proxy configuration, endpoint shapes, security behavior, troubleshooting, and Angular and React examples.
+- **Key decisions:** Keep browser examples same-origin and keep the CSRF token in memory; label the in-memory session store and HTTP configuration as development-only; link the guide from the README.
+- **Gotchas:** Production deployments need a durable shared `KbffSessionStorage` with atomic `consume`, exact provider redirect URI registration, HTTPS, and deployment-specific verification. Framework snippets are integration examples and need application-specific types and routes.
+- **Test coverage:** Documentation-only update. Checked examples against current configuration, route, session, and security APIs; no application tests were run.
+
 ### Browser-Compatible Provider Logout
 
 - **Date completed:** 2026-12-24 17:20 local

@@ -1,12 +1,6 @@
 package com.knowledgespike.feature.kbff.presentation.route
 
-import arrow.core.getOrElse
-import com.knowledgespike.feature.kbff.domain.model.KbffClaim
-import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
-import com.knowledgespike.feature.kbff.domain.model.KbffErrorResponse
-import com.knowledgespike.feature.kbff.domain.model.KbffSession
-import com.knowledgespike.feature.kbff.domain.model.ValidationError
-import com.knowledgespike.feature.kbff.domain.model.isExpired
+import com.knowledgespike.feature.kbff.domain.model.*
 import com.knowledgespike.feature.kbff.domain.repository.KbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.service.OidcService
 import com.knowledgespike.feature.kbff.presentation.auth.verifyCsrfToken
@@ -15,10 +9,8 @@ import io.ktor.server.application.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
-import io.ktor.util.AttributeKey
+import io.ktor.util.*
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject

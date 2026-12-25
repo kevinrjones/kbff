@@ -7,6 +7,8 @@
 
 KBFF is a Ktor library designed to simplify the implementation of the **Backend-for-Frontend (BFF)** pattern using OpenID Connect (OIDC). It manages the complexities of authentication, secure session storage, and request proxying, allowing you to build secure modern web applications.
 
+For a complete setup and integration walkthrough, see the [KBFF user guide](docs/KBFF-USER-DOCS.md), including Ktor, Angular, and React examples.
+
 ## Key Features
 
 - **OIDC Integration**: Support for Authorization Code Flow with PKCE (Proof Key for Code Exchange).

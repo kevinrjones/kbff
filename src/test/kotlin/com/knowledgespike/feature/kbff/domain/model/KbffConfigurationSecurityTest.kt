@@ -1,6 +1,5 @@
 package com.knowledgespike.feature.kbff.domain.model
 
-import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
