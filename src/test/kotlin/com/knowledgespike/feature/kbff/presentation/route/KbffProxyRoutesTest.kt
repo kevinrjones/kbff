@@ -25,6 +25,9 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.core.read.ListAppender
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.junit.jupiter.api.Test
 import org.koin.dsl.module
 import org.koin.ktor.plugin.Koin
@@ -193,7 +196,11 @@ class KbffProxyRoutesTest {
         val response = client.get("/api/chunked") {
             header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
         }
-        val body = runCatching { response.bodyAsText() }.getOrDefault("")
+        val body = runCatching { response.bodyAsText() }.onFailure {
+            if (it is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
+        }.getOrDefault("")
 
         assertEquals(HttpStatusCode.OK, response.status)
         assertTrue(body.length <= 4)
@@ -1305,7 +1312,7 @@ class KbffProxyRoutesTest {
 private fun KbffSession.asActiveTestSession(): KbffSession {
     val now = System.currentTimeMillis()
     return copy(
-        expiresAt = expiresAt ?: now + 60_000,
+        expiresAt = expiresAt ?: (now + 60_000),
         createdAt = createdAt ?: now,
         lastAccessedAt = lastAccessedAt ?: now
     )

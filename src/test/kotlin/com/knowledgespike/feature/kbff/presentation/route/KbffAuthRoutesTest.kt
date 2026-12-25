@@ -43,6 +43,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.time.Duration.Companion.milliseconds
 
 class KbffAuthRoutesTest {
 
@@ -408,7 +409,7 @@ class KbffAuthRoutesTest {
             claims = listOf(KbffClaim("sub", "user-123"))
         )
         coEvery { oidcService.exchangeCodeForTokens("code123", "verifier789", any()) } coAnswers {
-            delay(50)
+            delay(50.milliseconds)
             updatedSession.right()
         }
         coEvery {
@@ -1037,13 +1038,13 @@ class KbffAuthRoutesTest {
 private fun KbffSession.asActiveTestSession(): KbffSession {
     val now = System.currentTimeMillis()
     return copy(
-        expiresAt = expiresAt ?: now + 60_000,
+        expiresAt = expiresAt ?: (now + 60_000),
         createdAt = createdAt ?: now,
         lastAccessedAt = lastAccessedAt ?: now
     )
 }
 
-private fun KbffAuthRoutesTest.configureLogin(
+private fun configureLogin(
     oidcService: OidcService,
     state: String = "state123",
     nonce: String = "nonce123",
