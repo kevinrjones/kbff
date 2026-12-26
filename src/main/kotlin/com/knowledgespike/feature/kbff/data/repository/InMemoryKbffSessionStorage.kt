@@ -17,6 +17,7 @@ class InMemoryKbffSessionStorage(
     private val maxSessionBytes: Int = DEFAULT_MAX_SESSION_BYTES,
     private val idleTimeoutMillis: Long = KbffSession.IDLE_TIMEOUT_MILLIS,
     private val absoluteTimeoutMillis: Long = KbffSession.ABSOLUTE_TIMEOUT_MILLIS,
+    private val trackRevokedSessionIds: Boolean = true,
     private val clockMillis: () -> Long = System::currentTimeMillis
 ) : KbffSessionStorage {
     private data class StoredSession(
@@ -32,6 +33,9 @@ class InMemoryKbffSessionStorage(
 
     private val sessions = ConcurrentHashMap<String, StoredSession>()
     private val writeLock = Any()
+    private val revokedSessionIds = mutableMapOf<String, Long>()
+    private val revocationRetentionMillis = maxOf(absoluteTimeoutMillis, KbffSession.ABSOLUTE_TIMEOUT_MILLIS)
+    private var rejectUnknownWritesUntil = 0L
 
     init {
         require(maxSessions > 0) { "maxSessions must be positive" }
@@ -40,8 +44,24 @@ class InMemoryKbffSessionStorage(
         require(absoluteTimeoutMillis > 0) { "absoluteTimeoutMillis must be positive" }
     }
 
-    override suspend fun invalidate(id: String) {
+    override suspend fun invalidate(id: String) = synchronized(writeLock) {
+        val now = clockMillis()
         sessions.remove(id)
+        if (!trackRevokedSessionIds) return@synchronized
+
+        if (now < rejectUnknownWritesUntil) {
+            rejectUnknownWritesUntil = now + revocationRetentionMillis
+            return@synchronized
+        }
+
+        revokedSessionIds.entries.removeIf { (_, expiresAt) -> now >= expiresAt }
+        if (id in revokedSessionIds || revokedSessionIds.size < maxSessions) {
+            revokedSessionIds[id] = now + revocationRetentionMillis
+        } else {
+            // Bound memory use without allowing an unrecorded revoked identifier to be recreated.
+            revokedSessionIds.clear()
+            rejectUnknownWritesUntil = now + revocationRetentionMillis
+        }
     }
 
     override suspend fun read(id: String): String {
@@ -84,6 +104,15 @@ class InMemoryKbffSessionStorage(
         val now = clockMillis()
         synchronized(writeLock) {
             val existing = sessions[id]
+            revokedSessionIds[id]?.let { expiresAt ->
+                if (now < expiresAt) {
+                    throw IllegalStateException("Invalidated session identifiers cannot be recreated")
+                }
+                revokedSessionIds.remove(id)
+            }
+            if (existing == null && now < rejectUnknownWritesUntil) {
+                throw IllegalStateException("Session creation is temporarily unavailable")
+            }
             if (existing == null && sessions.size >= maxSessions) {
                 sessions.entries.removeIf { (_, stored) ->
                     stored.isExpired(now, idleTimeoutMillis, absoluteTimeoutMillis)

@@ -8,7 +8,16 @@ import io.ktor.server.sessions.*
 
 interface KbffSessionStorage : SessionStorage {
     override suspend fun read(id: String): String
+
+    /**
+     * Writes must not recreate an identifier after [invalidate] has revoked it. A storage adapter
+     * must enforce this across concurrent requests and, when shared, across all application instances.
+     */
     override suspend fun write(id: String, value: String)
+
+    /**
+     * Revokes [id] so a delayed write from a concurrent request cannot make the identifier valid again.
+     */
     override suspend fun invalidate(id: String)
 
     /**
