@@ -28,6 +28,8 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.utils.io.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import org.slf4j.LoggerFactory
 import java.io.ByteArrayOutputStream
@@ -58,8 +60,14 @@ class OidcService(
     private val oidcHttpClient = HttpClient(httpClient.engine) {
         followRedirects = false
     }
-    private var metadataCache: OIDCProviderMetadata? = null
-    private var metadataFetchedAt: Long = 0L
+    private data class CachedMetadata(
+        val metadata: OIDCProviderMetadata,
+        val fetchedAt: Long
+    )
+
+    private val metadataMutex = Mutex()
+    @Volatile
+    private var metadataCache: CachedMetadata? = null
     private val metadataTtlMillis = 300_000L
 
     fun close() {
@@ -373,40 +381,42 @@ class OidcService(
 
     private suspend fun getProviderMetadata(): Either<OidcFlowError, OIDCProviderMetadata> {
         val now = System.currentTimeMillis()
-        val cached = metadataCache
-        if (cached != null && now - metadataFetchedAt <= metadataTtlMillis) {
-            return cached.right()
-        }
+        metadataCache?.takeIf { now - it.fetchedAt <= metadataTtlMillis }?.let { return it.metadata.right() }
 
-        val discoveryUri = resolveDiscoveryUri()
-        if (discoveryUri == null) {
-            return ValidationError("OIDC discovery URL is outside the configured trust policy").left()
-        }
-        var lastError: Exception? = null
+        return metadataMutex.withLock {
+            val lockedNow = System.currentTimeMillis()
+            metadataCache?.takeIf { lockedNow - it.fetchedAt <= metadataTtlMillis }?.let { return@withLock it.metadata.right() }
 
-        repeat(3) { attempt ->
-            val discovered = try {
-                fetchProviderMetadata(discoveryUri)
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                logger.warn("OIDC discovery request failed on attempt {}", attempt + 1)
-                lastError = error
-                if (attempt < 2) kotlinx.coroutines.delay((1000L * (attempt + 1)).milliseconds)
-                return@repeat
-            }
+            val discoveryUri = resolveDiscoveryUri()
+                ?: return@withLock ValidationError("OIDC discovery URL is outside the configured trust policy").left()
+            var lastError: Exception? = null
 
-            when (val validationResult = validateProviderMetadata(discovered)) {
-                is Either.Left -> return validationResult.value.left()
-                is Either.Right -> {
-                    metadataCache = validationResult.value
-                    metadataFetchedAt = now
-                    return validationResult.value.right()
+            repeat(3) { attempt ->
+                val discovered = try {
+                    fetchProviderMetadata(discoveryUri)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    logger.warn("OIDC discovery request failed on attempt {}", attempt + 1)
+                    lastError = error
+                    if (attempt < 2) kotlinx.coroutines.delay((1000L * (attempt + 1)).milliseconds)
+                    return@repeat
+                }
+
+                when (val validationResult = validateProviderMetadata(discovered)) {
+                    is Either.Left -> return@withLock validationResult.value.left()
+                    is Either.Right -> {
+                        metadataCache = CachedMetadata(
+                            metadata = validationResult.value,
+                            fetchedAt = System.currentTimeMillis()
+                        )
+                        return@withLock validationResult.value.right()
+                    }
                 }
             }
-        }
 
-        return metadataFetchError(lastError)
+            metadataFetchError(lastError)
+        }
     }
 
     private fun resolveDiscoveryUri(): String? {

@@ -8,6 +8,7 @@ import arrow.core.Either
 import io.ktor.client.*
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -823,5 +824,30 @@ class OidcServiceTest {
         expectThat(OidcService.clampTimeoutMillis(-5L)).isEqualTo(0)
         expectThat(OidcService.clampTimeoutMillis(5_000L)).isEqualTo(5_000)
         expectThat(OidcService.clampTimeoutMillis(Int.MAX_VALUE.toLong() + 100L)).isEqualTo(Int.MAX_VALUE)
+    }
+
+    @Test
+    fun `concurrent discovery lookups on cold cache fetch metadata only once`(): Unit = runBlocking {
+        val discoveryCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val service = createService(MockEngine { request ->
+            if (request.url.encodedPath == "/.well-known/openid-configuration") {
+                discoveryCalls.incrementAndGet()
+                kotlinx.coroutines.delay(50)
+                respond(metadataResponse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            } else {
+                respondError(HttpStatusCode.NotFound)
+            }
+        })
+
+        val results = kotlinx.coroutines.coroutineScope {
+            (1..5).map { idx ->
+                async(kotlinx.coroutines.Dispatchers.Default) {
+                    service.getAuthorizationUrl("state$idx", "nonce$idx", "challenge$idx")
+                }
+            }.map { it.await() }
+        }
+
+        expectThat(results.all { it is Either.Right<*> }).isTrue()
+        expectThat(discoveryCalls.get()).isEqualTo(1)
     }
 }

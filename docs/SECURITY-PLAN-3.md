@@ -243,21 +243,21 @@ Dependencies:
 ### Workstream 11: Thread-Safe OIDC Metadata Cache (Medium)
 
 #### Objective
-- [ ] Eliminate data races and duplicate concurrent discovery fetches on `metadataCache` and `metadataFetchedAt`.
+- [x] Eliminate data races and duplicate concurrent discovery fetches on `metadataCache` and `metadataFetchedAt`.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt` (`metadataCache`, `metadataFetchedAt`, and `fetchProviderMetadata()`).
-- [ ] `OidcServiceTest.kt`.
+- [x] `domain/service/OidcService.kt` (`metadataCache`, `metadataFetchedAt`, and `fetchProviderMetadata()`).
+- [x] `OidcServiceTest.kt`.
 
 #### Implementation steps
-- [ ] Replace the plain `var` fields with an immutable `CachedMetadata(metadata, fetchedAt)` guarded by a coroutine `Mutex` (or `AtomicReference` with single-flight fetch coordination).
-- [ ] Record `fetchedAt` when the fetch completes successfully rather than before retries start.
+- [x] Replace the plain `var` fields with an immutable `CachedMetadata(metadata, fetchedAt)` guarded by a coroutine `Mutex` (or `AtomicReference` with single-flight fetch coordination).
+- [x] Record `fetchedAt` when the fetch completes successfully rather than before retries start.
 
 #### Test updates
-- [ ] Add a concurrency test triggering parallel metadata lookups on a cold cache and verify only one network call is made.
+- [x] Add a concurrency test triggering parallel metadata lookups on a cold cache and verify only one network call is made.
 
 #### Done criteria
-- [ ] Discovery metadata caching is thread-safe, records completion time accurately, and avoids thundering-herd fetches.
+- [x] Discovery metadata caching is thread-safe, records completion time accurately, and avoids thundering-herd fetches.
 
 ### Workstream 12: ID-Token Validation Error Handling & Cancellation (Medium)
 
