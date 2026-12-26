@@ -3,6 +3,7 @@ package com.knowledgespike.feature.kbff.domain.service
 import arrow.core.*
 import com.knowledgespike.feature.kbff.domain.model.*
 import com.knowledgespike.feature.kbff.domain.model.ValidationError
+import com.knowledgespike.feature.kbff.domain.util.constantTimeEquals
 import com.nimbusds.jose.JWSAlgorithm
 import com.nimbusds.jwt.SignedJWT
 import com.nimbusds.oauth2.sdk.ParseException
@@ -384,7 +385,7 @@ class OidcService(
                 ?.takeIf { requireNonce }
                 ?.let(::Nonce)
             val claims = validator.validate(signedJwt, validationNonce)
-            if (!requireNonce && claims.getStringClaim("nonce")?.let { it != nonce } == true) {
+            if (!requireNonce && claims.getStringClaim("nonce")?.let { !constantTimeEquals(nonce, it) } == true) {
                 return ValidationError("Refreshed ID token nonce did not match the original nonce").left()
             }
             claims.toJSONObject().entries.flatMap { (key, value) ->

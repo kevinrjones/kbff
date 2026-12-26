@@ -162,25 +162,25 @@ Dependencies:
 ### Workstream 7: Constant-Time Token Comparisons & CSRF Consistency (Medium)
 
 #### Objective
-- [ ] Eliminate short-circuiting string comparisons on security tokens and confirm `OPTIONS` CSRF handling matches proxy route policy.
+- [x] Eliminate short-circuiting string comparisons on security tokens and confirm `OPTIONS` CSRF handling matches proxy route policy.
 
 #### Affected files
-- [ ] `presentation/auth/KbffSecurity.kt`.
-- [ ] `presentation/route/KbffAuthRoutes.kt`.
-- [ ] `domain/service/OidcService.kt`.
-- [ ] Unit tests for the shared helper and existing security tests.
+- [x] `presentation/auth/KbffSecurity.kt`.
+- [x] `presentation/route/KbffAuthRoutes.kt`.
+- [x] `domain/service/OidcService.kt`.
+- [x] Unit tests for the shared helper and existing security tests.
 
 #### Implementation steps
-- [ ] Introduce a shared constant-time string comparison helper backed by `MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))`.
-- [ ] Replace direct `!=` / `==` comparisons for `csrfToken`, `bindingId`, `state`, and `nonce` with the shared helper.
-- [ ] Review the global `OPTIONS` bypass in `KbffSecurity.kt` (line 57) for consistency with proxy routes keeping `OPTIONS` opt-in.
+- [x] Introduce a shared constant-time string comparison helper backed by `MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))`.
+- [x] Replace direct `!=` / `==` comparisons for `csrfToken`, `bindingId`, `state`, and `nonce` with the shared helper.
+- [x] Review the global `OPTIONS` bypass in `KbffSecurity.kt` (line 57) for consistency with proxy routes keeping `OPTIONS` opt-in.
 
 #### Test updates
-- [ ] Add unit tests for the constant-time comparison helper (equal, unequal, different lengths, empty, multi-byte UTF-8).
-- [ ] Confirm CSRF, binding, state, and nonce rejection tests pass.
+- [x] Add unit tests for the constant-time comparison helper (equal, unequal, different lengths, empty, multi-byte UTF-8).
+- [x] Confirm CSRF, binding, state, and nonce rejection tests pass.
 
 #### Done criteria
-- [ ] All security-sensitive token comparisons use constant-time comparison.
+- [x] All security-sensitive token comparisons use constant-time comparison.
 
 ### Workstream 8: Login Binding Cookie Lifecycle (Medium)
 

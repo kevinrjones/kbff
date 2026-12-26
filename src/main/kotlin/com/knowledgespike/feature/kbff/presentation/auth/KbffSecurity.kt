@@ -2,6 +2,7 @@ package com.knowledgespike.feature.kbff.presentation.auth
 
 import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import com.knowledgespike.feature.kbff.domain.util.constantTimeEquals
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.plugins.hsts.*
@@ -62,12 +63,15 @@ fun ApplicationCall.verifyCsrfToken(configuration: KbffConfiguration): Boolean {
     val session = sessions.get<KbffSession>()
     val sessionCsrf = session?.csrfToken
 
-    if (csrfHeader.isNullOrBlank() || sessionCsrf.isNullOrBlank() || csrfHeader != sessionCsrf) {
+    val matches = !csrfHeader.isNullOrBlank() &&
+        !sessionCsrf.isNullOrBlank() &&
+        constantTimeEquals(sessionCsrf, csrfHeader)
+    if (!matches) {
         logger.warn(
             "CSRF verification failed: header present: {}, session token present: {}, match: {}",
             !csrfHeader.isNullOrBlank(),
             !sessionCsrf.isNullOrBlank(),
-            csrfHeader != null && csrfHeader == sessionCsrf
+            false
         )
         return false
     }

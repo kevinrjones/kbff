@@ -5,6 +5,7 @@ import com.knowledgespike.feature.kbff.data.repository.SessionCapacityExceededEx
 import com.knowledgespike.feature.kbff.domain.model.*
 import com.knowledgespike.feature.kbff.domain.repository.KbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.service.OidcService
+import com.knowledgespike.feature.kbff.domain.util.constantTimeEquals
 import com.knowledgespike.feature.kbff.presentation.auth.verifyCsrfToken
 import io.ktor.http.*
 import io.ktor.server.application.*
@@ -159,8 +160,8 @@ fun Route.kbffAuthRoutes(
             }
             val loginSession = loginTransaction.session
             if (
-                loginTransaction.bindingId != bindingId ||
-                loginSession.state != state || loginSession.nonce.isNullOrBlank() ||
+                !constantTimeEquals(loginTransaction.bindingId, bindingId) ||
+                !constantTimeEquals(loginSession.state, state) || loginSession.nonce.isNullOrBlank() ||
                 loginSession.codeVerifier.isNullOrBlank() || loginSession.isExpired()
             ) {
                 call.respondInvalidLoginTransaction()
@@ -192,7 +193,7 @@ fun Route.kbffAuthRoutes(
 
                 is arrow.core.Either.Right -> result.value
             }
-            if (consumedTransaction != transactionJson) {
+            if (!constantTimeEquals(consumedTransaction, transactionJson)) {
                 call.respondInvalidLoginTransaction()
                 return@get
             }
