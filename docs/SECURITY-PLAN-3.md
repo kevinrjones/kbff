@@ -325,23 +325,23 @@ Dependencies:
 ### Workstream 15: Trusted Internal Target Scheme/Port & URL Encoding (Medium)
 
 #### Objective
-- [ ] Enforce full `(scheme, host, effectivePort)` validation per endpoint and avoid re-encoding fully assembled URL strings.
+- [x] Enforce full `(scheme, host, effectivePort)` validation per endpoint and avoid re-encoding fully assembled URL strings.
 
 #### Affected files
-- [ ] `domain/util/UriUtils.kt` (`isTrustedInternalTarget()`).
-- [ ] `presentation/route/KbffProxyRoutes.kt` (`resolveProxyTarget()`).
-- [ ] Unit tests for `UriUtils` and proxy routing tests.
+- [x] `domain/util/UriUtils.kt` (`isTrustedInternalTarget()`).
+- [x] `presentation/route/KbffProxyRoutes.kt` (`resolveProxyTarget()`).
+- [x] Unit tests for `UriUtils` and proxy routing tests.
 
 #### Implementation steps
-- [ ] Compare normalized `(scheme, host, effectivePort)` directly against the specific `endpoint.targetUrl` rather than only checking `URI.host` across all configured endpoints.
-- [ ] Remove `targetUrl.encodeURLPath()` on the fully assembled URL string so query strings and existing encodings are not mangled (encode path segments only).
+- [x] Compare normalized `(scheme, host, effectivePort)` directly against the specific `endpoint.targetUrl` rather than only checking `URI.host` across all configured endpoints.
+- [x] Remove `targetUrl.encodeURLPath()` on the fully assembled URL string so query strings and existing encodings are not mangled (encode path segments only).
 
 #### Test updates
-- [ ] Test `isTrustedInternalTarget()` and `resolveProxyTarget()` against mismatched scheme, mismatched port, and cross-endpoint hosts.
-- [ ] Test URLs with query parameters and percent-encoded characters.
+- [x] Test `isTrustedInternalTarget()` and `resolveProxyTarget()` against mismatched scheme, mismatched port, and cross-endpoint hosts.
+- [x] Test URLs with query parameters and percent-encoded characters.
 
 #### Done criteria
-- [ ] Proxy target validation enforces scheme, host, and effective port per endpoint without mangling assembled URLs.
+- [x] Proxy target validation enforces scheme, host, and effective port per endpoint without mangling assembled URLs.
 
 ### Workstream 16: Relative Login Redirects (Medium)
 

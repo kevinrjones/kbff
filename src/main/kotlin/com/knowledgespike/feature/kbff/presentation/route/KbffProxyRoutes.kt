@@ -147,12 +147,7 @@ private suspend fun resolveProxyTarget(
         return null
     }
 
-    val trustedHosts = configuration.proxy.endpoints.mapNotNull { configuredEndpoint ->
-        runCatching { URI(configuredEndpoint.targetUrl).host }
-            .onFailure { logger.warn("Failed to parse configured proxy endpoint {}", configuredEndpoint.path) }
-            .getOrNull()
-    }.distinct()
-    if (!UriUtils.isTrustedInternalTarget(targetUrl.toString(), trustedHosts)) {
+    if (!UriUtils.isTrustedInternalTarget(targetUrl.toString(), listOf(endpoint.targetUrl))) {
         logger.error("Blocking an untrusted target for proxy endpoint {}", endpoint.path)
         call.respond(HttpStatusCode.Forbidden, "Untrusted proxy target")
         return null

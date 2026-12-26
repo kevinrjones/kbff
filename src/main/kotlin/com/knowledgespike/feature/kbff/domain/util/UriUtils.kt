@@ -1,6 +1,5 @@
 package com.knowledgespike.feature.kbff.domain.util
 
-import io.ktor.http.encodeURLPath
 import org.slf4j.LoggerFactory
 import java.net.URI
 
@@ -25,16 +24,35 @@ object UriUtils {
     }
 
     /**
-     * Checks if a target URL's host is considered internal or trusted.
-     * This is a basic SSRF protection check.
-     * In a production environment, this should be configurable with an allow-list.
+     * Returns the effective port for the URI, substituting 443 for https and 80 for http when omitted.
      */
-    fun isTrustedInternalTarget(targetUrl: String, trustedHosts: List<String>): Boolean {
+    fun effectivePort(scheme: String, port: Int): Int = when {
+        port >= 0 -> port
+        scheme.equals("https", ignoreCase = true) -> 443
+        scheme.equals("http", ignoreCase = true) -> 80
+        else -> -1
+    }
+
+    /**
+     * Checks whether [targetUrl] matches the exact normalized `(scheme, host, effectivePort)`
+     * of at least one URL in [trustedTargetUrls], without re-encoding query strings or paths.
+     */
+    fun isTrustedInternalTarget(targetUrl: String, trustedTargetUrls: List<String>): Boolean {
         return try {
-            val uri = URI(targetUrl.encodeURLPath())
-            val host = uri.host ?: return false
-            trustedHosts.any {
-                it.equals(host, ignoreCase = true)
+            val targetUri = URI(targetUrl)
+            val targetScheme = targetUri.scheme?.lowercase() ?: return false
+            val targetHost = targetUri.host?.lowercase() ?: return false
+            if (targetScheme !in setOf("http", "https") || targetUri.rawUserInfo != null) return false
+            val targetPort = effectivePort(targetScheme, targetUri.port)
+
+            trustedTargetUrls.any { trusted ->
+                val trustedUri = runCatching { URI(trusted) }.getOrNull() ?: return@any false
+                val trustedScheme = trustedUri.scheme?.lowercase() ?: return@any false
+                val trustedHost = trustedUri.host?.lowercase() ?: return@any false
+                if (trustedUri.rawUserInfo != null) return@any false
+                trustedScheme == targetScheme &&
+                    trustedHost == targetHost &&
+                    effectivePort(trustedScheme, trustedUri.port) == targetPort
             }
         } catch (e: Exception) {
             logger.warn("Failed to parse proxy target URL: {}", e::class.simpleName)
