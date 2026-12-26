@@ -1,5 +1,6 @@
 package com.knowledgespike.feature.kbff.domain.model
 
+import com.knowledgespike.feature.kbff.domain.util.loadCombinedTrustManager
 import kotlinx.serialization.Serializable
 import org.slf4j.LoggerFactory
 import java.net.URI
@@ -206,10 +207,8 @@ class KbffConfiguration {
     }
 
     fun validate() {
-        if (!oidc.sslCertificatePath.isNullOrBlank()) {
-            throw IllegalStateException(
-                "oidc.sslCertificatePath is not supported; configure custom TLS trust on the host HttpClient engine and JVM truststore."
-            )
+        oidc.sslCertificatePath?.takeIf { it.isNotBlank() }?.let { certPath ->
+            loadCombinedTrustManager(certPath)
         }
         if (isProduction && oidc.sslTrustAll) {
             throw IllegalStateException("Security breach: sslTrustAll=true is strictly prohibited in production mode.")

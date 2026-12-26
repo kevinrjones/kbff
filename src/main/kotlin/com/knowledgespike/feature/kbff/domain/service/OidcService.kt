@@ -4,6 +4,8 @@ import arrow.core.*
 import com.knowledgespike.feature.kbff.domain.model.*
 import com.knowledgespike.feature.kbff.domain.model.ValidationError
 import com.knowledgespike.feature.kbff.domain.util.constantTimeEquals
+import com.knowledgespike.feature.kbff.domain.util.createSslSocketFactory
+import com.knowledgespike.feature.kbff.domain.util.loadCombinedTrustManager
 import com.nimbusds.jose.JWSAlgorithm
 import com.nimbusds.jwt.SignedJWT
 import com.nimbusds.oauth2.sdk.ParseException
@@ -39,6 +41,8 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLSocketFactory
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.util.*
@@ -50,8 +54,13 @@ class OidcService(
 ) {
     private val logger = LoggerFactory.getLogger(OidcService::class.java)
 
+    private val customSslSocketFactory: SSLSocketFactory?
+
     init {
         configuration.validate()
+        customSslSocketFactory = configuration.oidc.sslCertificatePath
+            ?.takeIf { it.isNotBlank() }
+            ?.let { certPath -> createSslSocketFactory(loadCombinedTrustManager(certPath)) }
         if (configuration.oidc.sslTrustAll) {
             logger.warn("sslTrustAll=true is enabled. This should only be used in development/test environments.")
         }
@@ -723,6 +732,9 @@ class OidcService(
         val oidc = configuration.oidc
         val connection = url.openConnection() as? HttpURLConnection
             ?: throw IOException("Unsupported JWKS connection type")
+        if (connection is HttpsURLConnection && customSslSocketFactory != null) {
+            connection.sslSocketFactory = customSslSocketFactory
+        }
         connection.instanceFollowRedirects = false
         connection.connectTimeout = clampTimeoutMillis(oidc.connectTimeoutMillis)
         connection.readTimeout = clampTimeoutMillis(oidc.socketTimeoutMillis)
