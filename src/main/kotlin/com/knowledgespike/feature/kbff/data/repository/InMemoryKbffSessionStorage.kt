@@ -10,6 +10,8 @@ import com.knowledgespike.feature.kbff.domain.repository.KbffSessionStorage
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 
+class SessionCapacityExceededException(message: String) : IllegalStateException(message)
+
 class InMemoryKbffSessionStorage(
     private val maxSessions: Int = DEFAULT_MAX_SESSIONS,
     private val maxSessionBytes: Int = DEFAULT_MAX_SESSION_BYTES,
@@ -81,12 +83,14 @@ class InMemoryKbffSessionStorage(
         }
         val now = clockMillis()
         synchronized(writeLock) {
-            sessions.entries.removeIf { (_, stored) ->
-                stored.isExpired(now, idleTimeoutMillis, absoluteTimeoutMillis)
-            }
             val existing = sessions[id]
-            check(existing != null || sessions.size < maxSessions) {
-                "In-memory session capacity has been reached"
+            if (existing == null && sessions.size >= maxSessions) {
+                sessions.entries.removeIf { (_, stored) ->
+                    stored.isExpired(now, idleTimeoutMillis, absoluteTimeoutMillis)
+                }
+            }
+            if (existing == null && sessions.size >= maxSessions) {
+                throw SessionCapacityExceededException("In-memory session capacity has been reached")
             }
             sessions[id] = StoredSession(
                 value = value,

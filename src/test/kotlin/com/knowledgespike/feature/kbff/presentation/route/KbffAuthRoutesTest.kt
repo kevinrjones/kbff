@@ -1033,6 +1033,104 @@ class KbffAuthRoutesTest {
         assertEquals(HttpStatusCode.Unauthorized, userResponse.status)
         coVerify(exactly = 1) { oidcService.getLogoutUrl("id-token") }
     }
+
+    @Test
+    fun `login flood does not starve authenticated session store and returns 503 when login capacity is exhausted`() = testApplication {
+        val oidcService = mockk<OidcService>()
+        every { oidcService.generateState() } answers { java.util.UUID.randomUUID().toString() }
+        every { oidcService.generateNonce() } answers { java.util.UUID.randomUUID().toString() }
+        every { oidcService.generateCodeVerifier() } returns "verifier789"
+        every { oidcService.generateCodeChallenge(any()) } returns "challenge012"
+        coEvery { oidcService.getAuthorizationUrl(any(), any(), any()) } returns "https://auth.com/login".right()
+
+        val authStorage = InMemoryKbffSessionStorage(maxSessions = 1)
+        val loginStorage = InMemoryKbffSessionStorage(
+            maxSessions = 1,
+            idleTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS,
+            absoluteTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS
+        )
+
+        application {
+            install(ContentNegotiation) {
+                json()
+            }
+            val config = KbffConfiguration()
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", authStorage)
+            }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(
+                        KbffSession(
+                            sessionId = "auth-session",
+                            accessToken = "access-token",
+                            csrfToken = "csrf-token"
+                        ).asActiveTestSession()
+                    )
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(
+                    oidcService,
+                    config,
+                    sessionStorage = authStorage,
+                    loginTransactionStorage = loginStorage
+                )
+            }
+        }
+
+        val client = createClient { followRedirects = false }
+        val firstLogin = client.get("/bff/login")
+        val secondLogin = client.get("/bff/login")
+        val seedResponse = client.get("/seed-session")
+
+        assertEquals(HttpStatusCode.Found, firstLogin.status)
+        expectThat(firstLogin.headers[HttpHeaders.SetCookie].orEmpty()).contains("Max-Age=${LOGIN_TRANSACTION_TTL_MILLIS / 1000}")
+        assertEquals(HttpStatusCode.ServiceUnavailable, secondLogin.status)
+        assertEquals(HttpStatusCode.OK, seedResponse.status)
+    }
+
+    @Test
+    fun `login transaction expires after short login-flow TTL`() = testApplication {
+        val now = java.util.concurrent.atomic.AtomicLong(1_000L)
+        val oidcService = mockk<OidcService>()
+        configureLogin(oidcService, state = "expiring-state")
+
+        val authStorage = InMemoryKbffSessionStorage()
+        val loginStorage = InMemoryKbffSessionStorage(
+            idleTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS,
+            absoluteTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS,
+            clockMillis = now::get
+        )
+
+        application {
+            install(ContentNegotiation) {
+                json()
+            }
+            val config = KbffConfiguration()
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", authStorage)
+            }
+            routing {
+                kbffAuthRoutes(
+                    oidcService,
+                    config,
+                    sessionStorage = authStorage,
+                    loginTransactionStorage = loginStorage
+                )
+            }
+        }
+
+        val client = createClient { followRedirects = false }
+        val loginResponse = client.get("/bff/login")
+        val bindingCookie = loginResponse.headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+
+        now.addAndGet(LOGIN_TRANSACTION_TTL_MILLIS + 1L)
+        val callbackResponse = client.get("/signin-oidc?code=abc&state=expiring-state") {
+            header(HttpHeaders.Cookie, bindingCookie)
+        }
+
+        assertEquals(HttpStatusCode.BadRequest, callbackResponse.status)
+    }
 }
 
 private fun KbffSession.asActiveTestSession(): KbffSession {

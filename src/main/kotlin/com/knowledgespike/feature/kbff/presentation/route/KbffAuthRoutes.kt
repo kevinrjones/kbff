@@ -1,5 +1,7 @@
 package com.knowledgespike.feature.kbff.presentation.route
 
+import com.knowledgespike.feature.kbff.data.repository.InMemoryKbffSessionStorage
+import com.knowledgespike.feature.kbff.data.repository.SessionCapacityExceededException
 import com.knowledgespike.feature.kbff.domain.model.*
 import com.knowledgespike.feature.kbff.domain.repository.KbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.service.OidcService
@@ -21,6 +23,8 @@ private val logger = LoggerFactory.getLogger("com.knowledgespike.feature.kbff.pr
 private val KTOR_SESSION_ID_ATTRIBUTE = AttributeKey<String>("SessionId")
 private const val LOGIN_TRANSACTION_PREFIX = "kbff-login-transaction-"
 private const val LOGIN_BINDING_COOKIE = "KBFF_LOGIN_BINDING"
+internal const val LOGIN_TRANSACTION_TTL_MILLIS = 5 * 60 * 1000L
+private const val DEFAULT_MAX_LOGIN_TRANSACTIONS = 1_000
 
 @Serializable
 private data class StoredLoginTransaction(
@@ -34,7 +38,12 @@ fun Route.kbffAuthRoutes(
     loginPath: String = "/bff/login",
     callbackPath: String = "/signin-oidc",
     logoutPath: String = "/bff/logout",
-    sessionStorage: KbffSessionStorage? = null
+    sessionStorage: KbffSessionStorage? = null,
+    loginTransactionStorage: KbffSessionStorage = InMemoryKbffSessionStorage(
+        maxSessions = DEFAULT_MAX_LOGIN_TRANSACTIONS,
+        idleTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS,
+        absoluteTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS
+    )
 ) {
     configuration.validate()
     application.monitor.subscribe(ApplicationStopped) {
@@ -73,22 +82,30 @@ fun Route.kbffAuthRoutes(
                 returnUrl = returnUrl,
                 csrfToken = oidcService.generateState()
             )
-            val configuredStorage = sessionStorage
             val cookieName = loginBindingCookieName(configuration)
             val existingBindings = call.cookieValues(cookieName)
             val bindingId = existingBindings.singleOrNull()
                 ?.takeIf(::isValidLoginBindingId)
                 ?: oidcService.generateState()
             val transactionKey = loginTransactionKey(state)
-            configuredStorage.write(
-                transactionKey,
-                Json.encodeToString(StoredLoginTransaction(bindingId, initialSession))
-            )
+            try {
+                loginTransactionStorage.write(
+                    transactionKey,
+                    Json.encodeToString(StoredLoginTransaction(bindingId, initialSession))
+                )
+            } catch (_: SessionCapacityExceededException) {
+                logger.warn("Login transaction storage capacity exhausted")
+                call.respond(
+                    HttpStatusCode.ServiceUnavailable,
+                    KbffErrorResponse("service_unavailable", "Service temporarily unavailable")
+                )
+                return@get
+            }
 
             val authUrl =
                 when (val authorizationResult = oidcService.getAuthorizationUrl(state, nonce, codeChallenge)) {
                     is arrow.core.Either.Left -> {
-                        configuredStorage.invalidate(transactionKey)
+                        loginTransactionStorage.invalidate(transactionKey)
                         call.respondOidcError(authorizationResult.value)
                         return@get
                     }
@@ -125,7 +142,7 @@ fun Route.kbffAuthRoutes(
             }
 
             val transactionKey = loginTransactionKey(state)
-            val transactionJson = when (val result = configuredStorage.readSession(transactionKey)) {
+            val transactionJson = when (val result = loginTransactionStorage.readSession(transactionKey)) {
                 is arrow.core.Either.Left -> {
                     call.respondInvalidLoginTransaction()
                     return@get
@@ -167,7 +184,7 @@ fun Route.kbffAuthRoutes(
                 }
             }
 
-            val consumedTransaction = when (val result = configuredStorage.consume(transactionKey)) {
+            val consumedTransaction = when (val result = loginTransactionStorage.consume(transactionKey)) {
                 is arrow.core.Either.Left -> {
                     call.respondInvalidLoginTransaction()
                     return@get
@@ -362,7 +379,7 @@ private fun ApplicationCall.setLoginBindingCookie(
     val attributes = buildList {
         add("$name=$bindingId")
         add("Path=/")
-        add("Max-Age=${KbffSession.IDLE_TIMEOUT_MILLIS / 1000}")
+        add("Max-Age=${LOGIN_TRANSACTION_TTL_MILLIS / 1000}")
         add("HttpOnly")
         add("SameSite=Lax")
         if (configuration.isProduction) add("Secure")

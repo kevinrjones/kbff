@@ -78,27 +78,27 @@ Dependencies:
 ### Workstream 3: Login Transaction Quota Isolation & DoS Protection (High)
 
 #### Objective
-- [ ] Prevent unauthenticated login floods from exhausting the authenticated session store or causing unhandled `500` errors.
+- [x] Prevent unauthenticated login floods from exhausting the authenticated session store or causing unhandled `500` errors.
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt` and `data/repository/InMemoryKbffSessionStorage.kt`.
-- [ ] `README.md` or `docs/KBFF-USER-DOCS.md` (host/edge rate-limiting guidance).
-- [ ] `KbffAuthRoutesTest.kt` and session storage tests.
+- [x] `presentation/route/KbffAuthRoutes.kt` and `data/repository/InMemoryKbffSessionStorage.kt`.
+- [x] `README.md` or `docs/KBFF-USER-DOCS.md` (host/edge rate-limiting guidance).
+- [x] `KbffAuthRoutesTest.kt` and session storage tests.
 
 #### Implementation steps
-- [ ] Separate login transactions from the authenticated session store or give them a dedicated quota and short TTL (e.g., 3–5 minutes) instead of inheriting the 30-minute `IDLE_TIMEOUT_MILLIS`.
-- [ ] Align `KBFF_LOGIN_BINDING` cookie `Max-Age` with the shorter login-flow TTL.
-- [ ] Map session/login storage capacity exhaustion to `503 Service Unavailable` with a generic error body instead of letting `IllegalStateException` bubble to `500`.
-- [ ] Avoid running an O(n) expiry scan under the global `writeLock` on every `write()` (including `lastAccessedAt` updates).
-- [ ] Document host/edge rate-limiting recommendations for `/bff/login`.
+- [x] Separate login transactions from the authenticated session store or give them a dedicated quota and short TTL (e.g., 3–5 minutes) instead of inheriting the 30-minute `IDLE_TIMEOUT_MILLIS`.
+- [x] Align `KBFF_LOGIN_BINDING` cookie `Max-Age` with the shorter login-flow TTL.
+- [x] Map session/login storage capacity exhaustion to `503 Service Unavailable` with a generic error body instead of letting `IllegalStateException` bubble to `500`.
+- [x] Avoid running an O(n) expiry scan under the global `writeLock` on every `write()` (including `lastAccessedAt` updates).
+- [x] Document host/edge rate-limiting recommendations for `/bff/login`.
 
 #### Test updates
-- [ ] Confirm repeated anonymous `/bff/login` requests cannot starve authenticated session creation.
-- [ ] Confirm capacity exhaustion returns `503 Service Unavailable` with a generic body.
-- [ ] Confirm login transactions expire after the short login-flow TTL.
+- [x] Confirm repeated anonymous `/bff/login` requests cannot starve authenticated session creation.
+- [x] Confirm capacity exhaustion returns `503 Service Unavailable` with a generic body.
+- [x] Confirm login transactions expire after the short login-flow TTL.
 
 #### Done criteria
-- [ ] Anonymous login traffic cannot evict or block authenticated sessions, and capacity exhaustion fails cleanly with `503`.
+- [x] Anonymous login traffic cannot evict or block authenticated sessions, and capacity exhaustion fails cleanly with `503`.
 
 ### Workstream 4: Logout `id_token_hint` Exposure & Redirect Validation (High)
 
