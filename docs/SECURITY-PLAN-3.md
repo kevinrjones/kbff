@@ -346,21 +346,21 @@ Dependencies:
 ### Workstream 16: Relative Login Redirects (Medium)
 
 #### Objective
-- [ ] Prevent host-header injection when redirecting unauthenticated users to a relative `loginPath`.
+- [x] Prevent host-header injection when redirecting unauthenticated users to a relative `loginPath`.
 
 #### Affected files
-- [ ] `presentation/auth/KbffOidcAuthenticationProvider.kt` (`resolveLoginPath()` and unused `parseHostAndPort()`).
-- [ ] `KbffOidcAuthenticationProviderTest.kt`.
+- [x] `presentation/auth/KbffOidcAuthenticationProvider.kt` (`resolveLoginPath()` and unused `parseHostAndPort()`).
+- [x] `KbffOidcAuthenticationProviderTest.kt`.
 
 #### Implementation steps
-- [ ] Redirect to a relative path for relative `loginPath` values instead of constructing an absolute URL from `request.origin.scheme`, `request.host()`, and `request.port()`.
-- [ ] Remove the unused `parseHostAndPort()` helper (lines 284–296).
+- [x] Redirect to a relative path for relative `loginPath` values instead of constructing an absolute URL from `request.origin.scheme`, `request.host()`, and `request.port()`.
+- [x] Remove the unused `parseHostAndPort()` helper (lines 284–296).
 
 #### Test updates
-- [ ] Send a forged `Host` header in `KbffOidcAuthenticationProviderTest` and assert the redirect `Location` stays relative.
+- [x] Send a forged `Host` header in `KbffOidcAuthenticationProviderTest` and assert the redirect `Location` stays relative.
 
 #### Done criteria
-- [ ] Relative `loginPath` challenges never reflect untrusted `Host` / forwarded headers.
+- [x] Relative `loginPath` challenges never reflect untrusted `Host` / forwarded headers.
 
 ### Workstream 17: Fail-Closed Callback on Missing Access Token (Medium)
 

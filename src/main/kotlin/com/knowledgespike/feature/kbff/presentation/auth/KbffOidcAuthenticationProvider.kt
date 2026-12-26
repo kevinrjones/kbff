@@ -140,9 +140,19 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
                 returnUrl = returnUrl,
                 callbackPath = callbackPath
             )
-            val redirectPath = URLBuilder(resolveLoginPath()).apply {
-                parameters.append(returnUrlParameterName, safeReturnUrl)
-            }.buildString()
+            val resolvedLoginPath = resolveLoginPath()
+            val parsed = runCatching { URI(resolvedLoginPath) }.getOrNull()
+            val redirectPath = if (parsed != null && !parsed.isAbsolute) {
+                val separator = if ('?' in resolvedLoginPath) "&" else "?"
+                val encodedParam = Parameters.build {
+                    append(returnUrlParameterName, safeReturnUrl)
+                }.formUrlEncode()
+                "$resolvedLoginPath$separator$encodedParam"
+            } else {
+                URLBuilder(resolvedLoginPath).apply {
+                    parameters.append(returnUrlParameterName, safeReturnUrl)
+                }.buildString()
+            }
             respondRedirect(redirectPath)
         }
 
@@ -252,13 +262,7 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
                     port = localPort
                 }.buildString()
             } else {
-                // For relative paths, prepend the current request's scheme, host, and port
-                return URLBuilder().apply {
-                    protocol = URLProtocol.createOrDefault(localScheme)
-                    host = localHost
-                    port = localPort
-                    encodedPath = loginPath
-                }.buildString()
+                return loginPath
             }
         }
 
@@ -269,30 +273,6 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
          */
         private fun ApplicationCall.buildCurrentRequestUrl(): String {
             return request.uri
-        }
-
-        /**
-         * Parses a host header string to extract the host and port.
-         * The method attempts to parse the host header using URI parsing rules.
-         * If parsing fails, it attempts a fallback by manually splitting the host and port.
-         *
-         * @param hostHeader The host header string to parse. Can be null or blank.
-         * @return A pair containing the host and port. The host is returned as a string and the port as an integer.
-         *         If the port is not specified, it returns null for the port.
-         *         If the host header is invalid or blank, it returns a pair of nulls.
-         */
-        private fun parseHostAndPort(hostHeader: String?): Pair<String?, Int?> {
-            if (hostHeader.isNullOrBlank()) {
-                return null to null
-            }
-
-            return runCatching {
-                val uri = URI("http://$hostHeader")
-                uri.host to if (uri.port == -1) null else uri.port
-            }.getOrElse {
-                hostHeader.substringBefore(':').takeIf { it.isNotBlank() } to
-                    hostHeader.substringAfter(':', "").toIntOrNull()
-            }
         }
 
         /**

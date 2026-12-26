@@ -151,7 +151,7 @@ class KbffOidcAuthenticationProviderTest {
     }
     
     @Test
-    fun `redirect includes non-standard port for relative login path`() = testApplication {
+    fun `redirect stays relative and ignores forged Host header for relative login path`() = testApplication {
         application {
             install(Authentication) {
                 kbffOidc("kbff") {
@@ -174,15 +174,12 @@ class KbffOidcAuthenticationProviderTest {
             followRedirects = false
         }
         val response = client.get("/user") {
-            header(HttpHeaders.Host, "localhost:44410")
+            header(HttpHeaders.Host, "evil.example.com:44410")
         }
 
         assertEquals(HttpStatusCode.Found, response.status)
         val location = response.headers[HttpHeaders.Location]
-        assertEquals(
-            "http://localhost:44410/bff/login?returnUrl=%2Fuser",
-            location
-        )
+        assertEquals("/bff/login?returnUrl=%2Fuser", location)
     }
 
     @Test
