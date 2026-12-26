@@ -587,4 +587,149 @@ class OidcServiceTest {
 
         expectThat(seenHeaders).containsExactly(expectedHeader, expectedHeader)
     }
+
+    @Test
+    fun `PAR uses CLIENT_SECRET_POST when configured`(): Unit = runBlocking {
+        var authHeader: String? = "unexpected"
+        var bodyText = ""
+        val mockEngine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(
+                    metadataWithParResponse,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/par" -> {
+                    authHeader = request.headers[HttpHeaders.Authorization]
+                    bodyText = request.body.toByteArray().decodeToString()
+                    respond(
+                        """{"request_uri":"urn:ietf:params:oauth:request_uri:post-test","expires_in":90}""",
+                        HttpStatusCode.Created,
+                        headersOf(HttpHeaders.ContentType, "application/json")
+                    )
+                }
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        }
+        val config = KbffConfiguration().apply {
+            oidc {
+                authority = "https://auth.example.com"
+                clientId = "test-client"
+                clientSecret = "post-secret"
+                clientAuthenticationMethod = OidcClientAuthenticationMethod.CLIENT_SECRET_POST
+                redirectUri = "https://app.example.com/callback"
+            }
+        }
+        val service = OidcService(HttpClient(mockEngine), config)
+
+        val result = service.getAuthorizationUrl("state123", "nonce456", "challenge789")
+        assertTrue(result is Either.Right<*>)
+        expectThat(authHeader).isNull()
+        val parsed = bodyText.parseUrlEncodedParameters()
+        expectThat(parsed["client_id"]).isEqualTo("test-client")
+        expectThat(parsed["client_secret"]).isEqualTo("post-secret")
+    }
+
+    @Test
+    fun `PAR uses NONE client authentication without Basic header or secret`(): Unit = runBlocking {
+        var authHeader: String? = "unexpected"
+        var bodyText = ""
+        val mockEngine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(
+                    metadataWithParResponse,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/par" -> {
+                    authHeader = request.headers[HttpHeaders.Authorization]
+                    bodyText = request.body.toByteArray().decodeToString()
+                    respond(
+                        """{"request_uri":"urn:ietf:params:oauth:request_uri:none-test","expires_in":90}""",
+                        HttpStatusCode.Created,
+                        headersOf(HttpHeaders.ContentType, "application/json")
+                    )
+                }
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        }
+        val config = KbffConfiguration().apply {
+            oidc {
+                authority = "https://auth.example.com"
+                clientId = "test-client"
+                clientSecret = "should-not-be-sent"
+                clientAuthenticationMethod = OidcClientAuthenticationMethod.NONE
+                redirectUri = "https://app.example.com/callback"
+            }
+        }
+        val service = OidcService(HttpClient(mockEngine), config)
+
+        val result = service.getAuthorizationUrl("state123", "nonce456", "challenge789")
+        assertTrue(result is Either.Right<*>)
+        expectThat(authHeader).isNull()
+        val parsed = bodyText.parseUrlEncodedParameters()
+        expectThat(parsed["client_id"]).isEqualTo("test-client")
+        expectThat(parsed["client_secret"]).isNull()
+    }
+
+    @Test
+    fun `PAR fails closed on non-2xx response instead of downgrading`(): Unit = runBlocking {
+        val service = createService(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(
+                    metadataWithParResponse,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/par" -> respondError(HttpStatusCode.BadGateway)
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        })
+
+        val result = service.getAuthorizationUrl("state123", "nonce456", "challenge789")
+        assertTrue(result is Either.Left<*>)
+    }
+
+    @Test
+    fun `PAR rejects blank and malformed request_uri values`(): Unit = runBlocking {
+        val invalidValues = listOf("", "   ", "not a uri", "no-scheme-only")
+        for (invalid in invalidValues) {
+            val service = createService(MockEngine { request ->
+                when (request.url.encodedPath) {
+                    "/.well-known/openid-configuration" -> respond(
+                        metadataWithParResponse,
+                        HttpStatusCode.OK,
+                        headersOf(HttpHeaders.ContentType, "application/json")
+                    )
+                    "/connect/par" -> respond(
+                        buildJsonObject { put("request_uri", invalid) }.toString(),
+                        HttpStatusCode.Created,
+                        headersOf(HttpHeaders.ContentType, "application/json")
+                    )
+                    else -> respondError(HttpStatusCode.NotFound)
+                }
+            })
+
+            val result = service.getAuthorizationUrl("state123", "nonce456", "challenge789")
+            assertTrue(result is Either.Left<*>, "Expected PAR to reject request_uri='$invalid'")
+        }
+    }
+
+    @Test
+    fun `PAR propagates coroutine cancellation`(): Unit = runBlocking {
+        val service = createService(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(
+                    metadataWithParResponse,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/par" -> throw kotlinx.coroutines.CancellationException("cancelled")
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        })
+
+        val caught = runCatching { service.getAuthorizationUrl("state123", "nonce456", "challenge789") }.exceptionOrNull()
+        expectThat(caught).isA<kotlinx.coroutines.CancellationException>()
+    }
 }

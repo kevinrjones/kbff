@@ -30,26 +30,26 @@ Dependencies:
 ### Workstream 1: PAR Client Authentication & Fail-Closed Behavior (High)
 
 #### Objective
-- [ ] Ensure Pushed Authorization Requests (PAR) honor the configured client authentication method, propagate coroutine cancellation, validate returned `request_uri` values, and fail closed instead of silently downgrading to browser-visible authorization parameters.
+- [x] Ensure Pushed Authorization Requests (PAR) honor the configured client authentication method, propagate coroutine cancellation, validate returned `request_uri` values, and fail closed instead of silently downgrading to browser-visible authorization parameters.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt` (`createPushedAuthorizationRequest()` and `getAuthorizationUrl()`).
-- [ ] `OidcServiceTest.kt`.
+- [x] `domain/service/OidcService.kt` (`createPushedAuthorizationRequest()` and `getAuthorizationUrl()`).
+- [x] `OidcServiceTest.kt`.
 
 #### Implementation steps
-- [ ] Reuse `resolveTokenAuthMethod(metadata)` and the shared RFC 6749 §2.3.1 credential encoding inside `createPushedAuthorizationRequest()` instead of always sending HTTP Basic auth when `clientSecret` is non-blank.
-- [ ] Rethrow `CancellationException` instead of swallowing it in `catch (_: Exception)`.
-- [ ] Fail closed when provider metadata requires PAR (e.g., `require_pushed_authorization_requests`) or when an explicit PAR call fails unexpectedly, rather than silently falling back to a standard authorization redirect URL.
-- [ ] Validate that `pushedRequestUri` is non-blank and well-formed before appending it to the authorization URL.
+- [x] Reuse `resolveTokenAuthMethod(metadata)` and the shared RFC 6749 §2.3.1 credential encoding inside `createPushedAuthorizationRequest()` instead of always sending HTTP Basic auth when `clientSecret` is non-blank.
+- [x] Rethrow `CancellationException` instead of swallowing it in `catch (_: Exception)`.
+- [x] Fail closed when provider metadata requires PAR (e.g., `require_pushed_authorization_requests`) or when an explicit PAR call fails unexpectedly, rather than silently falling back to a standard authorization redirect URL.
+- [x] Validate that `pushedRequestUri` is non-blank and well-formed before appending it to the authorization URL.
 
 #### Test updates
-- [ ] Test PAR with `CLIENT_SECRET_POST` and `NONE` client authentication methods.
-- [ ] Test PAR non-2xx responses and verify fail-closed behavior when downgrade is disallowed.
-- [ ] Test coroutine cancellation propagation during PAR.
-- [ ] Test blank and malformed `request_uri` responses from the PAR endpoint.
+- [x] Test PAR with `CLIENT_SECRET_POST` and `NONE` client authentication methods.
+- [x] Test PAR non-2xx responses and verify fail-closed behavior when downgrade is disallowed.
+- [x] Test coroutine cancellation propagation during PAR.
+- [x] Test blank and malformed `request_uri` responses from the PAR endpoint.
 
 #### Done criteria
-- [ ] PAR honors `configuration.oidc.clientAuthenticationMethod`, validates `request_uri`, propagates cancellation, and never silently downgrades when PAR is required or fails unexpectedly.
+- [x] PAR honors `configuration.oidc.clientAuthenticationMethod`, validates `request_uri`, propagates cancellation, and never silently downgrades when PAR is required or fails unexpectedly.
 
 ### Workstream 2: Bounded OIDC Responses & Timeouts (High)
 

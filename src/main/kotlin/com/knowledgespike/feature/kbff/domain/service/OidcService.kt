@@ -88,7 +88,12 @@ class OidcService(
             is Either.Right -> metadataResult.value
         }
         val oidc = configuration.oidc
-        val pushedRequestUri = createPushedAuthorizationRequest(metadata, state, nonce, codeChallenge)
+        val pushedRequestUri = when (
+            val parResult = createPushedAuthorizationRequest(metadata, state, nonce, codeChallenge)
+        ) {
+            is Either.Left -> return parResult.value.left()
+            is Either.Right -> parResult.value
+        }
 
         if (pushedRequestUri != null) {
             return URLBuilder(metadata.authorizationEndpointURI.toString()).apply {
@@ -549,8 +554,18 @@ class OidcService(
         state: String,
         nonce: String,
         codeChallenge: String
-    ): String? {
-        val pushedAuthorizationRequestEndpoint = metadata.pushedAuthorizationRequestEndpointURI ?: return null
+    ): Either<OidcFlowError, String?> {
+        val requiresPar = metadata.requiresPushedAuthorizationRequests()
+        val pushedAuthorizationRequestEndpoint = metadata.pushedAuthorizationRequestEndpointURI
+            ?: return if (requiresPar) {
+                ValidationError("Provider requires PAR but metadata does not declare a PAR endpoint").left()
+            } else {
+                null.right()
+            }
+        val authMethod = when (val result = resolveTokenAuthMethod(metadata)) {
+            is Either.Left -> return result.value.left()
+            is Either.Right -> result.value
+        }
         val oidc = configuration.oidc
 
         return try {
@@ -570,9 +585,12 @@ class OidcService(
                         append("scope", oidc.scopes.joinToString(" "))
                         append("code_challenge", codeChallenge)
                         append("code_challenge_method", "S256")
+                        if (authMethod == TokenAuthMethod.CLIENT_SECRET_POST) {
+                            append("client_secret", oidc.clientSecret)
+                        }
                     }.formUrlEncode()
                 )
-                if (oidc.clientSecret.isNotBlank()) {
+                if (authMethod == TokenAuthMethod.CLIENT_SECRET_BASIC) {
                     headers.append(
                         HttpHeaders.Authorization,
                         buildBasicAuthHeader(oidc.clientId, oidc.clientSecret)
@@ -582,17 +600,36 @@ class OidcService(
 
             if (!response.status.isSuccess()) {
                 logger.warn("PAR endpoint returned non-success status: {}", response.status)
-                return null
+                return NetworkError("PAR endpoint returned a non-success status").left()
             }
 
             val body = response.bodyAsText()
-
-            val json = Json.parseToJsonElement(body).jsonObject
-            json["request_uri"]?.jsonPrimitive?.contentOrNull
-        } catch (_: Exception) {
-            logger.warn("Failed to create PAR request; using the standard authorization request")
-            null
+            val json = when (val parsed = parseJson(body)) {
+                is Either.Left -> return parsed.value.left()
+                is Either.Right -> parsed.value
+            }
+            val requestUri = json["request_uri"]?.jsonPrimitive?.contentOrNull
+            if (!isValidPushedRequestUri(requestUri)) {
+                logger.warn("PAR endpoint returned a blank or malformed request_uri")
+                return ValidationError("PAR endpoint returned an invalid request_uri").left()
+            }
+            requestUri.right()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: IOException) {
+            logger.warn("PAR endpoint request failed due to a network error: {}", error::class.simpleName)
+            NetworkError("PAR request network failure").left()
+        } catch (error: Exception) {
+            logger.warn("Failed to create PAR request: {}", error::class.simpleName)
+            ValidationError("Failed to create PAR request").left()
         }
+    }
+
+    private fun isValidPushedRequestUri(value: String?): Boolean {
+        if (value.isNullOrBlank()) return false
+        if (value.any { it.isWhitespace() || it.isISOControl() }) return false
+        val uri = runCatching { URI.create(value) }.getOrNull() ?: return false
+        return !uri.scheme.isNullOrBlank()
     }
 
     private fun buildBasicAuthHeader(clientId: String, clientSecret: String): String {
