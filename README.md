@@ -86,10 +86,11 @@ fun Application.module() {
     val oidcService by inject<OidcService>()
     val httpClient by inject<HttpClient>()
     val kbffSessionStorage = InMemoryKbffSessionStorage()
+    val sessionCookieName = if (kbffConfig.isProduction) "__Host-BFF_SESSION" else "BFF_SESSION"
 
     // 2. Setup Sessions (Required)
     install(Sessions) {
-        cookie<KbffSession>("BFF_SESSION", kbffSessionStorage) {
+        cookie<KbffSession>(sessionCookieName, kbffSessionStorage) {
             cookie.path = "/"
             cookie.httpOnly = true
             cookie.secure = kbffConfig.isProduction
@@ -121,6 +122,8 @@ fun Application.module() {
 ```
 
 `KbffAuthRoutes` and `kbffOidc` require server-side session storage. Do not configure `cookie<KbffSession>` without a storage argument. A value-based cookie stores the session payload in the browser. That payload can include tokens and claims. The built-in login route and authentication provider reject value-based sessions.
+
+In production, use the `__Host-BFF_SESSION` cookie name with `Secure`, `Path=/`, and no `Domain` attribute. The `__Host-` prefix prevents sibling subdomains from setting a parent-domain session cookie. When migrating from `BFF_SESSION`, expire the old cookie using its original path and domain attributes; do not keep accepting it alongside the prefixed cookie.
 
 `InMemoryKbffSessionStorage` is for local development and tests. Use a durable, shared `KbffSessionStorage` implementation in production, especially when you run more than one application instance. Pass the same storage instance to the session cookie and `kbffAuthRoutes`.
 
@@ -167,13 +170,26 @@ window.location.assign(redirectUrl);
 
 Replace `X-CSRF` if you configured another header name. The JSON response has a `redirectUrl` field. If the provider has no logout endpoint, this field is `/` and only the local session is cleared. The URL may contain an ID-token hint. Do not log or store it. The response uses `Cache-Control: no-store`. If provider logout setup fails, KBFF still clears the local session and returns an error; a CSRF failure does not clear the session.
 
-Proxy `GET` and `HEAD` requests are allowed by default. `OPTIONS` is rejected unless the endpoint lists it in `safeMethods`. Set `safeMethods = emptySet()` to disable `GET` and `HEAD`. A custom `safeMethods` set replaces the defaults, so include `GET` and `HEAD` if you enable another safe method and still need them.
-Safe methods do not require the CSRF header. Confirm that each downstream `GET`, `HEAD`, and `OPTIONS` operation is read-only before exposing its endpoint through the BFF. Existing serialized endpoint configurations that omit `safeMethods` now allow `GET` and `HEAD`; explicit method sets are unchanged.
+Proxy endpoints allow `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and `OPTIONS` by default, but safe methods also need to be listed in `safeMethods` (which defaults to `GET` and `HEAD`). `TRACE`, `CONNECT`, and unlisted methods are rejected. Set `allowedMethods` on an endpoint to restrict the methods it can forward; set `safeMethods = emptySet()` to disable safe methods. Safe methods do not require the CSRF header. Confirm that each downstream `GET`, `HEAD`, and `OPTIONS` operation is read-only before exposing it through the BFF.
+
+The proxy checks the HTTP method. It does not check the user's role or permission for each downstream resource. The downstream service must enforce resource authorization.
+
+Proxy request bodies are limited to 1 MiB by default with `proxy { maxRequestBytes = ... }`. Oversized fixed-length and streamed bodies are rejected with `413`; accepted bodies are buffered up to this limit before they are forwarded. Account for the configured limit multiplied by `maxConcurrentRequests` when sizing memory.
+
+Refresh result coordination is local to one route installation. In a multi-instance deployment with rotating refresh tokens, use affinity or a shared, atomic refresh mechanism. A shared session store alone does not coordinate refresh requests.
 
 ### OIDC Token Validation
 The first login succeeds only when the token response contains a valid ID token. KBFF checks the token signature, expiry, issuer against the configured `authority`, client audience, and the nonce stored for that login. A missing or invalid ID token, or a missing login nonce, stops the login. KBFF does not store tokens from that failed response in the session.
 
-OIDC discovery and every configured provider endpoint must use HTTPS and the same origin as `authority`, unless the origin is listed in `allowedEndpointOrigins`. In non-production mode, explicitly allowed loopback HTTP origins are accepted for local testing. KBFF does not follow redirects for discovery, token, UserInfo, or JWKS requests. The JWKS response limit is 1 MiB.
+OIDC discovery and every configured provider endpoint must use HTTPS and the same origin as `authority`, unless the origin is listed in `allowedEndpointOrigins`. In non-production mode, explicitly allowed loopback HTTP origins are accepted for local testing. KBFF does not follow redirects for discovery, token, UserInfo, or JWKS requests. OIDC responses and JWKS responses are limited to 1 MiB. The default total request deadline is 10 seconds; connection and inactivity timeouts are 5 seconds.
+
+When a session has UserInfo claims, token refresh replaces them with current claims from the provider. Refresh fails if the UserInfo endpoint is unavailable or returns another subject. Applications that authorize local routes from UserInfo roles should test this behavior with their provider.
+
+`sslCertificatePath` adds trust anchors to the separate JWKS HTTPS connection. It does not configure the Ktor `HttpClient` engine supplied by the host. Configure that engine to use the intended trust anchors and keep hostname verification enabled for discovery, token, PAR, and UserInfo requests. A permissive host engine can expose client credentials and tokens even when `sslCertificatePath` is set.
+
+Login transaction and callback/logout binding state is process-local. In a multi-instance deployment, use session affinity for the full login flow. A shared authenticated-session store alone does not share the binding revocation state.
+
+The built-in login transaction store holds up to 1,000 transactions for up to five minutes. It returns `503` when full. Apply a rate limit to login starts at the host or ingress, and monitor capacity errors. The library does not enforce a per-client rate limit.
 
 Add only exact origins to `allowedEndpointOrigins`, for example `https://keys.example.net` or `https://login.example.net:8443`. Do not add a path or a wildcard. Keep this list as short as possible.
 

@@ -1,3 +1,13 @@
+### Security Remediation Work (In Progress)
+
+- **Date:** 2026-12-26
+- **What shipped:** Added revocation fences to the in-memory session store, isolated proxied XML and active content, documented the production `__Host-BFF_SESSION` cookie, refreshed UserInfo claims on token refresh, streamed bounded OIDC responses, added OIDC deadlines, added proxy method and upload limits, secured upstream redirects, serialized local login callback/logout commits, and upgraded Logback to `1.6.10`.
+- **Key decisions:** The in-memory store keeps bounded revocation tombstones and rejects unknown session writes during overflow. OIDC responses are read inside a streaming Ktor response scope. Accepted proxy uploads are buffered only up to the configured cap. Login binding and refresh result coordination are process-local.
+- **Gotchas:** Custom `KbffSessionStorage` implementations must prevent stale writes after invalidation. Multi-instance deployments need affinity for the login flow and shared stores with atomic invalidation/consumption. `sslCertificatePath` applies to JWKS only; the host must configure the supplied Ktor engine. Browsers, hosts, ingress rate limits, and production stores were not available for verification.
+- **Test coverage:** Full `./gradlew test` passes. Tests cover revoked-ID writes and bounded tombstones, callback/logout ordering, refreshed UserInfo roles and identity mismatch, streamed OIDC response limits, provider and JWKS deadlines, XML isolation headers, redirect backslashes, method rejection, request-size limits, and HTTPS validation reasons.
+- **Complexity:** `lizard -l kotlin src/main/kotlin/com/knowledgespike/feature/kbff` completed with no warnings. No further complexity refactor was required.
+- **Status:** Workstreams 1–15 have code or documentation progress. Browser, host, shared-store, ingress, and multi-instance release checks remain open. No files were staged or committed.
+
 ### Complete KBFF User Guide
 
 - **Date completed:** 2026-12-25 09:17 local
