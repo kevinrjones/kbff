@@ -34,6 +34,7 @@ import io.ktor.http.*
 import io.ktor.utils.io.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
 import org.slf4j.LoggerFactory
 import java.io.ByteArrayOutputStream
@@ -44,6 +45,12 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.util.*
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSocketFactory
 import kotlin.time.Duration.Companion.milliseconds
@@ -53,6 +60,12 @@ class OidcService(
     private val configuration: KbffConfiguration
 ) {
     private val logger = LoggerFactory.getLogger(OidcService::class.java)
+
+    private data class BoundedOidcResponse(
+        val status: HttpStatusCode,
+        val headers: Headers,
+        val body: String
+    )
 
     private val customSslSocketFactory: SSLSocketFactory?
 
@@ -68,6 +81,7 @@ class OidcService(
 
     private val secureRandom = SecureRandom()
     private val oidcHttpClient = HttpClient(httpClient.engine) {
+        install(HttpTimeout)
         followRedirects = false
     }
     private data class CachedMetadata(
@@ -223,31 +237,55 @@ class OidcService(
         }
         logRetrievedTokens("token refresh")
         val replacementIdToken = json["id_token"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
-        val replacementClaims = if (replacementIdToken == null) {
-            session?.claims.orEmpty()
-        } else {
-            val validatedClaims = when (
-                val validationResult = parseAndValidateIdToken(
-                    replacementIdToken,
-                    session?.nonce,
-                    requireNonce = false
-                )
-            ) {
-                is Either.Left -> return validationResult.value.left()
-                is Either.Right -> validationResult.value
-            }
-            if (session != null && !sameIdentity(session.claims, validatedClaims)) {
-                return ValidationError("Refreshed ID token identity did not match the existing session").left()
-            }
-            validatedClaims
+        val replacementClaims = when (val result = refreshedIdentityClaims(session, replacementIdToken)) {
+            is Either.Left -> return result.value.left()
+            is Either.Right -> result.value
+        }
+        val refreshedUserInfoClaims = when (
+            val result = refreshedUserInfoClaims(session, json, replacementClaims)
+        ) {
+            is Either.Left -> return result.value.left()
+            is Either.Right -> result.value
         }
         return mapJsonToSession(
             json = json,
             existingSession = session,
             idToken = replacementIdToken ?: session?.idToken,
             claims = replacementClaims,
+            userInfoClaims = refreshedUserInfoClaims,
             fallbackRefreshToken = session?.refreshToken ?: refreshToken
         ).right()
+    }
+
+    private suspend fun refreshedIdentityClaims(
+        session: KbffSession?,
+        replacementIdToken: String?
+    ): Either<OidcFlowError, List<KbffClaim>> {
+        if (replacementIdToken == null) return session?.claims.orEmpty().right()
+        val claims = when (
+            val result = parseAndValidateIdToken(replacementIdToken, session?.nonce, requireNonce = false)
+        ) {
+            is Either.Left -> return result.value.left()
+            is Either.Right -> result.value
+        }
+        if (session != null && !sameIdentity(session.claims, claims)) {
+            return ValidationError("Refreshed ID token identity did not match the existing session").left()
+        }
+        return claims.right()
+    }
+
+    private suspend fun refreshedUserInfoClaims(
+        session: KbffSession?,
+        tokenResponse: JsonObject,
+        identityClaims: List<KbffClaim>
+    ): Either<OidcFlowError, List<KbffClaim>> {
+        if (session == null || session.userInfoClaims.isEmpty()) return emptyList<KbffClaim>().right()
+        val expectedSubject = identityClaims.singleOrNull { it.type == "sub" }?.value
+            ?.takeIf(String::isNotBlank)
+            ?: return ValidationError("Existing session did not contain a validated subject").left()
+        val accessToken = tokenResponse["access_token"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
+            ?: return InvalidTokenResponseError("Token refresh response did not contain an access token").left()
+        return getUserInfoClaims(accessToken, expectedSubject, requireEndpoint = true)
     }
 
     private fun logRetrievedTokens(flow: String) {
@@ -289,6 +327,7 @@ class OidcService(
         existingSession: KbffSession?,
         idToken: String?,
         claims: List<KbffClaim>,
+        userInfoClaims: List<KbffClaim> = existingSession?.userInfoClaims.orEmpty(),
         fallbackRefreshToken: String? = null
     ): KbffSession {
         val accessToken = json["access_token"]?.jsonPrimitive?.content
@@ -303,38 +342,47 @@ class OidcService(
             idToken = idToken,
             refreshToken = refreshToken,
             expiresAt = System.currentTimeMillis() + (expiresIn * 1000),
-            claims = claims
+            claims = claims,
+            userInfoClaims = userInfoClaims
         )
     }
 
     suspend fun getUserInfoClaims(
         accessToken: String,
-        expectedSubject: String? = null
+        expectedSubject: String? = null,
+        requireEndpoint: Boolean = false
     ): Either<OidcFlowError, List<KbffClaim>> {
         val metadata = when (val metadataResult = getProviderMetadata()) {
             is Either.Left -> return metadataResult.value.left()
             is Either.Right -> metadataResult.value
         }
-        val userInfoUrl = metadata.userInfoEndpointURI?.toString() ?: return emptyList<KbffClaim>().right()
+        val userInfoUrl = metadata.userInfoEndpointURI?.toString()
+            ?: return if (requireEndpoint) {
+                ValidationError("OIDC metadata did not declare a UserInfo endpoint").left()
+            } else {
+                emptyList<KbffClaim>().right()
+            }
 
         logger.debug("Fetching OIDC UserInfo claims")
 
         return try {
-            val response = oidcHttpClient.get(userInfoUrl) {
+            val response = executeBounded(
+                oidcHttpClient.prepareGet(userInfoUrl) {
                 timeout {
                     connectTimeoutMillis = configuration.oidc.connectTimeoutMillis
                     socketTimeoutMillis = configuration.oidc.socketTimeoutMillis
+                    requestTimeoutMillis = configuration.oidc.requestTimeoutMillis
                 }
                 bearerAuth(accessToken)
-            }
+                }
+            )
 
             if (response.status != HttpStatusCode.OK) {
                 logger.warn("User info request failed with status {}", response.status)
                 return NetworkError("UserInfo endpoint returned a non-success status").left()
             }
 
-            val body = readBodyBounded(response)
-            val json = when (val parsed = parseJson(body)) {
+            val json = when (val parsed = parseJson(response.body)) {
                 is Either.Left -> return parsed.value.left()
                 is Either.Right -> parsed.value
             }
@@ -411,43 +459,47 @@ class OidcService(
     }
 
     private suspend fun getProviderMetadata(): Either<OidcFlowError, OIDCProviderMetadata> {
-        val now = System.currentTimeMillis()
-        metadataCache?.takeIf { now - it.fetchedAt <= metadataTtlMillis }?.let { return it.metadata.right() }
+        return withTimeoutOrNull(configuration.oidc.requestTimeoutMillis) {
+            val now = System.currentTimeMillis()
+            metadataCache?.takeIf { now - it.fetchedAt <= metadataTtlMillis }
+                ?.let { return@withTimeoutOrNull it.metadata.right() }
 
-        return metadataMutex.withLock {
-            val lockedNow = System.currentTimeMillis()
-            metadataCache?.takeIf { lockedNow - it.fetchedAt <= metadataTtlMillis }?.let { return@withLock it.metadata.right() }
+            metadataMutex.withLock {
+                val lockedNow = System.currentTimeMillis()
+                metadataCache?.takeIf { lockedNow - it.fetchedAt <= metadataTtlMillis }
+                    ?.let { return@withLock it.metadata.right() }
 
-            val discoveryUri = resolveDiscoveryUri()
-                ?: return@withLock ValidationError("OIDC discovery URL is outside the configured trust policy").left()
-            var lastError: Exception? = null
+                val discoveryUri = resolveDiscoveryUri()
+                    ?: return@withLock ValidationError("OIDC discovery URL is outside the configured trust policy").left()
+                var lastError: Exception? = null
 
-            repeat(3) { attempt ->
-                val discovered = try {
-                    fetchProviderMetadata(discoveryUri)
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    logger.warn("OIDC discovery request failed on attempt {}", attempt + 1)
-                    lastError = error
-                    if (attempt < 2) kotlinx.coroutines.delay((1000L * (attempt + 1)).milliseconds)
-                    return@repeat
-                }
+                repeat(3) { attempt ->
+                    val discovered = try {
+                        fetchProviderMetadata(discoveryUri)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        logger.warn("OIDC discovery request failed on attempt {}", attempt + 1)
+                        lastError = error
+                        if (attempt < 2) kotlinx.coroutines.delay((1000L * (attempt + 1)).milliseconds)
+                        return@repeat
+                    }
 
-                when (val validationResult = validateProviderMetadata(discovered)) {
-                    is Either.Left -> return@withLock validationResult.value.left()
-                    is Either.Right -> {
-                        metadataCache = CachedMetadata(
-                            metadata = validationResult.value,
-                            fetchedAt = System.currentTimeMillis()
-                        )
-                        return@withLock validationResult.value.right()
+                    when (val validationResult = validateProviderMetadata(discovered)) {
+                        is Either.Left -> return@withLock validationResult.value.left()
+                        is Either.Right -> {
+                            metadataCache = CachedMetadata(
+                                metadata = validationResult.value,
+                                fetchedAt = System.currentTimeMillis()
+                            )
+                            return@withLock validationResult.value.right()
+                        }
                     }
                 }
-            }
 
-            metadataFetchError(lastError)
-        }
+                metadataFetchError(lastError)
+            }
+        } ?: NetworkError("OIDC discovery exceeded its total deadline").left()
     }
 
     private fun resolveDiscoveryUri(): String? {
@@ -461,18 +513,20 @@ class OidcService(
 
     private suspend fun fetchProviderMetadata(discoveryUri: String): OIDCProviderMetadata {
         logger.debug("Requesting OIDC discovery metadata")
-        val response = oidcHttpClient.get(discoveryUri) {
-            timeout {
-                connectTimeoutMillis = configuration.oidc.connectTimeoutMillis
-                socketTimeoutMillis = configuration.oidc.socketTimeoutMillis
+        val response = executeBounded(
+            oidcHttpClient.prepareGet(discoveryUri) {
+                timeout {
+                    connectTimeoutMillis = configuration.oidc.connectTimeoutMillis
+                    socketTimeoutMillis = configuration.oidc.socketTimeoutMillis
+                    requestTimeoutMillis = configuration.oidc.requestTimeoutMillis
+                }
             }
-        }
+        )
         if (response.status != HttpStatusCode.OK) {
             throw IOException("OIDC discovery returned a non-success status")
         }
-        val body = readBodyBounded(response)
-        if (body.isBlank()) throw ParseException("OIDC metadata response was empty")
-        return OIDCProviderMetadata.parse(body)
+        if (response.body.isBlank()) throw ParseException("OIDC metadata response was empty")
+        return OIDCProviderMetadata.parse(response.body)
     }
 
     private fun validateProviderMetadata(
@@ -526,10 +580,11 @@ class OidcService(
     ): Either<OidcFlowError, Pair<TokenResponse, String>> {
         val oidc = configuration.oidc
         val response = try {
-            oidcHttpClient.post(tokenUrl) {
+            executeBounded(oidcHttpClient.preparePost(tokenUrl) {
                 timeout {
                     connectTimeoutMillis = oidc.connectTimeoutMillis
                     socketTimeoutMillis = oidc.socketTimeoutMillis
+                    requestTimeoutMillis = oidc.requestTimeoutMillis
                 }
                 contentType(ContentType.Application.FormUrlEncoded)
                 setBody(
@@ -551,17 +606,10 @@ class OidcService(
                         }
                     }.formUrlEncode()
                 )
-            }
+            })
         } catch (_: IOException) {
             logger.warn("OIDC token endpoint request failed due to a network error")
             return NetworkError("Token request network failure").left()
-        }
-
-        val body = try {
-            readBodyBounded(response)
-        } catch (_: IOException) {
-            logger.warn("OIDC token response exceeded size limit or failed to read")
-            return InvalidTokenResponseError("Token response could not be read safely").left()
         }
         val tokenResponse = try {
             TokenResponse.parse(HTTPResponse(response.status.value).apply {
@@ -569,14 +617,14 @@ class OidcService(
                     HttpHeaders.ContentType,
                     response.headers[HttpHeaders.ContentType] ?: ContentType.Application.Json.toString()
                 )
-                setBody(body)
+                setBody(response.body)
             })
         } catch (_: ParseException) {
             logger.warn("Failed to parse OIDC token response")
             return ParseValidationError("Failed to parse token response").left()
         }
 
-        return (tokenResponse to body).right()
+        return (tokenResponse to response.body).right()
     }
 
     private fun resolveTokenAuthMethod(metadata: OIDCProviderMetadata): Either<OidcFlowError, TokenAuthMethod> {
@@ -621,10 +669,11 @@ class OidcService(
         val oidc = configuration.oidc
 
         return try {
-            val response = oidcHttpClient.post(pushedAuthorizationRequestEndpoint.toString()) {
+            val response = executeBounded(oidcHttpClient.preparePost(pushedAuthorizationRequestEndpoint.toString()) {
                 timeout {
                     connectTimeoutMillis = oidc.connectTimeoutMillis
                     socketTimeoutMillis = oidc.socketTimeoutMillis
+                    requestTimeoutMillis = oidc.requestTimeoutMillis
                 }
                 contentType(ContentType.Application.FormUrlEncoded)
                 setBody(
@@ -648,15 +697,14 @@ class OidcService(
                         buildBasicAuthHeader(oidc.clientId, oidc.clientSecret)
                     )
                 }
-            }
+            })
 
             if (!response.status.isSuccess()) {
                 logger.warn("PAR endpoint returned non-success status: {}", response.status)
                 return NetworkError("PAR endpoint returned a non-success status").left()
             }
 
-            val body = readBodyBounded(response)
-            val json = when (val parsed = parseJson(body)) {
+            val json = when (val parsed = parseJson(response.body)) {
                 is Either.Left -> return parsed.value.left()
                 is Either.Right -> parsed.value
             }
@@ -713,6 +761,15 @@ class OidcService(
         return output.toString(StandardCharsets.UTF_8)
     }
 
+    private suspend fun executeBounded(statement: HttpStatement): BoundedOidcResponse =
+        statement.execute { response ->
+            BoundedOidcResponse(
+                status = response.status,
+                headers = response.headers,
+                body = readBodyBounded(response)
+            )
+        }
+
     private fun parseJson(responseBody: String): Either<OidcFlowError, JsonObject> {
         return try {
             Json.parseToJsonElement(responseBody).jsonObject.right()
@@ -737,17 +794,38 @@ class OidcService(
         connection.instanceFollowRedirects = false
         connection.connectTimeout = clampTimeoutMillis(oidc.connectTimeoutMillis)
         connection.readTimeout = clampTimeoutMillis(oidc.socketTimeoutMillis)
-        try {
-            if (connection.responseCode !in 200..299) {
-                throw IOException("JWKS endpoint returned a non-success status")
+        val request = try {
+            JWKS_REQUEST_EXECUTOR.submit<Resource> {
+                try {
+                    if (connection.responseCode !in 200..299) {
+                        throw IOException("JWKS endpoint returned a non-success status")
+                    }
+                    val content = connection.inputStream.use { it.readNBytes(MAX_JWKS_BYTES + 1) }
+                    if (content.size > MAX_JWKS_BYTES) {
+                        throw IOException("JWKS response exceeds the configured size limit")
+                    }
+                    Resource(String(content, StandardCharsets.UTF_8), connection.contentType)
+                } finally {
+                    connection.disconnect()
+                }
             }
-            val content = connection.inputStream.use { it.readNBytes(MAX_JWKS_BYTES + 1) }
-            if (content.size > MAX_JWKS_BYTES) {
-                throw IOException("JWKS response exceeds the configured size limit")
-            }
-            Resource(String(content, StandardCharsets.UTF_8), connection.contentType)
-        } finally {
+        } catch (_: RejectedExecutionException) {
             connection.disconnect()
+            throw IOException("JWKS retrieval capacity is full")
+        }
+        try {
+            request.get(oidc.requestTimeoutMillis, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            request.cancel(true)
+            disconnectJwksConnection(connection)
+            throw IOException("JWKS request exceeded its total deadline")
+        } catch (interrupted: InterruptedException) {
+            request.cancel(true)
+            disconnectJwksConnection(connection)
+            Thread.currentThread().interrupt()
+            throw IOException("JWKS request was interrupted", interrupted)
+        } catch (failure: ExecutionException) {
+            throw (failure.cause as? IOException ?: IOException("JWKS retrieval failed", failure.cause))
         }
     }
 
@@ -756,6 +834,12 @@ class OidcService(
         if (!isAllowedEndpointScheme(endpoint)) return false
         val endpointOrigin = normalizedOrigin(endpoint) ?: return false
         return endpointOrigin in configuredTrustedOrigins()
+    }
+
+    private fun disconnectJwksConnection(connection: HttpURLConnection) {
+        runCatching {
+            JWKS_DISCONNECT_EXECUTOR.execute { connection.disconnect() }
+        }
     }
 
     private fun isAllowedEndpointScheme(endpoint: URI): Boolean {
@@ -815,6 +899,24 @@ class OidcService(
         const val MAX_JWKS_BYTES = 1024 * 1024
         const val MAX_OIDC_RESPONSE_BYTES = 1024 * 1024
         private const val DEFAULT_READ_BUFFER_SIZE = 8192
+        private val JWKS_REQUEST_EXECUTOR = ThreadPoolExecutor(
+            4,
+            4,
+            0L,
+            TimeUnit.MILLISECONDS,
+            ArrayBlockingQueue(32),
+            { runnable -> Thread(runnable, "kbff-jwks-request").apply { isDaemon = true } },
+            ThreadPoolExecutor.AbortPolicy()
+        )
+        private val JWKS_DISCONNECT_EXECUTOR = ThreadPoolExecutor(
+            4,
+            4,
+            0L,
+            TimeUnit.MILLISECONDS,
+            ArrayBlockingQueue(32),
+            { runnable -> Thread(runnable, "kbff-jwks-disconnect").apply { isDaemon = true } },
+            ThreadPoolExecutor.DiscardPolicy()
+        )
 
         fun clampTimeoutMillis(millis: Long): Int =
             millis.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()

@@ -1,14 +1,18 @@
 package com.knowledgespike.feature.kbff.domain.service
 
 import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
+import com.knowledgespike.feature.kbff.domain.model.KbffClaim
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
 import com.knowledgespike.feature.kbff.domain.model.OidcClientAuthenticationMethod
+import com.knowledgespike.feature.kbff.domain.model.OidcConfigurationBuilder
 import com.knowledgespike.feature.kbff.domain.model.MetadataUnavailableError
 import arrow.core.Either
 import io.ktor.client.*
+import io.ktor.client.engine.cio.CIO
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -19,6 +23,12 @@ import org.slf4j.LoggerFactory
 import strikt.api.expectThat
 import strikt.assertions.*
 import strikt.assertions.hasLength
+import com.sun.net.httpserver.HttpServer
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class OidcServiceTest {
@@ -52,7 +62,10 @@ class OidcServiceTest {
         }
     """.trimIndent()
 
-    private fun createService(mockEngine: MockEngine): OidcService {
+    private fun createService(
+        mockEngine: MockEngine,
+        configure: OidcConfigurationBuilder.() -> Unit = {}
+    ): OidcService {
         val client = HttpClient(mockEngine)
         val config = KbffConfiguration().apply {
             oidc {
@@ -61,6 +74,7 @@ class OidcServiceTest {
                 clientSecret = "test-secret"
                 redirectUri = "https://app.example.com/callback"
                 postLogoutRedirectUri = "https://app.example.com/logout-callback"
+                configure()
             }
         }
         return OidcService(client, config)
@@ -210,6 +224,152 @@ class OidcServiceTest {
             get { accessToken }.isEqualTo("new-access-123")
             get { refreshToken }.isEqualTo("new-refresh-123")
         }
+    }
+
+    @Test
+    fun `refresh replaces stale UserInfo roles after validating the subject`() = runBlocking {
+        val mockEngine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(
+                    metadataResponse,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/token" -> respond(
+                    buildJsonObject {
+                        put("access_token", "new-access")
+                        put("token_type", "Bearer")
+                        put("refresh_token", "new-refresh")
+                        put("expires_in", 3600)
+                    }.toString(),
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/userinfo" -> {
+                    assertEquals("Bearer new-access", request.headers[HttpHeaders.Authorization])
+                    respond(
+                        """{"sub":"user123","roles":["user"]}""",
+                        HttpStatusCode.OK,
+                        headersOf(HttpHeaders.ContentType, "application/json")
+                    )
+                }
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        }
+        val previousSession = KbffSession(
+            sessionId = "refresh-session",
+            refreshToken = "old-refresh",
+            claims = listOf(KbffClaim("sub", "user123")),
+            userInfoClaims = listOf(KbffClaim("sub", "user123"), KbffClaim("roles", "admin"))
+        )
+        val result = createService(mockEngine).refreshTokens("old-refresh", previousSession)
+
+        val refreshedSession = when (result) {
+            is Either.Left -> error("Expected refreshed session, got ${result.value.message}")
+            is Either.Right -> result.value
+        }
+        assertEquals(listOf(KbffClaim("sub", "user123"), KbffClaim("roles", "user")), refreshedSession.userInfoClaims)
+    }
+
+    @Test
+    fun `refresh rejects mismatched UserInfo subject instead of retaining old claims`() = runBlocking {
+        val mockEngine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(
+                    metadataResponse,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/token" -> respond(
+                    buildJsonObject {
+                        put("access_token", "new-access")
+                        put("token_type", "Bearer")
+                        put("refresh_token", "new-refresh")
+                        put("expires_in", 3600)
+                    }.toString(),
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/userinfo" -> respond(
+                    """{"sub":"different-user","roles":["admin"]}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        }
+        val previousSession = KbffSession(
+            sessionId = "refresh-session",
+            refreshToken = "old-refresh",
+            claims = listOf(KbffClaim("sub", "user123")),
+            userInfoClaims = listOf(KbffClaim("roles", "admin"))
+        )
+
+        assertTrue(createService(mockEngine).refreshTokens("old-refresh", previousSession) is Either.Left<*>)
+    }
+
+    @Test
+    fun `refresh rejects unavailable UserInfo instead of retaining authorization claims`() = runBlocking {
+        val mockEngine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(
+                    metadataResponse,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/token" -> respond(
+                    buildJsonObject {
+                        put("access_token", "new-access")
+                        put("token_type", "Bearer")
+                        put("refresh_token", "new-refresh")
+                        put("expires_in", 3600)
+                    }.toString(),
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/userinfo" -> respondError(HttpStatusCode.ServiceUnavailable)
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        }
+        val previousSession = KbffSession(
+            sessionId = "refresh-session",
+            refreshToken = "old-refresh",
+            claims = listOf(KbffClaim("sub", "user123")),
+            userInfoClaims = listOf(KbffClaim("roles", "admin"))
+        )
+
+        assertTrue(createService(mockEngine).refreshTokens("old-refresh", previousSession) is Either.Left<*>)
+    }
+
+    @Test
+    fun `OIDC token requests stop at the configured total deadline`() = runBlocking {
+        val service = createService(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(
+                    metadataResponse,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/token" -> {
+                    delay(1_000)
+                    respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        }) {
+            requestTimeoutMillis = 50
+        }
+        val startedAt = System.nanoTime()
+
+        val result = service.exchangeCodeForTokens(
+            "authorization-code",
+            "code-verifier",
+            KbffSession(sessionId = "login-session", nonce = "expected-nonce")
+        )
+        val elapsedMillis = (System.nanoTime() - startedAt) / 1_000_000
+
+        assertTrue(result is Either.Left<*>)
+        assertTrue(elapsedMillis < 500, "Expected the request deadline to stop the delayed token request")
     }
 
     @Test
@@ -751,6 +911,52 @@ class OidcServiceTest {
 
         val result = service.getAuthorizationUrl("state123", "nonce456", "challenge789")
         assertTrue(result is Either.Left<*>)
+    }
+
+    @Test
+    fun `discovery stops consuming an oversized streaming response at the configured limit`(): Unit = runBlocking {
+        val totalBytes = 32 * 1024 * 1024
+        val bytesWritten = AtomicLong(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newSingleThreadExecutor { runnable -> Thread(runnable).apply { isDaemon = true } }
+        server.createContext("/.well-known/openid-configuration") { exchange ->
+            exchange.sendResponseHeaders(200, 0)
+            try {
+                exchange.responseBody.use { output ->
+                    val chunk = ByteArray(16 * 1024) { 'a'.code.toByte() }
+                    repeat(totalBytes / chunk.size) {
+                        output.write(chunk)
+                        output.flush()
+                        bytesWritten.addAndGet(chunk.size.toLong())
+                    }
+                }
+            } catch (_: IOException) {
+                // The client must close the streaming response when its configured limit is exceeded.
+            }
+        }
+        server.start()
+        val client = HttpClient(CIO)
+        val configuration = KbffConfiguration().apply {
+            environment(isProduction = false)
+            oidc {
+                authority = "http://127.0.0.1:${server.address.port}"
+                clientId = "test-client"
+                clientSecret = "test-secret"
+                redirectUri = "http://localhost:8080/callback"
+                postLogoutRedirectUri = "http://localhost:8080/logout-callback"
+            }
+        }
+        try {
+            val service = OidcService(client, configuration)
+            val result = service.getAuthorizationUrl("state123", "nonce456", "challenge789")
+
+            assertTrue(result is Either.Left<*>)
+            assertTrue(bytesWritten.get() < totalBytes.toLong())
+            assertTrue(bytesWritten.get() >= OidcService.MAX_OIDC_RESPONSE_BYTES.toLong())
+        } finally {
+            client.close()
+            server.stop(0)
+        }
     }
 
     @Test

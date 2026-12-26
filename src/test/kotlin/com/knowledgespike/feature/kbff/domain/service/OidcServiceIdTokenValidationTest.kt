@@ -24,6 +24,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Test
+import java.io.IOException
 import java.net.URI
 import java.net.InetSocketAddress
 import java.time.Instant
@@ -339,7 +340,11 @@ class OidcServiceIdTokenValidationTest {
 
     @Test
     fun `refresh without replacement ID or refresh token preserves stored identity`() = withJwksServer { jwksUri, _ ->
-        val (service, client) = createService(jwksUri, tokenResponse(idToken = null, refreshToken = null))
+        val (service, client) = createService(
+            jwksUri,
+            tokenResponse(idToken = null, refreshToken = null),
+            userInfoBody = """{"sub":"user-123","roles":["user"]}"""
+        )
         val previousSession = loginSession().copy(
             accessToken = "old-access-token",
             idToken = "previous-id-token",
@@ -365,7 +370,11 @@ class OidcServiceIdTokenValidationTest {
     @Test
     fun `refresh validates replacement ID token and accepts refresh nonce rules`() = withJwksServer { jwksUri, signingKey ->
         val replacement = signedIdToken(signingKey, nonce = null)
-        val (service, client) = createService(jwksUri, tokenResponse(replacement))
+        val (service, client) = createService(
+            jwksUri,
+            tokenResponse(replacement),
+            userInfoBody = """{"sub":"user-123","roles":["user"]}"""
+        )
         try {
             val result = runBlocking {
                 service.refreshTokens("previous-refresh-token", loginSession())
@@ -393,6 +402,31 @@ class OidcServiceIdTokenValidationTest {
         }
     }
 
+    @Test
+    fun `JWKS total deadline stops a slow trickle response`() = withSlowJwksServer { jwksUri, signingKey ->
+        val replacement = signedIdToken(signingKey, nonce = null)
+        val (service, client) = createService(
+            jwksUri,
+            tokenResponse(replacement),
+            requestTimeoutMillis = 150
+        )
+        val startedAt = System.nanoTime()
+        try {
+            val result = runBlocking {
+                service.refreshTokens("previous-refresh-token", loginSession())
+            }
+            val elapsedMillis = (System.nanoTime() - startedAt) / 1_000_000
+
+            assertTrue(result is Either.Left<*>)
+            assertTrue(
+                elapsedMillis < 800,
+                "Expected the JWKS total deadline to stop the slow response, elapsed=$elapsedMillis ms"
+            )
+        } finally {
+            client.close()
+        }
+    }
+
     private fun createService(
         jwksUri: String,
         tokenBody: String,
@@ -400,7 +434,8 @@ class OidcServiceIdTokenValidationTest {
         metadataIssuer: String = issuer,
         authorizationEndpoint: String = "$issuer/connect/authorize",
         userInfoBody: String? = null,
-        discoveryRedirect: String? = null
+        discoveryRedirect: String? = null,
+        requestTimeoutMillis: Long = 10_000
     ): Pair<OidcService, HttpClient> {
         val metadata = """
             {
@@ -445,8 +480,10 @@ class OidcServiceIdTokenValidationTest {
                 redirectUri = "https://app.example.com/callback"
                 postLogoutRedirectUri = "https://app.example.com/logout-callback"
                 allowedEndpointOrigins = listOf(jwksUri.toOrigin())
+                this.requestTimeoutMillis = requestTimeoutMillis
             }
         }
+        assertEquals(requestTimeoutMillis, configuration.oidc.requestTimeoutMillis)
         return OidcService(client, configuration) to client
     }
 
@@ -517,6 +554,36 @@ class OidcServiceIdTokenValidationTest {
                 exchange.responseHeaders.add("Content-Type", "application/json")
                 exchange.sendResponseHeaders(200, body.size.toLong())
                 exchange.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        return try {
+            block("http://127.0.0.1:${server.address.port}/jwks", signingKey)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    private fun <T> withSlowJwksServer(block: (String, RSAKey) -> T): T {
+        val signingKey = RSAKeyGenerator(2048).keyID("test-key").generate()
+        val body = "{\"keys\":[]}".toByteArray()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/jwks") { exchange ->
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, 0)
+                try {
+                    exchange.responseBody.use { output ->
+                        body.forEach { byte ->
+                            output.write(byte.toInt())
+                            output.flush()
+                            Thread.sleep(100)
+                        }
+                    }
+                } catch (_: IOException) {
+                    // The client must close the response when the total deadline expires.
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
             }
             start()
         }
