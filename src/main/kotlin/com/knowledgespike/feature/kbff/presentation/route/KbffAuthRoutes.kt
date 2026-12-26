@@ -12,6 +12,8 @@ import io.ktor.server.application.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import io.ktor.util.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -21,13 +23,83 @@ import kotlinx.serialization.json.put
 import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("com.knowledgespike.feature.kbff.presentation.route.KbffAuthRoutes")
-// Matches Ktor SessionTrackerById's internal session ID attribute key so call.sessions.set()
-// mints a fresh ID on login. Verified directly by KbffAuthRoutesTest.`callback rotates server-side session identifier`.
+// Matches Ktor SessionTrackerById's internal session ID attribute key so login can install a new,
+// server-generated transport ID. Verified by KbffAuthRoutesTest.`callback rotates server-side session identifier`.
 private val KTOR_SESSION_ID_ATTRIBUTE = AttributeKey<String>("SessionId")
 private const val LOGIN_TRANSACTION_PREFIX = "kbff-login-transaction-"
 private const val LOGIN_BINDING_COOKIE = "KBFF_LOGIN_BINDING"
 internal const val LOGIN_TRANSACTION_TTL_MILLIS = 5 * 60 * 1000L
 private const val DEFAULT_MAX_LOGIN_TRANSACTIONS = 1_000
+private const val LOGIN_BINDING_COMMIT_TTL_MILLIS = 30_000L
+
+internal class LoginBindingCoordinator(
+    private val clockMillis: () -> Long = System::currentTimeMillis
+) {
+    private class Entry(
+        val mutex: Mutex = Mutex(),
+        var revoked: Boolean = false,
+        var sessionId: String? = null,
+        var users: Int = 0,
+        @Volatile var expiresAt: Long = 0
+    )
+
+    private val entries = HashMap<String, Entry>()
+
+    fun register(bindingId: String): Boolean = synchronized(entries) {
+        pruneExpired()
+        if (entries.size >= DEFAULT_MAX_LOGIN_TRANSACTIONS) return@synchronized false
+        entries[bindingId] = Entry(expiresAt = clockMillis() + LOGIN_TRANSACTION_TTL_MILLIS)
+        true
+    }
+
+    fun remove(bindingId: String): Unit = synchronized(entries) {
+        entries.remove(bindingId)
+        Unit
+    }
+
+    suspend fun revoke(bindingId: String): String? {
+        val entry = synchronized(entries) {
+            pruneExpired()
+            (entries[bindingId] ?: if (entries.size < DEFAULT_MAX_LOGIN_TRANSACTIONS) {
+                Entry(revoked = true).also { entries[bindingId] = it }
+            } else {
+                null
+            })?.also { it.users += 1 }
+        } ?: return null
+        return try {
+            entry.mutex.withLock {
+                entry.revoked = true
+                entry.expiresAt = clockMillis() + LOGIN_TRANSACTION_TTL_MILLIS
+                entry.sessionId
+            }
+        } finally {
+            synchronized(entries) { entry.users -= 1 }
+        }
+    }
+
+    suspend fun commit(bindingId: String, sessionId: String, action: suspend () -> Unit): Boolean {
+        val entry = synchronized(entries) { entries[bindingId]?.also { it.users += 1 } } ?: return false
+        return try {
+            entry.mutex.withLock {
+                if (entry.revoked) {
+                    false
+                } else {
+                    entry.sessionId = sessionId
+                    entry.expiresAt = clockMillis() + LOGIN_BINDING_COMMIT_TTL_MILLIS
+                    action()
+                    true
+                }
+            }
+        } finally {
+            synchronized(entries) { entry.users -= 1 }
+        }
+    }
+
+    private fun pruneExpired() {
+        val now = System.currentTimeMillis()
+        entries.entries.removeIf { (_, entry) -> entry.users == 0 && entry.expiresAt <= now }
+    }
+}
 
 @Serializable
 private data class StoredLoginTransaction(
@@ -45,9 +117,11 @@ fun Route.kbffAuthRoutes(
     loginTransactionStorage: KbffSessionStorage = InMemoryKbffSessionStorage(
         maxSessions = DEFAULT_MAX_LOGIN_TRANSACTIONS,
         idleTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS,
-        absoluteTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS
+        absoluteTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS,
+        trackRevokedSessionIds = false
     )
 ) {
+    val loginBindingCoordinator = LoginBindingCoordinator()
     configuration.validate()
     application.monitor.subscribe(ApplicationStopped) {
         oidcService.close()
@@ -87,6 +161,13 @@ fun Route.kbffAuthRoutes(
             )
             val cookieName = loginBindingCookieName(configuration)
             val bindingId = oidcService.generateState()
+            if (!loginBindingCoordinator.register(bindingId)) {
+                call.respond(
+                    HttpStatusCode.ServiceUnavailable,
+                    KbffErrorResponse("service_unavailable", "Service temporarily unavailable")
+                )
+                return@get
+            }
             val transactionKey = loginTransactionKey(state)
             try {
                 loginTransactionStorage.write(
@@ -94,6 +175,7 @@ fun Route.kbffAuthRoutes(
                     Json.encodeToString(StoredLoginTransaction(bindingId, initialSession))
                 )
             } catch (_: SessionCapacityExceededException) {
+                loginBindingCoordinator.remove(bindingId)
                 logger.warn("Login transaction storage capacity exhausted")
                 call.respond(
                     HttpStatusCode.ServiceUnavailable,
@@ -106,6 +188,7 @@ fun Route.kbffAuthRoutes(
                 when (val authorizationResult = oidcService.getAuthorizationUrl(state, nonce, codeChallenge)) {
                     is arrow.core.Either.Left -> {
                         loginTransactionStorage.invalidate(transactionKey)
+                        loginBindingCoordinator.remove(bindingId)
                         call.respondOidcError(authorizationResult.value)
                         return@get
                     }
@@ -246,11 +329,15 @@ fun Route.kbffAuthRoutes(
                 callbackPath = callbackPath
             )
             logger.info("Successfully authenticated user")
-            transportSessionId?.let { configuredStorage.invalidate(it) }
-            call.attributes.remove(KTOR_SESSION_ID_ATTRIBUTE)
-            call.sessions.set(finalSession)
-            call.clearLoginBindingCookie(cookieName, configuration)
-            call.respondRedirect(redirectUrl)
+            val rotatedTransportId = java.util.UUID.randomUUID().toString()
+            val committed = loginBindingCoordinator.commit(bindingId, rotatedTransportId) {
+                transportSessionId?.let { configuredStorage.invalidate(it) }
+                call.attributes.put(KTOR_SESSION_ID_ATTRIBUTE, rotatedTransportId)
+                call.sessions.set(finalSession)
+                call.clearLoginBindingCookie(cookieName, configuration)
+                call.respondRedirect(redirectUrl)
+            }
+            if (!committed) call.respondInvalidLoginTransaction()
         }
     }
 
@@ -263,7 +350,15 @@ fun Route.kbffAuthRoutes(
                 call.respond(HttpStatusCode.Forbidden, KbffErrorResponse("forbidden", "Missing or invalid CSRF header"))
                 return@post
             }
+            val cookieName = loginBindingCookieName(configuration)
+            val bindingId = call.cookieValues(cookieName).singleOrNull()?.takeIf(::isValidLoginBindingId)
+            val pendingSessionId = if (bindingId != null) loginBindingCoordinator.revoke(bindingId) else null
             val session = call.sessions.get<KbffSession>()
+            val currentSessionId = call.kbffSessionTransportId()
+            call.clearLoginBindingCookie(cookieName, configuration)
+            setOfNotNull(currentSessionId, pendingSessionId).forEach { sessionId ->
+                sessionStorage?.invalidate(sessionId)
+            }
             val logoutUrl = when (val logoutResult = oidcService.getLogoutUrl(session?.idToken)) {
                 is arrow.core.Either.Left -> {
                     call.sessions.clear<KbffSession>()

@@ -29,8 +29,10 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.coroutines.async
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.koin.dsl.module
 import org.koin.ktor.plugin.Koin
@@ -43,9 +45,63 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 
 class KbffAuthRoutesTest {
+
+    @Test
+    fun `logout revocation blocks a pending callback commit`() = runBlocking {
+        val coordinator = LoginBindingCoordinator()
+        assertTrue(coordinator.register("binding-one"))
+
+        assertEquals(null, coordinator.revoke("binding-one"))
+        var committed = false
+        val accepted = coordinator.commit("binding-one", "transport-session") {
+            committed = true
+        }
+
+        assertFalse(accepted)
+        assertFalse(committed)
+    }
+
+    @Test
+    fun `logout can invalidate a callback session that committed first`() = runBlocking {
+        val coordinator = LoginBindingCoordinator()
+        assertTrue(coordinator.register("binding-two"))
+        var committed = false
+
+        val accepted = coordinator.commit("binding-two", "transport-session") {
+            committed = true
+        }
+
+        assertTrue(accepted)
+        assertTrue(committed)
+        assertEquals("transport-session", coordinator.revoke("binding-two"))
+    }
+
+    @Test
+    fun `callback binding remains revocable while its commit is active`() = runBlocking {
+        val now = AtomicLong(1_000)
+        val coordinator = LoginBindingCoordinator(now::get)
+        assertTrue(coordinator.register("binding-active"))
+        val commitStarted = CompletableDeferred<Unit>()
+        val completeCommit = CompletableDeferred<Unit>()
+        val commit = async {
+            coordinator.commit("binding-active", "transport-session") {
+                commitStarted.complete(Unit)
+                completeCommit.await()
+            }
+        }
+        commitStarted.await()
+        now.addAndGet(31_000)
+
+        val revocation = async { coordinator.revoke("binding-active") }
+        completeCommit.complete(Unit)
+
+        assertTrue(commit.await())
+        assertEquals("transport-session", revocation.await())
+    }
 
     @Test
     fun `normalizeReturnUrl keeps safe relative path`() {
