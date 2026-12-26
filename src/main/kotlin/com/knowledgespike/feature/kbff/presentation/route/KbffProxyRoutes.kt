@@ -179,6 +179,7 @@ private suspend fun executeProxyWithLimits(
         withTimeout(configuration.proxy.requestTimeoutMillis) {
             executeProxyRequest(
                 proxyHttpClient = proxyHttpClient,
+                endpoint = endpoint,
                 targetUrl = targetUrl,
                 call = call,
                 session = session,
@@ -338,6 +339,7 @@ private fun String.isSafeProxyPathSegment(): Boolean =
  */
 private suspend fun executeProxyRequest(
     proxyHttpClient: HttpClient,
+    endpoint: ProxyEndpoint,
     targetUrl: Url,
     call: ApplicationCall,
     session: KbffSession,
@@ -390,7 +392,7 @@ private suspend fun executeProxyRequest(
             return@execute
         }
 
-        forwardResponseHeaders(proxiedResponse, call)
+        forwardResponseHeaders(proxiedResponse, call, endpoint)
         call.respondBytesWriter(status = proxiedResponse.status) {
             onResponseStarted()
             copyResponseBody(proxiedResponse.bodyAsChannel(), this, maxResponseBytes)
@@ -432,7 +434,11 @@ private class ResponseSizeLimitExceededException : IOException("Upstream respons
  * @param proxiedResponse The HttpResponse object representing the response from the proxied server.
  * @param call The ApplicationCall representing the current client-server interaction within the application.
  */
-private fun forwardResponseHeaders(proxiedResponse: HttpResponse, call: ApplicationCall) {
+private fun forwardResponseHeaders(
+    proxiedResponse: HttpResponse,
+    call: ApplicationCall,
+    endpoint: ProxyEndpoint
+) {
     val mediaType = proxiedResponse.headers[HttpHeaders.ContentType]
         ?.substringBefore(';')
         ?.trim()
@@ -445,13 +451,20 @@ private fun forwardResponseHeaders(proxiedResponse: HttpResponse, call: Applicat
         .toSet()
 
     proxiedResponse.headers.forEach { key, values ->
+        val lowerKey = key.lowercase()
         if (
-            key.lowercase() in FORWARDED_RESPONSE_HEADERS &&
-            key.lowercase() !in connectionHeaders &&
+            lowerKey in FORWARDED_RESPONSE_HEADERS &&
+            lowerKey !in connectionHeaders &&
             !(activeContent && key.equals(HttpHeaders.ContentDisposition, ignoreCase = true))
         ) {
-            values.forEach { value ->
-                call.response.headers.append(key, value)
+            if (lowerKey == HttpHeaders.Location.lowercase()) {
+                values.mapNotNull { sanitizeUpstreamLocation(it, endpoint) }.forEach { safeLocation ->
+                    call.response.headers.append(HttpHeaders.Location, safeLocation)
+                }
+            } else {
+                values.forEach { value ->
+                    call.response.headers.append(key, value)
+                }
             }
         }
     }
@@ -461,6 +474,45 @@ private fun forwardResponseHeaders(proxiedResponse: HttpResponse, call: Applicat
         call.response.headers.append(HttpHeaders.ContentDisposition, "attachment")
         call.response.headers.append("Content-Security-Policy", "default-src 'none'; sandbox")
     }
+}
+
+private fun sanitizeUpstreamLocation(rawLocation: String, endpoint: ProxyEndpoint): String? {
+    val candidate = rawLocation.trim()
+    if (candidate.isEmpty() || candidate.any(Char::isISOControl)) return null
+    if (candidate.startsWith("/") && !candidate.startsWith("//")) {
+        return candidate
+    }
+    val locationUri = runCatching { URI(candidate) }.getOrNull() ?: return null
+    val scheme = locationUri.scheme?.lowercase() ?: return null
+    if (scheme !in setOf("http", "https")) return null
+    if (locationUri.rawUserInfo != null || locationUri.host.isNullOrBlank()) return null
+
+    val endpointUri = runCatching { URI(endpoint.targetUrl) }.getOrNull() ?: return null
+    val sameOrigin = endpointUri.scheme.equals(scheme, ignoreCase = true) &&
+        endpointUri.host.equals(locationUri.host, ignoreCase = true) &&
+        effectivePort(endpointUri.scheme, endpointUri.port) == effectivePort(scheme, locationUri.port)
+    if (!sameOrigin) {
+        logger.warn("Stripped disallowed upstream Location header for proxy endpoint {}", endpoint.path)
+        return null
+    }
+
+    val basePath = endpointUri.rawPath.orEmpty().removeSuffix("/")
+    val locPath = locationUri.rawPath.orEmpty()
+    if (basePath.isNotEmpty() && !locPath.startsWith("$basePath/") && locPath != basePath) {
+        return null
+    }
+    val relativeTail = if (basePath.isEmpty()) locPath else locPath.removePrefix(basePath)
+    val bffPrefix = "/" + endpoint.path.trim('/')
+    val query = locationUri.rawQuery?.let { "?$it" }.orEmpty()
+    val fragment = locationUri.rawFragment?.let { "#$it" }.orEmpty()
+    return "$bffPrefix$relativeTail$query$fragment"
+}
+
+private fun effectivePort(scheme: String, port: Int): Int = when {
+    port >= 0 -> port
+    scheme.equals("https", ignoreCase = true) -> 443
+    scheme.equals("http", ignoreCase = true) -> 80
+    else -> -1
 }
 
 private fun ApplicationCall.disableCaching() {

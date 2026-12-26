@@ -306,21 +306,21 @@ Dependencies:
 ### Workstream 14: Upstream `Location` Header Validation (Medium)
 
 #### Objective
-- [ ] Prevent internal hostnames or unsafe redirect schemes from being forwarded via upstream `Location` headers.
+- [x] Prevent internal hostnames or unsafe redirect schemes from being forwarded via upstream `Location` headers.
 
 #### Affected files
-- [ ] `presentation/route/KbffProxyRoutes.kt` (`forwardResponseHeaders()`).
-- [ ] `KbffProxyRoutesTest.kt` or `KbffProxySecurityIntegrationTest.kt`.
+- [x] `presentation/route/KbffProxyRoutes.kt` (`forwardResponseHeaders()`).
+- [x] `KbffProxyRoutesTest.kt` or `KbffProxySecurityIntegrationTest.kt`.
 
 #### Implementation steps
-- [ ] Only forward upstream `Location` when it is relative or matches an explicitly allowed origin and safe scheme (`http`/`https`), or rewrite it to the mapped BFF prefix.
-- [ ] Strip/reject `javascript:`, `data:`, and disallowed cross-origin `Location` headers.
+- [x] Only forward upstream `Location` when it is relative or matches an explicitly allowed origin and safe scheme (`http`/`https`), or rewrite it to the mapped BFF prefix.
+- [x] Strip/reject `javascript:`, `data:`, and disallowed cross-origin `Location` headers.
 
 #### Test updates
-- [ ] Test proxied responses with relative, allowed-origin, external-origin, and `javascript:`/`data:` `Location` headers.
+- [x] Test proxied responses with relative, allowed-origin, external-origin, and `javascript:`/`data:` `Location` headers.
 
 #### Done criteria
-- [ ] Proxied responses never leak unsafe or disallowed upstream `Location` headers.
+- [x] Proxied responses never leak unsafe or disallowed upstream `Location` headers.
 
 ### Workstream 15: Trusted Internal Target Scheme/Port & URL Encoding (Medium)
 
