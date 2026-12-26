@@ -28,11 +28,12 @@ data class OidcConfiguration(
     val sslCertificatePath: String? = null,
     val connectTimeoutMillis: Long = 5000L,
     val socketTimeoutMillis: Long = 5000L,
+    val requestTimeoutMillis: Long = 10_000L,
     val allowedEndpointOrigins: List<String> = emptyList(),
     val clientAuthenticationMethod: OidcClientAuthenticationMethod = OidcClientAuthenticationMethod.CLIENT_SECRET_BASIC
 ) {
     override fun toString(): String {
-        return "OidcConfiguration(authority='$authority', discoveryUrl='$discoveryUrl', clientId='$clientId', clientSecret='****', scopes=$scopes, redirectUri='$redirectUri', postLogoutRedirectUri='$postLogoutRedirectUri', includeIdTokenHintInLogout=$includeIdTokenHintInLogout, sslTrustAll=$sslTrustAll, sslCertificatePath=$sslCertificatePath, connectTimeoutMillis=$connectTimeoutMillis, socketTimeoutMillis=$socketTimeoutMillis, allowedEndpointOrigins=$allowedEndpointOrigins, clientAuthenticationMethod=$clientAuthenticationMethod)"
+        return "OidcConfiguration(authority='$authority', discoveryUrl='$discoveryUrl', clientId='$clientId', clientSecret='****', scopes=$scopes, redirectUri='$redirectUri', postLogoutRedirectUri='$postLogoutRedirectUri', includeIdTokenHintInLogout=$includeIdTokenHintInLogout, sslTrustAll=$sslTrustAll, sslCertificatePath=$sslCertificatePath, connectTimeoutMillis=$connectTimeoutMillis, socketTimeoutMillis=$socketTimeoutMillis, requestTimeoutMillis=$requestTimeoutMillis, allowedEndpointOrigins=$allowedEndpointOrigins, clientAuthenticationMethod=$clientAuthenticationMethod)"
     }
 }
 
@@ -63,11 +64,18 @@ data class SecurityConfiguration(
 data class ProxyEndpoint(
     val path: String,
     val targetUrl: String,
-    val safeMethods: Set<String> = setOf("GET", "HEAD")
+    val safeMethods: Set<String> = setOf("GET", "HEAD"),
+    val allowedMethods: Set<String> = setOf("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 ) {
     init {
         require(safeMethods.all { it in setOf("GET", "HEAD", "OPTIONS") }) {
             "safeMethods may only contain GET, HEAD, or OPTIONS"
+        }
+        require(allowedMethods.all { it in setOf("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS") }) {
+            "allowedMethods contains an unsupported or unsafe method"
+        }
+        require(safeMethods.all { it in allowedMethods }) {
+            "safeMethods must be included in allowedMethods"
         }
     }
 }
@@ -76,11 +84,13 @@ data class ProxyEndpoint(
 data class ProxyConfiguration(
     val endpoints: List<ProxyEndpoint> = emptyList(),
     val maxResponseBytes: Long = 25L * 1024 * 1024,
+    val maxRequestBytes: Long = 1024L * 1024,
     val requestTimeoutMillis: Long = 30_000,
     val maxConcurrentRequests: Int = 100
 ) {
     init {
         require(maxResponseBytes > 0) { "maxResponseBytes must be positive" }
+        require(maxRequestBytes in 1..Int.MAX_VALUE.toLong()) { "maxRequestBytes must be between 1 byte and ${Int.MAX_VALUE} bytes" }
         require(requestTimeoutMillis > 0) { "requestTimeoutMillis must be positive" }
         require(maxConcurrentRequests > 0) { "maxConcurrentRequests must be positive" }
     }
@@ -99,6 +109,7 @@ class OidcConfigurationBuilder {
     var sslCertificatePath: String? = null
     var connectTimeoutMillis: Long = 5000L
     var socketTimeoutMillis: Long = 5000L
+    var requestTimeoutMillis: Long = 10_000L
     var allowedEndpointOrigins: List<String> = emptyList()
     var clientAuthenticationMethod: OidcClientAuthenticationMethod = OidcClientAuthenticationMethod.CLIENT_SECRET_BASIC
 
@@ -115,6 +126,7 @@ class OidcConfigurationBuilder {
         sslCertificatePath,
         connectTimeoutMillis,
         socketTimeoutMillis,
+        requestTimeoutMillis,
         allowedEndpointOrigins,
         clientAuthenticationMethod
     )
@@ -157,16 +169,30 @@ class SecurityConfigurationBuilder {
 class ProxyConfigurationBuilder {
     private val endpoints = mutableListOf<ProxyEndpoint>()
     var maxResponseBytes: Long = 25L * 1024 * 1024
+    var maxRequestBytes: Long = 1024L * 1024
     var requestTimeoutMillis: Long = 30_000
     var maxConcurrentRequests: Int = 100
 
-    fun endpoint(path: String, targetUrl: String, safeMethods: Set<String> = setOf("GET", "HEAD")) {
-        endpoints.add(ProxyEndpoint(path, targetUrl, safeMethods.map { it.uppercase() }.toSet()))
+    fun endpoint(
+        path: String,
+        targetUrl: String,
+        safeMethods: Set<String> = setOf("GET", "HEAD"),
+        allowedMethods: Set<String> = setOf("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+    ) {
+        endpoints.add(
+            ProxyEndpoint(
+                path,
+                targetUrl,
+                safeMethods.map { it.uppercase() }.toSet(),
+                allowedMethods.map { it.uppercase() }.toSet()
+            )
+        )
     }
 
     fun build() = ProxyConfiguration(
         endpoints = endpoints.toList(),
         maxResponseBytes = maxResponseBytes,
+        maxRequestBytes = maxRequestBytes,
         requestTimeoutMillis = requestTimeoutMillis,
         maxConcurrentRequests = maxConcurrentRequests
     )
@@ -207,6 +233,9 @@ class KbffConfiguration {
     }
 
     fun validate() {
+        require(oidc.connectTimeoutMillis > 0) { "OIDC connectTimeoutMillis must be positive" }
+        require(oidc.socketTimeoutMillis > 0) { "OIDC socketTimeoutMillis must be positive" }
+        require(oidc.requestTimeoutMillis > 0) { "OIDC requestTimeoutMillis must be positive" }
         oidc.sslCertificatePath?.takeIf { it.isNotBlank() }?.let { certPath ->
             loadCombinedTrustManager(certPath)
         }

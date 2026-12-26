@@ -15,16 +15,36 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class KbffConfigurationSecurityTest {
+    private fun validProductionConfiguration(configure: OidcConfigurationBuilder.() -> Unit = {}) =
+        KbffConfiguration().apply {
+            oidc {
+                authority = "https://identity.example.com"
+                discoveryUrl = "https://identity.example.com/.well-known/openid-configuration"
+                clientId = "test-client"
+                clientSecret = "test-secret"
+                redirectUri = "https://app.example.com/signin-oidc"
+                postLogoutRedirectUri = "https://app.example.com/logout-callback"
+                configure()
+            }
+        }
+
     @Test
     fun `proxy GET and HEAD defaults apply to direct DSL and serialized configuration`() {
         val defaultEndpoint = ProxyEndpoint("/api", "https://api.example.com")
         val explicitlyDisabledEndpoint = ProxyEndpoint("/private", "https://api.example.com", emptySet())
         val explicitlyConfiguredEndpoint = ProxyEndpoint("/custom", "https://api.example.com", setOf("OPTIONS"))
+        val postOnlyEndpoint = ProxyEndpoint(
+            "/write",
+            "https://api.example.com",
+            safeMethods = emptySet(),
+            allowedMethods = setOf("POST")
+        )
         val configuration = KbffConfiguration().apply {
             proxy {
                 endpoint("/api", "https://api.example.com")
                 endpoint("/private", "https://api.example.com", safeMethods = emptySet())
                 endpoint("/custom", "https://api.example.com", safeMethods = setOf("OPTIONS"))
+                endpoint("/write", "https://api.example.com", safeMethods = emptySet(), allowedMethods = setOf("POST"))
             }
         }
         val omittedSafeMethods = Json.decodeFromString<ProxyEndpoint>(
@@ -39,45 +59,47 @@ class KbffConfigurationSecurityTest {
         assertEquals(setOf("OPTIONS"), explicitlyConfiguredEndpoint.safeMethods)
         assertEquals(setOf("GET", "HEAD"), configuration.proxy.endpoints.first().safeMethods)
         assertEquals(emptySet(), configuration.proxy.endpoints[1].safeMethods)
-        assertEquals(setOf("OPTIONS"), configuration.proxy.endpoints.last().safeMethods)
+        assertEquals(setOf("OPTIONS"), configuration.proxy.endpoints[2].safeMethods)
         assertEquals(setOf("GET", "HEAD"), omittedSafeMethods.safeMethods)
         assertEquals(emptySet(), explicitlyEmptySafeMethods.safeMethods)
+        assertEquals(setOf("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"), defaultEndpoint.allowedMethods)
+        assertEquals(setOf("POST"), postOnlyEndpoint.allowedMethods)
+        assertEquals(setOf("POST"), configuration.proxy.endpoints.last().allowedMethods)
+        assertFailsWith<IllegalArgumentException> {
+            ProxyEndpoint("/bad", "https://api.example.com", allowedMethods = setOf("TRACE"))
+        }
     }
 
     @Test
     fun `production rejects insecure oidc endpoints`() {
-        val configuration = KbffConfiguration().apply {
-            oidc {
-                authority = "http://identity.example.com"
-                redirectUri = "http://app.example.com/signin-oidc"
-                postLogoutRedirectUri = "https://app.example.com/logout-callback"
-            }
+        val configuration = validProductionConfiguration {
+            discoveryUrl = "http://identity.example.com/.well-known/openid-configuration"
         }
 
-        assertFailsWith<IllegalStateException> { configuration.validate() }
+        val failure = assertFailsWith<IllegalStateException> { configuration.validate() }
+        assertTrue(failure.message.orEmpty().contains("OIDC discovery URL must use HTTPS"))
     }
 
     @Test
     fun `production rejects insecure provider endpoint origins`() {
-        val configuration = KbffConfiguration().apply {
-            oidc {
-                authority = "https://identity.example.com"
-                allowedEndpointOrigins = listOf("http://keys.example.com")
-            }
+        val configuration = validProductionConfiguration {
+            allowedEndpointOrigins = listOf("http://keys.example.com")
         }
 
-        assertFailsWith<IllegalStateException> { configuration.validate() }
+        val failure = assertFailsWith<IllegalStateException> { configuration.validate() }
+        assertTrue(failure.message.orEmpty().contains("OIDC allowed endpoint origin must use HTTPS"))
     }
 
     @Test
     fun `production rejects insecure proxy targets`() {
-        val configuration = KbffConfiguration().apply {
+        val configuration = validProductionConfiguration().apply {
             proxy {
                 endpoint("/api", "http://api.example.com")
             }
         }
 
-        assertFailsWith<IllegalStateException> { configuration.validate() }
+        val failure = assertFailsWith<IllegalStateException> { configuration.validate() }
+        assertTrue(failure.message.orEmpty().contains("Proxy endpoint /api must use HTTPS"))
     }
 
     @Test
@@ -180,5 +202,23 @@ class KbffConfigurationSecurityTest {
             clientAuthenticationMethod = OidcClientAuthenticationMethod.NONE
             clientSecret = ""
         }.validate()
+    }
+
+    @Test
+    fun `OIDC request timeout must be positive`() {
+        val configuration = validProductionConfiguration { requestTimeoutMillis = 0 }
+
+        val failure = assertFailsWith<IllegalArgumentException> { configuration.validate() }
+        assertTrue(failure.message.orEmpty().contains("OIDC requestTimeoutMillis must be positive"))
+    }
+
+    @Test
+    fun `proxy request body limit must fit in a byte array`() {
+        assertFailsWith<IllegalArgumentException> {
+            ProxyConfiguration(maxRequestBytes = 0)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            ProxyConfiguration(maxRequestBytes = Int.MAX_VALUE.toLong() + 1)
+        }
     }
 }

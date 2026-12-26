@@ -12,6 +12,7 @@ import io.ktor.client.engine.mock.*
 import io.ktor.client.request.*
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
+import io.ktor.http.content.OutgoingContent
 import io.ktor.serialization.kotlinx.json.*
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.server.application.*
@@ -29,6 +30,7 @@ import ch.qos.logback.core.read.ListAppender
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.jupiter.api.Test
 import org.koin.dsl.module
@@ -51,6 +53,32 @@ class KbffProxyRoutesTest {
         override suspend fun write(id: String, value: String) = Unit
 
         override suspend fun invalidate(id: String) = Unit
+    }
+
+    @Test
+    fun `refresh coordinator reuses a completed result for a late request`() = runBlocking {
+        val coordinator = SessionRefreshCoordinator()
+        val refreshedSession = newActiveSession().copy(
+            sessionId = "shared-session",
+            accessToken = "rotated-access",
+            refreshToken = "rotated-refresh"
+        )
+        var refreshCalls = 0
+
+        val firstResult = coordinator.withRefreshLock("shared-session") {
+            refreshCalls += 1
+            refreshedSession
+        }
+        val lateResult = coordinator.withRefreshLock("shared-session") { cached ->
+            cached ?: run {
+                refreshCalls += 1
+                refreshedSession
+            }
+        }
+
+        assertEquals(refreshedSession, firstResult)
+        assertEquals(refreshedSession, lateResult)
+        assertEquals(1, refreshCalls)
     }
 
     @Test
@@ -1383,7 +1411,8 @@ class KbffProxyRoutesTest {
             "https://evil.example.com/phish" to null,
             "javascript:alert(1)" to null,
             "data:text/html,<script>alert(1)</script>" to null,
-            "//evil.example.com/redirect" to null
+            "//evil.example.com/redirect" to null,
+            "/\\evil.example.com/phish" to null
         )
         val index = AtomicInteger(0)
         val httpClient = HttpClient(MockEngine {
@@ -1479,6 +1508,117 @@ class KbffProxyRoutesTest {
         assertEquals(HttpStatusCode.OK, response.status)
         assertEquals(listOf("nosniff"), response.headers.getAll("X-Content-Type-Options"))
         assertEquals(listOf("default-src 'none'; sandbox"), response.headers.getAll("Content-Security-Policy"))
+    }
+
+    @Test
+    fun `proxy isolates XML media types as active content`() = testApplication {
+        val session = newActiveSession()
+        val mediaTypes = listOf("application/xml", "text/xml")
+        val index = AtomicInteger(0)
+        val httpClient = HttpClient(MockEngine {
+            val mediaType = mediaTypes[index.getAndIncrement()]
+            respond("<svg xmlns=\"http://www.w3.org/2000/svg\"/>", headers = headersOf(HttpHeaders.ContentType, mediaType))
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD")) }
+            security { enableCsrf = false }
+        }
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+
+        mediaTypes.forEachIndexed { index, mediaType ->
+            val response = client.get("/api/document-$index") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            }
+            assertEquals(HttpStatusCode.OK, response.status)
+            assertTrue(response.headers[HttpHeaders.ContentDisposition]?.contains("attachment") == true)
+            assertEquals("default-src 'none'; sandbox", response.headers["Content-Security-Policy"])
+            assertEquals("nosniff", response.headers["X-Content-Type-Options"])
+            assertEquals(mediaType, response.headers[HttpHeaders.ContentType])
+        }
+    }
+
+    @Test
+    fun `proxy rejects TRACE and CONNECT methods before forwarding`() = testApplication {
+        val session = newActiveSession()
+        var upstreamHits = 0
+        val httpClient = HttpClient(MockEngine {
+            upstreamHits += 1
+            respond("unexpected")
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api") }
+            security { enableCsrf = false }
+        }
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+
+        val traceResponse = client.request("/api/items") {
+            method = HttpMethod("TRACE")
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+        val connectResponse = client.request("/api/items") {
+            method = HttpMethod("CONNECT")
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+
+        assertEquals(HttpStatusCode.MethodNotAllowed, traceResponse.status)
+        assertEquals(HttpStatusCode.MethodNotAllowed, connectResponse.status)
+        assertEquals(0, upstreamHits)
+    }
+
+    @Test
+    fun `proxy rejects oversized fixed and streamed request bodies`() = testApplication {
+        val session = newActiveSession()
+        var upstreamHits = 0
+        val httpClient = HttpClient(MockEngine {
+            upstreamHits += 1
+            respond("unexpected")
+        })
+        val config = testProxyConfiguration().apply {
+            proxy {
+                endpoint("/api", "https://downstream.com/api")
+                maxRequestBytes = 4
+            }
+            security { enableCsrf = false }
+        }
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+
+        val fixedLengthResponse = client.post("/api/items") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            setBody("12345")
+        }
+        val streamedResponse = client.post("/api/items") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            setBody(object : OutgoingContent.ReadChannelContent() {
+                override val contentType = ContentType.Text.Plain
+                override val contentLength: Long? = null
+                override fun readFrom() = ByteReadChannel("12345".toByteArray())
+            })
+        }
+
+        assertEquals(HttpStatusCode.PayloadTooLarge, fixedLengthResponse.status)
+        assertEquals(HttpStatusCode.PayloadTooLarge, streamedResponse.status)
+        assertEquals(0, upstreamHits)
     }
 
 

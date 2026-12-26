@@ -47,12 +47,14 @@ class KbffProxySecurityIntegrationTest {
     }
 
     @Test
-    fun `proxy streams chunked request bodies and lets the engine frame them`() = testApplication {
+    fun `proxy buffers accepted request bodies within the limit and frames them with content length`() = testApplication {
         val receivedBody = AtomicReference(ByteArray(0))
         val receivedTransferEncoding = AtomicReference("")
+        val receivedContentLength = AtomicReference("")
         val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             createContext("/api/upload") { exchange ->
                 receivedTransferEncoding.set(exchange.requestHeaders.getFirst("Transfer-Encoding").orEmpty())
+                receivedContentLength.set(exchange.requestHeaders.getFirst("Content-Length").orEmpty())
                 receivedBody.set(exchange.requestBody.use { it.readBytes() })
                 val response = "uploaded".toByteArray()
                 exchange.sendResponseHeaders(HttpStatusCode.OK.value, response.size.toLong())
@@ -84,7 +86,8 @@ class KbffProxySecurityIntegrationTest {
 
             assertEquals(HttpStatusCode.OK, response.status)
             assertTrue(body.contentEquals(receivedBody.get()))
-            assertEquals("chunked", receivedTransferEncoding.get())
+            assertEquals("", receivedTransferEncoding.get())
+            assertEquals(body.size.toString(), receivedContentLength.get())
         } finally {
             suppliedClient.close()
             upstream.stop(0)
