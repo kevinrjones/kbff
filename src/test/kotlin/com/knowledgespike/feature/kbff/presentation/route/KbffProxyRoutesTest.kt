@@ -29,6 +29,7 @@ import ch.qos.logback.core.read.ListAppender
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.jupiter.api.Test
 import org.koin.dsl.module
 import org.koin.ktor.plugin.Koin
@@ -212,19 +213,19 @@ class KbffProxyRoutesTest {
         val session = newActiveSession()
         val oidcService = mockk<OidcService>()
         val upstreamStarted = CompletableDeferred<Unit>()
-        val upstreamCancelled = AtomicBoolean(false)
+        val upstreamCancelled = CompletableDeferred<Unit>()
         val httpClient = HttpClient(MockEngine {
             upstreamStarted.complete(Unit)
             try {
                 awaitCancellation()
             } finally {
-                upstreamCancelled.set(true)
+                upstreamCancelled.complete(Unit)
             }
         })
         val config = testProxyConfiguration().apply {
             proxy {
                 endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
-                requestTimeoutMillis = 100
+                requestTimeoutMillis = 250
             }
             security { enableCsrf = false }
         }
@@ -242,9 +243,15 @@ class KbffProxyRoutesTest {
             header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
         }
 
-        upstreamStarted.await()
         assertEquals(HttpStatusCode.GatewayTimeout, response.status)
-        assertTrue(upstreamCancelled.get())
+        assertTrue(
+            withTimeoutOrNull(5_000) { upstreamStarted.await() } != null,
+            "Upstream request did not start before timeout"
+        )
+        assertTrue(
+            withTimeoutOrNull(5_000) { upstreamCancelled.await() } != null,
+            "Upstream request was not cancelled after timeout"
+        )
     }
 
 
