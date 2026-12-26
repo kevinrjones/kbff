@@ -732,4 +732,96 @@ class OidcServiceTest {
         val caught = runCatching { service.getAuthorizationUrl("state123", "nonce456", "challenge789") }.exceptionOrNull()
         expectThat(caught).isA<kotlinx.coroutines.CancellationException>()
     }
+
+    @Test
+    fun `discovery rejects oversized response body`(): Unit = runBlocking {
+        val oversized = "a".repeat(OidcService.MAX_OIDC_RESPONSE_BYTES + 1)
+        val service = createService(MockEngine { request ->
+            if (request.url.encodedPath == "/.well-known/openid-configuration") {
+                respond(oversized, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            } else {
+                respondError(HttpStatusCode.NotFound)
+            }
+        })
+
+        val result = service.getAuthorizationUrl("state123", "nonce456", "challenge789")
+        assertTrue(result is Either.Left<*>)
+    }
+
+    @Test
+    fun `token endpoint rejects oversized response body`(): Unit = runBlocking {
+        val oversized = """{"access_token":"${"a".repeat(OidcService.MAX_OIDC_RESPONSE_BYTES + 1)}"}"""
+        val service = createService(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(
+                    metadataResponse,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/token" -> respond(
+                    oversized,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        })
+
+        val result = service.refreshTokens("old-refresh")
+        assertTrue(result is Either.Left<*>)
+    }
+
+    @Test
+    fun `PAR endpoint rejects oversized response body`(): Unit = runBlocking {
+        val oversized = """{"request_uri":"urn:test:${"a".repeat(OidcService.MAX_OIDC_RESPONSE_BYTES + 1)}"}"""
+        val service = createService(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(
+                    metadataWithParResponse,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/par" -> respond(
+                    oversized,
+                    HttpStatusCode.Created,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        })
+
+        val result = service.getAuthorizationUrl("state123", "nonce456", "challenge789")
+        assertTrue(result is Either.Left<*>)
+    }
+
+    @Test
+    fun `UserInfo rejects oversized response body`(): Unit = runBlocking {
+        val oversized = """{"sub":"user1","pad":"${"a".repeat(OidcService.MAX_OIDC_RESPONSE_BYTES + 1)}"}"""
+        val service = createService(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(
+                    metadataResponse,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/userinfo" -> respond(
+                    oversized,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        })
+
+        val result = service.getUserInfoClaims("access-token")
+        assertTrue(result is Either.Right<*>)
+        expectThat((result as Either.Right).value).isEmpty()
+    }
+
+    @Test
+    fun `clampTimeoutMillis clamps values outside Int range`() {
+        expectThat(OidcService.clampTimeoutMillis(-5L)).isEqualTo(0)
+        expectThat(OidcService.clampTimeoutMillis(5_000L)).isEqualTo(5_000)
+        expectThat(OidcService.clampTimeoutMillis(Int.MAX_VALUE.toLong() + 100L)).isEqualTo(Int.MAX_VALUE)
+    }
 }

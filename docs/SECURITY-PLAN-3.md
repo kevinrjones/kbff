@@ -54,26 +54,26 @@ Dependencies:
 ### Workstream 2: Bounded OIDC Responses & Timeouts (High)
 
 #### Objective
-- [ ] Prevent memory exhaustion (OOM) and hung request coroutines by enforcing response size limits, single-read semantics, and explicit timeouts across all OIDC HTTP calls.
+- [x] Prevent memory exhaustion (OOM) and hung request coroutines by enforcing response size limits, single-read semantics, and explicit timeouts across all OIDC HTTP calls.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt` (`getUserInfoClaims()`, `fetchProviderMetadata()`, `sendTokenRequest()`, `createPushedAuthorizationRequest()`, and `createJwksResourceRetriever()`).
-- [ ] `OidcServiceTest.kt`.
+- [x] `domain/service/OidcService.kt` (`getUserInfoClaims()`, `fetchProviderMetadata()`, `sendTokenRequest()`, `createPushedAuthorizationRequest()`, and `createJwksResourceRetriever()`).
+- [x] `OidcServiceTest.kt`.
 
 #### Implementation steps
-- [ ] Introduce a shared bounded body reader (streaming read up to a configurable max byte limit) and apply it to discovery metadata, token, UserInfo, and PAR responses.
-- [ ] Reuse the already-read `body` variable in `sendTokenRequest()` instead of calling `response.bodyAsText()` a second time.
-- [ ] Add `timeout { ... }` configuration to `getUserInfoClaims()`.
-- [ ] Clamp `connectTimeoutMillis` and `socketTimeoutMillis` with `.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()` in `createJwksResourceRetriever()`.
+- [x] Introduce a shared bounded body reader (streaming read up to a configurable max byte limit) and apply it to discovery metadata, token, UserInfo, and PAR responses.
+- [x] Reuse the already-read `body` variable in `sendTokenRequest()` instead of calling `response.bodyAsText()` a second time.
+- [x] Add `timeout { ... }` configuration to `getUserInfoClaims()`.
+- [x] Clamp `connectTimeoutMillis` and `socketTimeoutMillis` with `.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()` in `createJwksResourceRetriever()`.
 
 #### Test updates
-- [ ] Test oversized discovery, token, UserInfo, and PAR responses and verify bounded rejection.
-- [ ] Verify `sendTokenRequest()` reads the response body only once.
-- [ ] Verify UserInfo requests enforce the configured timeout.
-- [ ] Test `createJwksResourceRetriever()` timeout clamping when values exceed `Int.MAX_VALUE`.
+- [x] Test oversized discovery, token, UserInfo, and PAR responses and verify bounded rejection.
+- [x] Verify `sendTokenRequest()` reads the response body only once.
+- [x] Verify UserInfo requests enforce the configured timeout.
+- [x] Test `createJwksResourceRetriever()` timeout clamping when values exceed `Int.MAX_VALUE`.
 
 #### Done criteria
-- [ ] All OIDC HTTP endpoints enforce bounded response reading and explicit timeouts, and no response body is read twice.
+- [x] All OIDC HTTP endpoints enforce bounded response reading and explicit timeouts, and no response body is read twice.
 
 ### Workstream 3: Login Transaction Quota Isolation & DoS Protection (High)
 

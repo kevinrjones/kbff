@@ -27,8 +27,10 @@ import io.ktor.client.plugins.*
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
+import io.ktor.utils.io.*
 import kotlinx.serialization.json.*
 import org.slf4j.LoggerFactory
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
@@ -289,6 +291,10 @@ class OidcService(
 
         return try {
             val response = oidcHttpClient.get(userInfoUrl) {
+                timeout {
+                    connectTimeoutMillis = configuration.oidc.connectTimeoutMillis
+                    socketTimeoutMillis = configuration.oidc.socketTimeoutMillis
+                }
                 bearerAuth(accessToken)
             }
 
@@ -297,7 +303,7 @@ class OidcService(
                 return emptyList<KbffClaim>().right()
             }
 
-            val body = response.bodyAsText()
+            val body = readBodyBounded(response)
             val json = when (val parsed = parseJson(body)) {
                 is Either.Left -> return parsed.value.left()
                 is Either.Right -> parsed.value
@@ -423,7 +429,7 @@ class OidcService(
         if (response.status != HttpStatusCode.OK) {
             throw IOException("OIDC discovery returned a non-success status")
         }
-        val body = response.bodyAsText()
+        val body = readBodyBounded(response)
         if (body.isBlank()) throw ParseException("OIDC metadata response was empty")
         return OIDCProviderMetadata.parse(body)
     }
@@ -510,14 +516,19 @@ class OidcService(
             return NetworkError("Token request network failure").left()
         }
 
-        val body = response.bodyAsText()
+        val body = try {
+            readBodyBounded(response)
+        } catch (_: IOException) {
+            logger.warn("OIDC token response exceeded size limit or failed to read")
+            return InvalidTokenResponseError("Token response could not be read safely").left()
+        }
         val tokenResponse = try {
             TokenResponse.parse(HTTPResponse(response.status.value).apply {
                 setHeader(
                     HttpHeaders.ContentType,
                     response.headers[HttpHeaders.ContentType] ?: ContentType.Application.Json.toString()
                 )
-                setBody(response.bodyAsText())
+                setBody(body)
             })
         } catch (_: ParseException) {
             logger.warn("Failed to parse OIDC token response")
@@ -603,7 +614,7 @@ class OidcService(
                 return NetworkError("PAR endpoint returned a non-success status").left()
             }
 
-            val body = response.bodyAsText()
+            val body = readBodyBounded(response)
             val json = when (val parsed = parseJson(body)) {
                 is Either.Left -> return parsed.value.left()
                 is Either.Right -> parsed.value
@@ -640,6 +651,27 @@ class OidcService(
         return "Basic $credentials"
     }
 
+    private suspend fun readBodyBounded(
+        response: HttpResponse,
+        maxBytes: Int = MAX_OIDC_RESPONSE_BYTES
+    ): String {
+        val channel = response.bodyAsChannel()
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(DEFAULT_READ_BUFFER_SIZE)
+        var totalBytes = 0
+        while (!channel.isClosedForRead) {
+            val read = channel.readAvailable(buffer, 0, buffer.size)
+            if (read == -1) break
+            if (read == 0) continue
+            totalBytes += read
+            if (totalBytes > maxBytes) {
+                throw IOException("OIDC response exceeds the configured size limit")
+            }
+            output.write(buffer, 0, read)
+        }
+        return output.toString(StandardCharsets.UTF_8)
+    }
+
     private fun parseJson(responseBody: String): Either<OidcFlowError, JsonObject> {
         return try {
             Json.parseToJsonElement(responseBody).jsonObject.right()
@@ -659,8 +691,8 @@ class OidcService(
         val connection = url.openConnection() as? HttpURLConnection
             ?: throw IOException("Unsupported JWKS connection type")
         connection.instanceFollowRedirects = false
-        connection.connectTimeout = oidc.connectTimeoutMillis.toInt()
-        connection.readTimeout = oidc.socketTimeoutMillis.toInt()
+        connection.connectTimeout = clampTimeoutMillis(oidc.connectTimeoutMillis)
+        connection.readTimeout = clampTimeoutMillis(oidc.socketTimeoutMillis)
         try {
             if (connection.responseCode !in 200..299) {
                 throw IOException("JWKS endpoint returned a non-success status")
@@ -735,8 +767,13 @@ class OidcService(
             existingAudiences.isNotEmpty() && existingAudiences == replacementAudiences
     }
 
-    private companion object {
+    internal companion object {
         const val MAX_JWKS_BYTES = 1024 * 1024
+        const val MAX_OIDC_RESPONSE_BYTES = 1024 * 1024
+        private const val DEFAULT_READ_BUFFER_SIZE = 8192
+
+        fun clampTimeoutMillis(millis: Long): Int =
+            millis.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     }
 
     private enum class TokenAuthMethod {
