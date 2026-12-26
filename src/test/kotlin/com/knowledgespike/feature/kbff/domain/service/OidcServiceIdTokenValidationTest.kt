@@ -79,9 +79,64 @@ class OidcServiceIdTokenValidationTest {
                     service.exchangeCodeForTokens("authorization-code", "verifier", loginSession())
                 }
                 assertTrue(result is Either.Left<*>, "Expected $case ID token to be rejected")
+                assertEquals("Failed to validate ID token", (result as Either.Left).value.message)
             } finally {
                 client.close()
             }
+        }
+    }
+
+    @Test
+    fun `missing jwkSetURI in metadata is rejected cleanly`() = withJwksServer { jwksUri, signingKey ->
+        val metadataWithoutJwks = """
+            {
+              "issuer": "$issuer",
+              "authorization_endpoint": "$issuer/connect/authorize",
+              "token_endpoint": "$issuer/connect/token",
+              "response_types_supported": ["code"],
+              "subject_types_supported": ["public"],
+              "id_token_signing_alg_values_supported": ["RS256"]
+            }
+        """.trimIndent()
+        val client = HttpClient(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(
+                    metadataWithoutJwks,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/token" -> respond(
+                    tokenResponse(signedIdToken(signingKey, nonce = expectedNonce)),
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        })
+        val configuration = KbffConfiguration().apply {
+            environment(isProduction = false)
+            oidc {
+                authority = issuer
+                clientId = "test-client"
+                clientSecret = "test-secret"
+                redirectUri = "https://app.example.com/callback"
+                allowedEndpointOrigins = listOf(jwksUri.toOrigin())
+            }
+        }
+        val service = OidcService(client, configuration)
+        try {
+            val result = runBlocking {
+                service.exchangeCodeForTokens("authorization-code", "verifier", loginSession())
+            }
+            assertTrue(result is Either.Left<*>)
+            val message = (result as Either.Left).value.message
+            assertTrue(
+                message == "OIDC metadata did not declare a JWKS URI" ||
+                    message == "Failed to parse OIDC metadata",
+                "Unexpected error message: $message"
+            )
+        } finally {
+            client.close()
         }
     }
 

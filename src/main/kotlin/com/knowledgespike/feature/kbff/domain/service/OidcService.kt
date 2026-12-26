@@ -352,11 +352,13 @@ class OidcService(
                 is Either.Right -> metadataResult.value
             }
 
+            val jwkSetUri = metadata.jwkSetURI
+                ?: return ValidationError("OIDC metadata did not declare a JWKS URI").left()
             val validator = IDTokenValidator(
                 metadata.issuer,
                 ClientID(configuration.oidc.clientId),
                 JWSAlgorithm.RS256,
-                metadata.jwkSetURI.toURL(),
+                jwkSetUri.toURL(),
                 createJwksResourceRetriever()
             )
             val signedJwt = SignedJWT.parse(idToken)
@@ -373,9 +375,11 @@ class OidcService(
                     else -> listOf(KbffClaim(key, value?.toString() ?: ""))
                 }
             }.right()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             logger.warn("Failed to validate ID token: {}", e::class.simpleName)
-            ValidationError("Failed to validate ID token: ${e.message}").left()
+            ValidationError("Failed to validate ID token").left()
         }
     }
 

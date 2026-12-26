@@ -262,25 +262,25 @@ Dependencies:
 ### Workstream 12: ID-Token Validation Error Handling & Cancellation (Medium)
 
 #### Objective
-- [ ] Preserve coroutine cancellation, prevent internal error detail leakage, and guard against null `jwkSetURI` during ID-token validation.
+- [x] Preserve coroutine cancellation, prevent internal error detail leakage, and guard against null `jwkSetURI` during ID-token validation.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt` (`parseAndValidateIdToken()`).
-- [ ] `OidcServiceTest.kt`.
+- [x] `domain/service/OidcService.kt` (`parseAndValidateIdToken()`).
+- [x] `OidcServiceTest.kt`.
 
 #### Implementation steps
-- [ ] Rethrow `CancellationException` inside `parseAndValidateIdToken()`.
-- [ ] Return a fixed, sanitized error message in `ValidationError` instead of interpolating `${e.message}`.
-- [ ] Guard `metadata.jwkSetURI != null` before calling `.toURL()`.
-- [ ] Confirm whether `JWSAlgorithm.RS256` should remain hardcoded or allow explicit configuration for `ES256`/`PS256` providers.
+- [x] Rethrow `CancellationException` inside `parseAndValidateIdToken()`.
+- [x] Return a fixed, sanitized error message in `ValidationError` instead of interpolating `${e.message}`.
+- [x] Guard `metadata.jwkSetURI != null` before calling `.toURL()`.
+- [x] Confirm whether `JWSAlgorithm.RS256` should remain hardcoded or allow explicit configuration for `ES256`/`PS256` providers.
 
 #### Test updates
-- [ ] Test that `CancellationException` propagates out of `parseAndValidateIdToken()`.
-- [ ] Test that validation failures return a generic error message without raw parser/URL details.
-- [ ] Test handling of null `jwkSetURI` in provider metadata.
+- [x] Test that `CancellationException` propagates out of `parseAndValidateIdToken()`.
+- [x] Test that validation failures return a generic error message without raw parser/URL details.
+- [x] Test handling of null `jwkSetURI` in provider metadata.
 
 #### Done criteria
-- [ ] `parseAndValidateIdToken()` preserves cancellation, handles missing `jwkSetURI`, and does not leak exception details.
+- [x] `parseAndValidateIdToken()` preserves cancellation, handles missing `jwkSetURI`, and does not leak exception details.
 
 ### Workstream 13: UserInfo Error Handling (Medium)
 
