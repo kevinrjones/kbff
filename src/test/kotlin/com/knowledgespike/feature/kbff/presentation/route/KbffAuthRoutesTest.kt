@@ -512,9 +512,15 @@ class KbffAuthRoutesTest {
         val callbackResponse = client.get("/signin-oidc?code=code123&state=state123") {
             header(HttpHeaders.Cookie, "$existingCookie; $loginCookie")
         }
-        val authenticatedCookie = callbackResponse.headers[HttpHeaders.SetCookie]
+        val setCookies = callbackResponse.headers.getAll(HttpHeaders.SetCookie).orEmpty()
+        val authenticatedCookie = setCookies
+            .firstOrNull { it.startsWith("KBFF_SESSION=") }
             ?.substringBefore(";")
             ?: error("Callback response did not set a session cookie")
+        val clearedBindingCookie = setCookies
+            .firstOrNull { it.startsWith("__Host-KBFF_LOGIN_BINDING=") }
+            ?: error("Callback response did not clear the login binding cookie")
+        expectThat(clearedBindingCookie).contains("Max-Age=0")
 
         assertEquals(HttpStatusCode.Found, callbackResponse.status)
         assertNotEquals(loginCookie, authenticatedCookie)
@@ -1130,6 +1136,35 @@ class KbffAuthRoutesTest {
         }
 
         assertEquals(HttpStatusCode.BadRequest, callbackResponse.status)
+    }
+
+    @Test
+    fun `sequential logins issue distinct binding cookies even when client sends existing binding`() = testApplication {
+        val oidcService = mockk<OidcService>()
+        every { oidcService.generateState() } answers { java.util.UUID.randomUUID().toString() }
+        every { oidcService.generateNonce() } answers { java.util.UUID.randomUUID().toString() }
+        every { oidcService.generateCodeVerifier() } returns "verifier789"
+        every { oidcService.generateCodeChallenge(any()) } returns "challenge012"
+        coEvery { oidcService.getAuthorizationUrl(any(), any(), any()) } returns "https://auth.com/login".right()
+        val storage = InMemoryKbffSessionStorage()
+
+        application {
+            val config = KbffConfiguration()
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage)
+            }
+            routing {
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
+            }
+        }
+
+        val client = createClient { followRedirects = false }
+        val firstBinding = client.get("/bff/login").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val secondBinding = client.get("/bff/login") {
+            header(HttpHeaders.Cookie, firstBinding)
+        }.headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+
+        assertNotEquals(firstBinding, secondBinding)
     }
 }
 

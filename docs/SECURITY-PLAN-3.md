@@ -185,22 +185,22 @@ Dependencies:
 ### Workstream 8: Login Binding Cookie Lifecycle (Medium)
 
 #### Objective
-- [ ] Prevent reuse and cross-login correlation of the `KBFF_LOGIN_BINDING` cookie.
+- [x] Prevent reuse and cross-login correlation of the `KBFF_LOGIN_BINDING` cookie.
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt`.
-- [ ] `KbffAuthRoutesTest.kt`.
+- [x] `presentation/route/KbffAuthRoutes.kt`.
+- [x] `KbffAuthRoutesTest.kt`.
 
 #### Implementation steps
-- [ ] Issue a fresh short-lived `KBFF_LOGIN_BINDING` cookie per login flow instead of reusing an existing cookie.
-- [ ] Clear `KBFF_LOGIN_BINDING` (`Max-Age=0`) upon successful callback completion using matching cookie attributes (`HttpOnly`, `SameSite`, `Secure`, `Path`).
+- [x] Issue a fresh short-lived `KBFF_LOGIN_BINDING` cookie per login flow instead of reusing an existing cookie.
+- [x] Clear `KBFF_LOGIN_BINDING` (`Max-Age=0`) upon successful callback completion using matching cookie attributes (`HttpOnly`, `SameSite`, `Secure`, `Path`).
 
 #### Test updates
-- [ ] Verify callback clears `KBFF_LOGIN_BINDING` with `Max-Age=0`.
-- [ ] Verify sequential logins issue distinct binding cookies.
+- [x] Verify callback clears `KBFF_LOGIN_BINDING` with `Max-Age=0`.
+- [x] Verify sequential logins issue distinct binding cookies.
 
 #### Done criteria
-- [ ] `KBFF_LOGIN_BINDING` is scoped to a single login attempt and cleared when the callback finishes.
+- [x] `KBFF_LOGIN_BINDING` is scoped to a single login attempt and cleared when the callback finishes.
 
 ### Workstream 9: Session-ID Rotation & Test Assertion (Medium)
 

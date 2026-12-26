@@ -84,10 +84,7 @@ fun Route.kbffAuthRoutes(
                 csrfToken = oidcService.generateState()
             )
             val cookieName = loginBindingCookieName(configuration)
-            val existingBindings = call.cookieValues(cookieName)
-            val bindingId = existingBindings.singleOrNull()
-                ?.takeIf(::isValidLoginBindingId)
-                ?: oidcService.generateState()
+            val bindingId = oidcService.generateState()
             val transactionKey = loginTransactionKey(state)
             try {
                 loginTransactionStorage.write(
@@ -249,6 +246,7 @@ fun Route.kbffAuthRoutes(
             transportSessionId?.let { configuredStorage.invalidate(it) }
             call.attributes.remove(KTOR_SESSION_ID_ATTRIBUTE)
             call.sessions.set(finalSession)
+            call.clearLoginBindingCookie(cookieName, configuration)
             call.respondRedirect(redirectUrl)
         }
     }
@@ -381,6 +379,21 @@ private fun ApplicationCall.setLoginBindingCookie(
         add("$name=$bindingId")
         add("Path=/")
         add("Max-Age=${LOGIN_TRANSACTION_TTL_MILLIS / 1000}")
+        add("HttpOnly")
+        add("SameSite=Lax")
+        if (configuration.isProduction) add("Secure")
+    }
+    response.headers.append(HttpHeaders.SetCookie, attributes.joinToString("; "))
+}
+
+private fun ApplicationCall.clearLoginBindingCookie(
+    name: String,
+    configuration: KbffConfiguration
+) {
+    val attributes = buildList {
+        add("$name=")
+        add("Path=/")
+        add("Max-Age=0")
         add("HttpOnly")
         add("SameSite=Lax")
         if (configuration.isProduction) add("Secure")
