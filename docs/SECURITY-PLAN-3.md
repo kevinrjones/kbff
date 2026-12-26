@@ -365,21 +365,21 @@ Dependencies:
 ### Workstream 17: Fail-Closed Callback on Missing Access Token (Medium)
 
 #### Objective
-- [ ] Prevent creating a half-authenticated session when the token endpoint omits `access_token` or returns an invalid expiry.
+- [x] Prevent creating a half-authenticated session when the token endpoint omits `access_token` or returns an invalid expiry.
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt` (callback handler).
-- [ ] `KbffAuthRoutesTest.kt`.
+- [x] `presentation/route/KbffAuthRoutes.kt` (callback handler).
+- [x] `KbffAuthRoutesTest.kt`.
 
 #### Implementation steps
-- [ ] Fail closed in the callback when `access_token` is null/blank (or `expiresAt` is missing/already expired) before invalidating the existing session or calling `call.sessions.set()`.
+- [x] Fail closed in the callback when `access_token` is null/blank (or `expiresAt` is missing/already expired) before invalidating the existing session or calling `call.sessions.set()`.
 
 #### Test updates
-- [ ] Add a callback test where `exchangeCodeForTokens` returns `accessToken = null` and assert a `400`/`401` error with no session created.
-- [ ] Test missing/expired `expiresAt` in the callback response.
+- [x] Add a callback test where `exchangeCodeForTokens` returns `accessToken = null` and assert a `400`/`401` error with no session created.
+- [x] Test missing/expired `expiresAt` in the callback response.
 
 #### Done criteria
-- [ ] No session is created and no existing session is invalidated when the token response lacks a usable access token or valid expiry.
+- [x] No session is created and no existing session is invalidated when the token response lacks a usable access token or valid expiry.
 
 ### Workstream 18: Lower-Priority Hardening
 

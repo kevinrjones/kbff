@@ -210,35 +210,36 @@ fun Route.kbffAuthRoutes(
                 is arrow.core.Either.Right -> tokenResult.value
             }
 
-            val finalSession = if (updatedSession.accessToken != null) {
-                val expectedSubject = updatedSession.claims.singleOrNull { it.type == "sub" }?.value
-                if (expectedSubject.isNullOrBlank()) {
-                    call.respondOidcError(ValidationError("Validated ID token did not contain a subject"))
+            val accessToken = updatedSession.accessToken
+            val tokenExpiresAt = updatedSession.expiresAt
+            val callbackNow = System.currentTimeMillis()
+            if (accessToken.isNullOrBlank() || tokenExpiresAt == null || tokenExpiresAt <= callbackNow) {
+                logger.warn("OIDC token exchange returned a missing/blank access token or invalid expiry")
+                call.respondOidcError(InvalidTokenResponseError("Token response did not contain a valid access token"))
+                return@get
+            }
+
+            val expectedSubject = updatedSession.claims.singleOrNull { it.type == "sub" }?.value
+            if (expectedSubject.isNullOrBlank()) {
+                call.respondOidcError(ValidationError("Validated ID token did not contain a subject"))
+                return@get
+            }
+            val userInfoClaims = when (
+                val userInfoResult = oidcService.getUserInfoClaims(accessToken, expectedSubject)
+            ) {
+                is arrow.core.Either.Left -> {
+                    call.respondOidcError(userInfoResult.value)
                     return@get
                 }
-                val userInfoClaims = when (
-                    val userInfoResult = oidcService.getUserInfoClaims(updatedSession.accessToken, expectedSubject)
-                ) {
-                    is arrow.core.Either.Left -> {
-                        call.respondOidcError(userInfoResult.value)
-                        return@get
-                    }
 
-                    is arrow.core.Either.Right -> userInfoResult.value
-                }
-                updatedSession.copy(
-                    userInfoClaims = userInfoClaims,
-                    csrfToken = oidcService.generateState(),
-                    createdAt = loginSession.createdAt,
-                    lastAccessedAt = System.currentTimeMillis()
-                )
-            } else {
-                updatedSession.copy(
-                    csrfToken = oidcService.generateState(),
-                    createdAt = loginSession.createdAt,
-                    lastAccessedAt = System.currentTimeMillis()
-                )
+                is arrow.core.Either.Right -> userInfoResult.value
             }
+            val finalSession = updatedSession.copy(
+                userInfoClaims = userInfoClaims,
+                csrfToken = oidcService.generateState(),
+                createdAt = loginSession.createdAt,
+                lastAccessedAt = callbackNow
+            )
 
             val redirectUrl = normalizeReturnUrl(
                 returnUrl = loginSession.returnUrl,

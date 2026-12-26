@@ -455,6 +455,7 @@ class KbffAuthRoutesTest {
             accessToken = "access-token-secret",
             idToken = "id-token-secret",
             refreshToken = "refresh-token-secret",
+            expiresAt = System.currentTimeMillis() + 60_000,
             claims = listOf(
                 KbffClaim("sub", "user-123"),
                 KbffClaim("private_claim", "private-claim-secret")
@@ -1165,6 +1166,69 @@ class KbffAuthRoutesTest {
         }.headers[HttpHeaders.SetCookie]!!.substringBefore(";")
 
         assertNotEquals(firstBinding, secondBinding)
+    }
+
+    @Test
+    fun `callback fails closed when token response omits access token or has invalid expiry`() {
+        val now = System.currentTimeMillis()
+        val cases = listOf(
+            "missing-access-token" to KbffSession(
+                sessionId = "s1",
+                accessToken = null,
+                expiresAt = now + 60_000,
+                claims = listOf(KbffClaim("sub", "user-123"))
+            ),
+            "missing-expiry" to KbffSession(
+                sessionId = "s2",
+                accessToken = "access-token",
+                expiresAt = null,
+                claims = listOf(KbffClaim("sub", "user-123"))
+            ),
+            "expired-token" to KbffSession(
+                sessionId = "s3",
+                accessToken = "access-token",
+                expiresAt = now - 1_000,
+                claims = listOf(KbffClaim("sub", "user-123"))
+            )
+        )
+
+        for ((caseName, tokenSession) in cases) {
+            val oidcService = mockk<OidcService>()
+            configureLogin(oidcService, state = "state-$caseName")
+            coEvery { oidcService.exchangeCodeForTokens("code123", "verifier789", any()) } returns tokenSession.right()
+            val storage = InMemoryKbffSessionStorage()
+
+            testApplication {
+                application {
+                    install(ContentNegotiation) {
+                        json()
+                    }
+                    val config = KbffConfiguration()
+                    install(Sessions) {
+                        cookie<KbffSession>("KBFF_SESSION", storage)
+                    }
+                    routing {
+                        kbffAuthRoutes(oidcService, config, sessionStorage = storage)
+                        get("/session-probe") {
+                            call.respondText(call.sessions.get<KbffSession>()?.accessToken ?: "none")
+                        }
+                    }
+                }
+
+                val testClient = createClient { followRedirects = false }
+                val loginCookie = testClient.startLogin()
+                val callbackResponse = testClient.get("/signin-oidc?code=code123&state=state-$caseName") {
+                    header(HttpHeaders.Cookie, loginCookie)
+                }
+
+                assertEquals(HttpStatusCode.Unauthorized, callbackResponse.status, "Unexpected status for $caseName")
+                assertEquals(
+                    null,
+                    callbackResponse.headers.getAll(HttpHeaders.SetCookie)?.firstOrNull { it.startsWith("KBFF_SESSION=") },
+                    "Should not set session cookie for $caseName"
+                )
+            }
+        }
     }
 }
 
