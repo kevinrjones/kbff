@@ -531,4 +531,60 @@ class OidcServiceTest {
         // Should not throw
         OidcService(client, config)
     }
+
+    @Test
+    fun `basic auth encodes client id and secret per RFC 6749 section 2_3_1`(): Unit = runBlocking {
+        val clientId = "client:id+1=2%3 é"
+        val clientSecret = "sec:ret+4=5%6 ü"
+        val expectedEncodedId = java.net.URLEncoder.encode(clientId, java.nio.charset.StandardCharsets.UTF_8)
+        val expectedEncodedSecret = java.net.URLEncoder.encode(clientSecret, java.nio.charset.StandardCharsets.UTF_8)
+        val expectedHeader = "Basic " + java.util.Base64.getEncoder()
+            .encodeToString("$expectedEncodedId:$expectedEncodedSecret".toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+
+        val seenHeaders = mutableListOf<String?>()
+        val mockEngine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(
+                    metadataWithParResponse,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/token" -> {
+                    seenHeaders.add(request.headers[HttpHeaders.Authorization])
+                    respond(
+                        """{"error":"invalid_client"}""",
+                        HttpStatusCode.Unauthorized,
+                        headersOf(HttpHeaders.ContentType, "application/json")
+                    )
+                }
+                "/connect/par" -> {
+                    seenHeaders.add(request.headers[HttpHeaders.Authorization])
+                    respond(
+                        buildJsonObject {
+                            put("request_uri", "urn:ietf:params:oauth:request_uri:encoded")
+                            put("expires_in", 90)
+                        }.toString(),
+                        HttpStatusCode.Created,
+                        headersOf(HttpHeaders.ContentType, "application/json")
+                    )
+                }
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        }
+        val config = KbffConfiguration().apply {
+            oidc {
+                authority = "https://auth.example.com"
+                this.clientId = clientId
+                this.clientSecret = clientSecret
+                clientAuthenticationMethod = OidcClientAuthenticationMethod.CLIENT_SECRET_BASIC
+                redirectUri = "https://app.example.com/callback"
+            }
+        }
+        val service = OidcService(HttpClient(mockEngine), config)
+
+        service.refreshTokens("refresh-token")
+        service.getAuthorizationUrl("state123", "nonce456", "challenge789")
+
+        expectThat(seenHeaders).containsExactly(expectedHeader, expectedHeader)
+    }
 }

@@ -224,21 +224,21 @@ Dependencies:
 ### Workstream 10: RFC 6749 §2.3.1 HTTP Basic Credential Encoding (Medium)
 
 #### Objective
-- [ ] Encode `clientId` and `clientSecret` properly before forming the HTTP Basic `Authorization` header.
+- [x] Encode `clientId` and `clientSecret` properly before forming the HTTP Basic `Authorization` header.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt` (`sendTokenRequest()` and `createPushedAuthorizationRequest()`).
-- [ ] `OidcServiceTest.kt`.
+- [x] `domain/service/OidcService.kt` (`sendTokenRequest()` and `createPushedAuthorizationRequest()`).
+- [x] `OidcServiceTest.kt`.
 
 #### Implementation steps
-- [ ] Extract a shared helper that `application/x-www-form-urlencoded` encodes both `clientId` and `clientSecret` per RFC 6749 §2.3.1 before joining with `:` and Base64-encoding UTF-8 bytes.
-- [ ] Use the helper in both token requests and PAR requests.
+- [x] Extract a shared helper that `application/x-www-form-urlencoded` encodes both `clientId` and `clientSecret` per RFC 6749 §2.3.1 before joining with `:` and Base64-encoding UTF-8 bytes.
+- [x] Use the helper in both token requests and PAR requests.
 
 #### Test updates
-- [ ] Add a unit test with a `clientSecret` containing `:`, `%`, `+`, `=`, and non-ASCII characters asserting the exact Base64 Basic header value.
+- [x] Add a unit test with a `clientSecret` containing `:`, `%`, `+`, `=`, and non-ASCII characters asserting the exact Base64 Basic header value.
 
 #### Done criteria
-- [ ] HTTP Basic client authentication strictly follows RFC 6749 §2.3.1 using UTF-8 encoding.
+- [x] HTTP Basic client authentication strictly follows RFC 6749 §2.3.1 using UTF-8 encoding.
 
 ### Workstream 11: Thread-Safe OIDC Metadata Cache (Medium)
 

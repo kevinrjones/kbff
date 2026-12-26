@@ -33,6 +33,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.util.*
@@ -490,9 +491,10 @@ class OidcService(
                             }
 
                             TokenAuthMethod.CLIENT_SECRET_BASIC -> {
-                                val credentials = Base64.getEncoder()
-                                    .encodeToString("${oidc.clientId}:${oidc.clientSecret}".toByteArray())
-                                headers.append(HttpHeaders.Authorization, "Basic $credentials")
+                                headers.append(
+                                    HttpHeaders.Authorization,
+                                    buildBasicAuthHeader(oidc.clientId, oidc.clientSecret)
+                                )
                             }
                         }
                     }.formUrlEncode()
@@ -571,9 +573,10 @@ class OidcService(
                     }.formUrlEncode()
                 )
                 if (oidc.clientSecret.isNotBlank()) {
-                    val credentials =
-                        Base64.getEncoder().encodeToString("${oidc.clientId}:${oidc.clientSecret}".toByteArray())
-                    headers.append(HttpHeaders.Authorization, "Basic $credentials")
+                    headers.append(
+                        HttpHeaders.Authorization,
+                        buildBasicAuthHeader(oidc.clientId, oidc.clientSecret)
+                    )
                 }
             }
 
@@ -590,6 +593,14 @@ class OidcService(
             logger.warn("Failed to create PAR request; using the standard authorization request")
             null
         }
+    }
+
+    private fun buildBasicAuthHeader(clientId: String, clientSecret: String): String {
+        val encodedClientId = URLEncoder.encode(clientId, StandardCharsets.UTF_8)
+        val encodedClientSecret = URLEncoder.encode(clientSecret, StandardCharsets.UTF_8)
+        val credentials = Base64.getEncoder()
+            .encodeToString("$encodedClientId:$encodedClientSecret".toByteArray(StandardCharsets.UTF_8))
+        return "Basic $credentials"
     }
 
     private fun parseJson(responseBody: String): Either<OidcFlowError, JsonObject> {
