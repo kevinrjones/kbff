@@ -285,23 +285,23 @@ Dependencies:
 ### Workstream 13: UserInfo Error Handling (Medium)
 
 #### Objective
-- [ ] Distinguish a missing UserInfo endpoint from transport/server failures and handle unexpected JSON shapes safely.
+- [x] Distinguish a missing UserInfo endpoint from transport/server failures and handle unexpected JSON shapes safely.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt` (`getUserInfoClaims()`).
-- [ ] `OidcServiceTest.kt`.
+- [x] `domain/service/OidcService.kt` (`getUserInfoClaims()`).
+- [x] `OidcServiceTest.kt`.
 
 #### Implementation steps
-- [ ] Return `emptyList<KbffClaim>().right()` only when discovery metadata has no UserInfo endpoint.
-- [ ] Propagate or surface non-200 status codes and network/TLS errors rather than silently failing open with empty claims.
-- [ ] Safely ignore non-primitive elements inside `JsonArray` claim values instead of throwing.
+- [x] Return `emptyList<KbffClaim>().right()` only when discovery metadata has no UserInfo endpoint.
+- [x] Propagate or surface non-200 status codes and network/TLS errors rather than silently failing open with empty claims.
+- [x] Safely ignore non-primitive elements inside `JsonArray` claim values instead of throwing.
 
 #### Test updates
-- [ ] Test UserInfo `500` responses and verify they are not silently treated as empty claims.
-- [ ] Test malformed or nested JSON objects inside claim arrays.
+- [x] Test UserInfo `500` responses and verify they are not silently treated as empty claims.
+- [x] Test malformed or nested JSON objects inside claim arrays.
 
 #### Done criteria
-- [ ] UserInfo transport/status failures are observable, and unexpected claim arrays do not throw.
+- [x] UserInfo transport/status failures are observable, and unexpected claim arrays do not throw.
 
 ### Workstream 14: Upstream `Location` Header Validation (Medium)
 

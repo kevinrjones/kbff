@@ -815,8 +815,7 @@ class OidcServiceTest {
         })
 
         val result = service.getUserInfoClaims("access-token")
-        assertTrue(result is Either.Right<*>)
-        expectThat((result as Either.Right).value).isEmpty()
+        assertTrue(result is Either.Left<*>)
     }
 
     @Test
@@ -849,5 +848,50 @@ class OidcServiceTest {
 
         expectThat(results.all { it is Either.Right<*> }).isTrue()
         expectThat(discoveryCalls.get()).isEqualTo(1)
+    }
+
+    @Test
+    fun `UserInfo returns error on non-200 response`(): Unit = runBlocking {
+        val service = createService(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(
+                    metadataResponse,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/userinfo" -> respondError(HttpStatusCode.InternalServerError)
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        })
+
+        val result = service.getUserInfoClaims("access-token")
+        assertTrue(result is Either.Left<*>)
+    }
+
+    @Test
+    fun `UserInfo ignores non-primitive elements in claim arrays`(): Unit = runBlocking {
+        val userInfoBody = """{"sub":"user123","roles":["admin",{"nested":true},["inner"],"user"]}"""
+        val service = createService(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(
+                    metadataResponse,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                "/connect/userinfo" -> respond(
+                    userInfoBody,
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        })
+
+        val result = service.getUserInfoClaims("access-token", expectedSubject = "user123")
+        val claims = when (result) {
+            is Either.Left -> error("Expected claims, got ${result.value.message}")
+            is Either.Right -> result.value
+        }
+        expectThat(claims.filter { it.type == "roles" }.map { it.value }).containsExactly("admin", "user")
     }
 }

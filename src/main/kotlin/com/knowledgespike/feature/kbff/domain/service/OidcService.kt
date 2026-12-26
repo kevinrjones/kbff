@@ -308,7 +308,7 @@ class OidcService(
 
             if (response.status != HttpStatusCode.OK) {
                 logger.warn("User info request failed with status {}", response.status)
-                return emptyList<KbffClaim>().right()
+                return NetworkError("UserInfo endpoint returned a non-success status").left()
             }
 
             val body = readBodyBounded(response)
@@ -324,16 +324,21 @@ class OidcService(
 
             json.entries.flatMap { (key, element) ->
                 when (element) {
-                    is JsonArray -> element.map { KbffClaim(key, it.jsonPrimitive.content) }
+                    is JsonArray -> element.mapNotNull { item ->
+                        (item as? JsonPrimitive)?.contentOrNull?.let { KbffClaim(key, it) }
+                    }
                     is JsonPrimitive -> listOf(KbffClaim(key, element.content))
                     else -> emptyList()
                 }
             }.right()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
-            logger.warn("Failed to fetch OIDC UserInfo response")
-            emptyList<KbffClaim>().right()
+        } catch (error: IOException) {
+            logger.warn("Failed to fetch OIDC UserInfo response: {}", error::class.simpleName)
+            NetworkError("Failed to fetch UserInfo response").left()
+        } catch (error: Exception) {
+            logger.warn("Failed to process OIDC UserInfo response: {}", error::class.simpleName)
+            ValidationError("Failed to process UserInfo response").left()
         }
     }
 
