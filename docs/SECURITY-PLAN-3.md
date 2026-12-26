@@ -103,23 +103,23 @@ Dependencies:
 ### Workstream 4: Logout `id_token_hint` Exposure & Redirect Validation (High)
 
 #### Objective
-- [ ] Avoid leaking `id_token_hint` PII/JWT claims in logout URLs when not needed and validate `postLogoutRedirectUri` before redirecting.
+- [x] Avoid leaking `id_token_hint` PII/JWT claims in logout URLs when not needed and validate `postLogoutRedirectUri` before redirecting.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt` (`getLogoutUrl()`), `domain/model/KbffConfiguration.kt`, and `presentation/route/KbffAuthRoutes.kt`.
-- [ ] `OidcServiceTest.kt` and `KbffAuthRoutesTest.kt`.
+- [x] `domain/service/OidcService.kt` (`getLogoutUrl()`), `domain/model/KbffConfiguration.kt`, and `presentation/route/KbffAuthRoutes.kt`.
+- [x] `OidcServiceTest.kt` and `KbffAuthRoutesTest.kt`.
 
 #### Implementation steps
-- [ ] Make sending `id_token_hint` in the logout URL configurable (or omit it when the provider supports `client_id` + `post_logout_redirect_uri` per OIDC RP-Initiated Logout).
-- [ ] Validate `postLogoutRedirectUri` against a trusted origin/scheme in non-production mode as well as production mode, and consider pairing with an RP-initiated logout `state` parameter.
-- [ ] Document that access logging should strip query parameters on logout endpoints.
+- [x] Make sending `id_token_hint` in the logout URL configurable (or omit it when the provider supports `client_id` + `post_logout_redirect_uri` per OIDC RP-Initiated Logout).
+- [x] Validate `postLogoutRedirectUri` against a trusted origin/scheme in non-production mode as well as production mode, and consider pairing with an RP-initiated logout `state` parameter.
+- [x] Document that access logging should strip query parameters on logout endpoints.
 
 #### Test updates
-- [ ] Verify `id_token_hint` is omitted from the logout URL when configured off.
-- [ ] Verify invalid or untrusted `postLogoutRedirectUri` values are rejected.
+- [x] Verify `id_token_hint` is omitted from the logout URL when configured off.
+- [x] Verify invalid or untrusted `postLogoutRedirectUri` values are rejected.
 
 #### Done criteria
-- [ ] Deployments can omit `id_token_hint` from logout URLs, and `postLogoutRedirectUri` is validated consistently.
+- [x] Deployments can omit `id_token_hint` from logout URLs, and `postLogoutRedirectUri` is validated consistently.
 
 ### Workstream 5: Concurrent Refresh-Token Rotation Deduplication (Medium)
 

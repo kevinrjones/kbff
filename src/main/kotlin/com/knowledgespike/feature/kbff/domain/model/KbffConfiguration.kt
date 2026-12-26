@@ -22,6 +22,7 @@ data class OidcConfiguration(
     val scopes: List<String> = listOf("openid", "profile"),
     val redirectUri: String = "",
     val postLogoutRedirectUri: String = "",
+    val includeIdTokenHintInLogout: Boolean = true,
     val sslTrustAll: Boolean = false,
     val sslCertificatePath: String? = null,
     val connectTimeoutMillis: Long = 5000L,
@@ -30,7 +31,7 @@ data class OidcConfiguration(
     val clientAuthenticationMethod: OidcClientAuthenticationMethod = OidcClientAuthenticationMethod.CLIENT_SECRET_BASIC
 ) {
     override fun toString(): String {
-        return "OidcConfiguration(authority='$authority', discoveryUrl='$discoveryUrl', clientId='$clientId', clientSecret='****', scopes=$scopes, redirectUri='$redirectUri', postLogoutRedirectUri='$postLogoutRedirectUri', sslTrustAll=$sslTrustAll, sslCertificatePath=$sslCertificatePath, connectTimeoutMillis=$connectTimeoutMillis, socketTimeoutMillis=$socketTimeoutMillis, allowedEndpointOrigins=$allowedEndpointOrigins, clientAuthenticationMethod=$clientAuthenticationMethod)"
+        return "OidcConfiguration(authority='$authority', discoveryUrl='$discoveryUrl', clientId='$clientId', clientSecret='****', scopes=$scopes, redirectUri='$redirectUri', postLogoutRedirectUri='$postLogoutRedirectUri', includeIdTokenHintInLogout=$includeIdTokenHintInLogout, sslTrustAll=$sslTrustAll, sslCertificatePath=$sslCertificatePath, connectTimeoutMillis=$connectTimeoutMillis, socketTimeoutMillis=$socketTimeoutMillis, allowedEndpointOrigins=$allowedEndpointOrigins, clientAuthenticationMethod=$clientAuthenticationMethod)"
     }
 }
 
@@ -92,6 +93,7 @@ class OidcConfigurationBuilder {
     var scopes: List<String> = listOf("openid", "profile")
     var redirectUri: String = ""
     var postLogoutRedirectUri: String = ""
+    var includeIdTokenHintInLogout: Boolean = true
     var sslTrustAll: Boolean = false
     var sslCertificatePath: String? = null
     var connectTimeoutMillis: Long = 5000L
@@ -107,6 +109,7 @@ class OidcConfigurationBuilder {
         scopes,
         redirectUri,
         postLogoutRedirectUri,
+        includeIdTokenHintInLogout,
         sslTrustAll,
         sslCertificatePath,
         connectTimeoutMillis,

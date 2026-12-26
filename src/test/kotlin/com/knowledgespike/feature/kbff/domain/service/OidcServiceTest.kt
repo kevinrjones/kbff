@@ -894,4 +894,67 @@ class OidcServiceTest {
         }
         expectThat(claims.filter { it.type == "roles" }.map { it.value }).containsExactly("admin", "user")
     }
+
+    @Test
+    fun `logout url omits id_token_hint and sends client_id when configured off`(): Unit = runBlocking {
+        val mockEngine = MockEngine { request ->
+            if (request.url.encodedPath == "/.well-known/openid-configuration") {
+                respond(metadataResponse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            } else {
+                respondError(HttpStatusCode.NotFound)
+            }
+        }
+        val config = KbffConfiguration().apply {
+            oidc {
+                authority = "https://auth.example.com"
+                clientId = "test-client"
+                clientSecret = "test-secret"
+                redirectUri = "https://app.example.com/callback"
+                postLogoutRedirectUri = "https://app.example.com/logout-callback"
+                includeIdTokenHintInLogout = false
+            }
+        }
+        val service = OidcService(HttpClient(mockEngine), config)
+        val result = service.getLogoutUrl("id-token-123")
+        val url = when (result) {
+            is Either.Left -> error("Expected logout URL, got ${result.value.message}")
+            is Either.Right -> result.value
+        }
+
+        val uri = Url(url!!)
+        expectThat(uri.parameters["id_token_hint"]).isNull()
+        expectThat(uri.parameters["client_id"]).isEqualTo("test-client")
+        expectThat(uri.parameters["post_logout_redirect_uri"]).isEqualTo("https://app.example.com/logout-callback")
+    }
+
+    @Test
+    fun `logout url rejects untrusted or invalid postLogoutRedirectUri even outside production`(): Unit = runBlocking {
+        val invalidUris = listOf(
+            "javascript:alert(1)",
+            "http://evil.example.com/logout",
+            "https://user:pass@app.example.com/logout",
+            "https://app.example.com/logout#fragment"
+        )
+        for (invalid in invalidUris) {
+            val mockEngine = MockEngine { request ->
+                if (request.url.encodedPath == "/.well-known/openid-configuration") {
+                    respond(metadataResponse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                } else {
+                    respondError(HttpStatusCode.NotFound)
+                }
+            }
+            val config = KbffConfiguration().apply {
+                environment(isProduction = false)
+                oidc {
+                    authority = "https://auth.example.com"
+                    clientId = "test-client"
+                    redirectUri = "https://app.example.com/callback"
+                    postLogoutRedirectUri = invalid
+                }
+            }
+            val service = OidcService(HttpClient(mockEngine), config)
+            val result = service.getLogoutUrl("id-token-123")
+            assertTrue(result is Either.Left<*>, "Expected postLogoutRedirectUri '$invalid' to be rejected")
+        }
+    }
 }

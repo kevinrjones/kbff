@@ -249,17 +249,30 @@ class OidcService(
         val oidc = configuration.oidc
         if (oidc.postLogoutRedirectUri.isEmpty()) return null.right()
 
+        val postLogout = runCatching { URI.create(oidc.postLogoutRedirectUri.trim()) }.getOrNull()
+        if (postLogout == null || !isValidPostLogoutRedirectUri(postLogout)) {
+            return ValidationError("Configured postLogoutRedirectUri is invalid or uses an untrusted scheme").left()
+        }
+
         val metadata = when (val metadataResult = getProviderMetadata()) {
             is Either.Left -> return metadataResult.value.left()
             is Either.Right -> metadataResult.value
         }
         val endSessionEndpoint = metadata.endSessionEndpointURI ?: return null.right()
-        val postLogout = URI.create(oidc.postLogoutRedirectUri)
 
         return URLBuilder(endSessionEndpoint.toString()).apply {
             parameters.append("post_logout_redirect_uri", postLogout.toString())
-            idToken?.let { parameters.append("id_token_hint", it) }
+            if (oidc.includeIdTokenHintInLogout && !idToken.isNullOrBlank()) {
+                parameters.append("id_token_hint", idToken)
+            } else if (oidc.clientId.isNotBlank()) {
+                parameters.append("client_id", oidc.clientId)
+            }
         }.buildString().right()
+    }
+
+    private fun isValidPostLogoutRedirectUri(uri: URI): Boolean {
+        if (uri.host.isNullOrBlank() || uri.rawUserInfo != null || uri.rawFragment != null) return false
+        return isAllowedEndpointScheme(uri)
     }
 
     private fun mapJsonToSession(

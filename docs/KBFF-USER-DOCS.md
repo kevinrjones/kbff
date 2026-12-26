@@ -431,7 +431,7 @@ In a larger React app, put the user and CSRF token in an in-memory context or a 
 
 `POST /bff/logout` requires the same CSRF token returned by `/bff/user`. By default, success is an HTTP redirect. For a JavaScript client, send `Accept: application/json`; a successful response is `200` with `{"redirectUrl":"..."}` and `Cache-Control: no-store`. Navigate to that URL after the response. Do not use `GET` for logout.
 
-When provider logout is not available, `redirectUrl` is `/`; the local KBFF session is still cleared. If KBFF cannot prepare provider logout, it clears the local session and returns an error. A CSRF failure returns `403` and does not clear the session. The provider URL can contain an ID-token hint. Do not log or store it.
+When provider logout is not available, `redirectUrl` is `/`; the local KBFF session is still cleared. If KBFF cannot prepare provider logout, it clears the local session and returns an error. A CSRF failure returns `403` and does not clear the session. The provider URL can contain an ID-token hint. Do not log or store it; configure access logs to strip query parameters on logout endpoints, or set `oidc { includeIdTokenHintInLogout = false }` when your provider supports `client_id` + `post_logout_redirect_uri`.
 
 Register `postLogoutRedirectUri` at the identity provider. The provider may show a logged-out page before it returns to the application. Automatic return behavior is controlled by the provider, not by KBFF. Check exact URI matching, including a trailing slash.
 
