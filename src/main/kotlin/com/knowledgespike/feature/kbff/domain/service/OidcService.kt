@@ -1,10 +1,15 @@
 package com.knowledgespike.feature.kbff.domain.service
 
-import arrow.core.*
+import arrow.core.Either
+import arrow.core.left
+import arrow.core.right
 import com.knowledgespike.feature.kbff.domain.model.*
-import com.knowledgespike.feature.kbff.domain.model.ValidationError
 import com.knowledgespike.feature.kbff.domain.util.constantTimeEquals
+import com.knowledgespike.feature.kbff.domain.util.createSslSocketFactory
+import com.knowledgespike.feature.kbff.domain.util.loadCombinedTrustManager
 import com.nimbusds.jose.JWSAlgorithm
+import com.nimbusds.jose.util.Resource
+import com.nimbusds.jose.util.ResourceRetriever
 import com.nimbusds.jwt.SignedJWT
 import com.nimbusds.oauth2.sdk.ParseException
 import com.nimbusds.oauth2.sdk.ResponseType
@@ -19,8 +24,6 @@ import com.nimbusds.oauth2.sdk.pkce.CodeChallengeMethod
 import com.nimbusds.oauth2.sdk.pkce.CodeVerifier
 import com.nimbusds.openid.connect.sdk.AuthenticationRequest
 import com.nimbusds.openid.connect.sdk.Nonce
-import com.nimbusds.jose.util.Resource
-import com.nimbusds.jose.util.ResourceRetriever
 import com.nimbusds.openid.connect.sdk.op.OIDCProviderMetadata
 import com.nimbusds.openid.connect.sdk.validators.IDTokenValidator
 import io.ktor.client.*
@@ -37,11 +40,12 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
-import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.util.*
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLSocketFactory
 import kotlin.time.Duration.Companion.milliseconds
 
 class OidcService(
@@ -50,8 +54,13 @@ class OidcService(
 ) {
     private val logger = LoggerFactory.getLogger(OidcService::class.java)
 
+    private val customSslSocketFactory: SSLSocketFactory?
+
     init {
         configuration.validate()
+        customSslSocketFactory = configuration.oidc.sslCertificatePath
+            ?.takeIf { it.isNotBlank() }
+            ?.let { certPath -> createSslSocketFactory(loadCombinedTrustManager(certPath)) }
         if (configuration.oidc.sslTrustAll) {
             logger.warn("sslTrustAll=true is enabled. This should only be used in development/test environments.")
         }
@@ -181,7 +190,6 @@ class OidcService(
     }
 
     suspend fun refreshTokens(refreshToken: String, session: KbffSession? = null): Either<OidcFlowError, KbffSession> {
-        val oidc = configuration.oidc
         val metadata = when (val metadataResult = getProviderMetadata()) {
             is Either.Left -> return metadataResult.value.left()
             is Either.Right -> metadataResult.value
@@ -544,7 +552,7 @@ class OidcService(
                     }.formUrlEncode()
                 )
             }
-        } catch (_: java.io.IOException) {
+        } catch (_: IOException) {
             logger.warn("OIDC token endpoint request failed due to a network error")
             return NetworkError("Token request network failure").left()
         }
@@ -723,6 +731,9 @@ class OidcService(
         val oidc = configuration.oidc
         val connection = url.openConnection() as? HttpURLConnection
             ?: throw IOException("Unsupported JWKS connection type")
+        if (connection is HttpsURLConnection && customSslSocketFactory != null) {
+            connection.sslSocketFactory = customSslSocketFactory
+        }
         connection.instanceFollowRedirects = false
         connection.connectTimeout = clampTimeoutMillis(oidc.connectTimeoutMillis)
         connection.readTimeout = clampTimeoutMillis(oidc.socketTimeoutMillis)

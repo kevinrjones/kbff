@@ -1,9 +1,18 @@
 package com.knowledgespike.feature.kbff.domain.model
 
+import com.knowledgespike.feature.kbff.domain.util.loadCombinedTrustManager
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.KeyStore
+import java.util.Base64
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 
 class KbffConfigurationSecurityTest {
     @Test
@@ -88,15 +97,60 @@ class KbffConfigurationSecurityTest {
     }
 
     @Test
-    fun `unsupported sslCertificatePath fails fast during validation`() {
+    fun `missing or unreadable sslCertificatePath fails fast during validation`() {
         val configuration = KbffConfiguration().apply {
             environment(isProduction = false)
             oidc {
-                sslCertificatePath = "/etc/ssl/custom-ca.pem"
+                sslCertificatePath = "/nonexistent/path/custom-ca.pem"
             }
         }
 
         assertFailsWith<IllegalStateException> { configuration.validate() }
+    }
+
+    @Test
+    fun `invalid sslCertificatePath fails fast during validation`(@TempDir tempDir: Path) {
+        val invalidFile = tempDir.resolve("not-a-cert.pem")
+        Files.writeString(invalidFile, "not a certificate")
+
+        val configuration = KbffConfiguration().apply {
+            environment(isProduction = false)
+            oidc {
+                sslCertificatePath = invalidFile.toString()
+            }
+        }
+
+        assertFailsWith<IllegalStateException> { configuration.validate() }
+    }
+
+    @Test
+    fun `valid sslCertificatePath passes validation and loads combined trust manager`(@TempDir tempDir: Path) {
+        val defaultTmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+            init(null as KeyStore?)
+        }
+        val sampleCert = defaultTmf.trustManagers
+            .filterIsInstance<X509TrustManager>()
+            .first()
+            .acceptedIssuers
+            .first()
+        val pemFile = tempDir.resolve("custom-ca.pem")
+        val pem = buildString {
+            appendLine("-----BEGIN CERTIFICATE-----")
+            appendLine(Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(sampleCert.encoded))
+            appendLine("-----END CERTIFICATE-----")
+        }
+        Files.writeString(pemFile, pem)
+
+        val configuration = KbffConfiguration().apply {
+            environment(isProduction = false)
+            oidc {
+                sslCertificatePath = pemFile.toString()
+            }
+        }
+
+        configuration.validate()
+        val combinedTrustManager = loadCombinedTrustManager(pemFile.toString())
+        assertTrue(combinedTrustManager.acceptedIssuers.any { it == sampleCert })
     }
 
     @Test

@@ -1,0 +1,87 @@
+package com.knowledgespike.feature.kbff.domain.util
+
+import java.io.File
+import java.security.KeyStore
+import java.security.cert.CertificateException
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
+
+/**
+ * Loads one or more X.509 certificates from [certPath] and returns a combined [X509TrustManager]
+ * that trusts both the JVM default trust anchors and the custom certificate(s).
+ *
+ * Fails fast with [IllegalStateException] if the file does not exist, cannot be read, or does not
+ * contain valid X.509 certificate data.
+ */
+internal fun loadCombinedTrustManager(certPath: String): X509TrustManager {
+    val file = File(certPath)
+    if (!file.isFile || !file.canRead()) {
+        throw IllegalStateException("oidc.sslCertificatePath '$certPath' does not exist or is not readable.")
+    }
+
+    val certificates = try {
+        val certificateFactory = CertificateFactory.getInstance("X.509")
+        file.inputStream().use { input ->
+            certificateFactory.generateCertificates(input).filterIsInstance<X509Certificate>()
+        }
+    } catch (e: Exception) {
+        throw IllegalStateException("Failed to parse X.509 certificate(s) from oidc.sslCertificatePath '$certPath'.", e)
+    }
+
+    if (certificates.isEmpty()) {
+        throw IllegalStateException("oidc.sslCertificatePath '$certPath' does not contain any X.509 certificates.")
+    }
+
+    val defaultTrustManager = defaultX509TrustManager()
+    val customKeyStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+        load(null, null)
+        certificates.forEachIndexed { index, cert ->
+            setCertificateEntry("kbff-custom-cert-$index", cert)
+        }
+    }
+    val customTrustManager = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).run {
+        init(customKeyStore)
+        trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
+            ?: throw IllegalStateException("Failed to initialize X509TrustManager for oidc.sslCertificatePath '$certPath'.")
+    }
+
+    return object : X509TrustManager {
+        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+            try {
+                customTrustManager.checkClientTrusted(chain, authType)
+            } catch (_: CertificateException) {
+                defaultTrustManager.checkClientTrusted(chain, authType)
+            }
+        }
+
+        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+            try {
+                customTrustManager.checkServerTrusted(chain, authType)
+            } catch (_: CertificateException) {
+                defaultTrustManager.checkServerTrusted(chain, authType)
+            }
+        }
+
+        override fun getAcceptedIssuers(): Array<X509Certificate> =
+            defaultTrustManager.acceptedIssuers + customTrustManager.acceptedIssuers
+    }
+}
+
+internal fun createSslSocketFactory(trustManager: X509TrustManager): SSLSocketFactory {
+    val sslContext = SSLContext.getInstance("TLS").apply {
+        init(null, arrayOf(trustManager), null)
+    }
+    return sslContext.socketFactory
+}
+
+private fun defaultX509TrustManager(): X509TrustManager {
+    val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+        init(null as KeyStore?)
+    }
+    return tmf.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
+        ?: throw IllegalStateException("No default X509TrustManager available.")
+}
