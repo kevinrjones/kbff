@@ -214,7 +214,23 @@ class KbffConfiguration {
         if (isProduction && oidc.sslTrustAll) {
             throw IllegalStateException("Security breach: sslTrustAll=true is strictly prohibited in production mode.")
         }
+        if (!security.enableCsrf) {
+            logger.warn("CSRF protection is disabled (security.enableCsrf=false). Keep CSRF enabled for browser sessions.")
+        }
         if (!isProduction) return
+
+        if (oidc.authority.isBlank()) {
+            throw IllegalStateException("OIDC authority must not be blank in production mode.")
+        }
+        if (oidc.clientId.isBlank()) {
+            throw IllegalStateException("OIDC clientId must not be blank in production mode.")
+        }
+        if (oidc.redirectUri.isBlank()) {
+            throw IllegalStateException("OIDC redirectUri must not be blank in production mode.")
+        }
+        if (oidc.clientAuthenticationMethod != OidcClientAuthenticationMethod.NONE && oidc.clientSecret.isBlank()) {
+            throw IllegalStateException("OIDC clientSecret must not be blank when clientAuthenticationMethod is ${oidc.clientAuthenticationMethod}.")
+        }
 
         listOf(
             "OIDC authority" to oidc.authority,

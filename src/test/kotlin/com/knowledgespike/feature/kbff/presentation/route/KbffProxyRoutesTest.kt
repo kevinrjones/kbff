@@ -6,6 +6,7 @@ import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.MetadataUnavailableError
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
 import com.knowledgespike.feature.kbff.domain.service.OidcService
+import com.knowledgespike.feature.kbff.presentation.auth.installKbffSecurityHeaders
 import io.ktor.client.*
 import io.ktor.client.engine.mock.*
 import io.ktor.client.request.*
@@ -81,7 +82,7 @@ class KbffProxyRoutesTest {
             header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
         }
 
-        assertEquals(HttpStatusCode.PayloadTooLarge, response.status)
+        assertEquals(HttpStatusCode.BadGateway, response.status)
         assertEquals(1, upstreamHits)
     }
 
@@ -1200,7 +1201,8 @@ class KbffProxyRoutesTest {
 
         val postData = "Content with length"
         val mockEngine = MockEngine { request ->
-            expectThat(request.headers[HttpHeaders.ContentLength]).isEqualTo(postData.length.toString())
+            val effectiveLength = request.headers[HttpHeaders.ContentLength] ?: request.body.contentLength?.toString()
+            expectThat(effectiveLength).isEqualTo(postData.length.toString())
             val body = request.body.toByteArray().decodeToString()
             expectThat(body).isEqualTo(postData)
 
@@ -1402,6 +1404,74 @@ class KbffProxyRoutesTest {
             assertEquals(HttpStatusCode.Found, response.status)
             assertEquals(expected, response.headers[HttpHeaders.Location], "Unexpected Location for upstream '$raw'")
         }
+    }
+
+    @Test
+    fun `proxy sets Cache-Control no-store on 401, 403, and 405 responses`() = testApplication {
+        val session = KbffSession(
+            sessionId = "sid",
+            accessToken = "access-token",
+            csrfToken = "valid-csrf",
+            expiresAt = System.currentTimeMillis() + 60_000
+        ).asActiveTestSession()
+        val httpClient = HttpClient(MockEngine { respond("ok") })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD")) }
+            security { enableCsrf = true }
+        }
+        application {
+            install(io.ktor.server.plugins.contentnegotiation.ContentNegotiation) { json() }
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+
+        val unauthenticated = client.get("/api/items")
+        val csrfRejected = client.post("/api/items") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+        val methodNotAllowed = client.options("/api/items") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+
+        assertEquals(HttpStatusCode.Unauthorized, unauthenticated.status)
+        assertEquals("no-store", unauthenticated.headers[HttpHeaders.CacheControl])
+        assertEquals(HttpStatusCode.Forbidden, csrfRejected.status)
+        assertEquals("no-store", csrfRejected.headers[HttpHeaders.CacheControl])
+        assertEquals(HttpStatusCode.MethodNotAllowed, methodNotAllowed.status)
+        assertEquals("no-store", methodNotAllowed.headers[HttpHeaders.CacheControl])
+    }
+
+    @Test
+    fun `proxy emits single CSP and nosniff headers on active content with security headers installed`() = testApplication {
+        val session = newActiveSession()
+        val httpClient = HttpClient(MockEngine {
+            respond("<svg/>", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/svg+xml"))
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD")) }
+            security { enableCsrf = false }
+        }
+        application {
+            installKbffSecurityHeaders(config)
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+
+        val response = client.get("/api/icon.svg") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals(listOf("nosniff"), response.headers.getAll("X-Content-Type-Options"))
+        assertEquals(listOf("default-src 'none'; sandbox"), response.headers.getAll("Content-Security-Policy"))
     }
 
 

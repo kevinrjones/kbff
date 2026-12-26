@@ -106,6 +106,7 @@ private suspend fun RoutingCall.handleProxyRequest(
     refreshCoordinator: SessionRefreshCoordinator
 ) {
     logger.debug("Handling proxy request for endpoint {}", endpoint.path)
+    disableCaching()
     if (!isSafeProxyMethodAllowed(request.httpMethod.value, endpoint.safeMethods)) {
         respond(HttpStatusCode.MethodNotAllowed, "HTTP method is not enabled for this proxy endpoint")
         return
@@ -117,7 +118,6 @@ private suspend fun RoutingCall.handleProxyRequest(
     }
 
     val session = requireAuthenticatedSession(requireUnexpiredAccessToken = false) ?: return
-    disableCaching()
     val currentSession = ensureValidSession(this, session, oidcService, refreshCoordinator) ?: return
     val targetUrl = resolveProxyTarget(this, configuration, endpoint) ?: return
     executeProxyWithLimits(
@@ -369,21 +369,22 @@ private suspend fun executeProxyRequest(
                     values.forEach { value -> append(name, value) }
                 }
             }
-            requestContentLength?.let { append(HttpHeaders.ContentLength, it.toString()) }
             append(HttpHeaders.Authorization, "Bearer ${session.accessToken}")
         }
-        setBody(
-            object : OutgoingContent.ReadChannelContent() {
-                override val contentType: ContentType? = requestContentType
-                override val contentLength: Long? = requestContentLength
+        if (call.request.httpMethod != HttpMethod.Get && call.request.httpMethod != HttpMethod.Head) {
+            setBody(
+                object : OutgoingContent.ReadChannelContent() {
+                    override val contentType: ContentType? = requestContentType
+                    override val contentLength: Long? = requestContentLength
 
-                override fun readFrom() = requestBody
-            }
-        )
+                    override fun readFrom() = requestBody
+                }
+            )
+        }
     }.execute { proxiedResponse ->
         val contentLength = proxiedResponse.headers[HttpHeaders.ContentLength]?.toLongOrNull()
         if (contentLength != null && contentLength > maxResponseBytes) {
-            call.respond(HttpStatusCode.PayloadTooLarge, "Upstream response exceeds the configured size limit")
+            call.respond(HttpStatusCode.BadGateway, "Upstream response exceeds the configured size limit")
             return@execute
         }
 

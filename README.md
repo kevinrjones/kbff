@@ -1,7 +1,7 @@
 # KBFF - Ktor Backend-for-Frontend Library
 
 [![Build and Test](https://github.com/kevinrjones/kbff/actions/workflows/build.yml/badge.svg)](https://github.com/kevinrjones/kbff/actions/workflows/build.yml)
-![Kotlin](https://img.shields.io/badge/kotlin-2.3.20-blue.svg?logo=kotlin)
+![Kotlin](https://img.shields.io/badge/kotlin-2.3.21-blue.svg?logo=kotlin)
 ![Ktor](https://img.shields.io/badge/ktor-3.6.3-blue.svg?logo=ktor)
 ![JDK](https://img.shields.io/badge/JDK-21-blue.svg)
 

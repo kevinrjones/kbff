@@ -101,7 +101,7 @@ class KbffAuthRoutesTest {
             install(ContentNegotiation) {
                 json()
             }
-            val config = KbffConfiguration()
+            val config = testAuthConfiguration()
             install(Koin) {
                 modules(module {
                     single { oidcService }
@@ -157,7 +157,7 @@ class KbffAuthRoutesTest {
                 cookie<KbffSession>("KBFF_SESSION", storage)
             }
             routing {
-                kbffAuthRoutes(oidcService, KbffConfiguration(), sessionStorage = storage)
+                kbffAuthRoutes(oidcService, testAuthConfiguration(), sessionStorage = storage)
             }
         }
 
@@ -204,7 +204,7 @@ class KbffAuthRoutesTest {
                     call.sessions.set(existingSession.asActiveTestSession())
                     call.respondText("ok")
                 }
-                kbffAuthRoutes(oidcService, KbffConfiguration(), sessionStorage = storage)
+                kbffAuthRoutes(oidcService, testAuthConfiguration(), sessionStorage = storage)
             }
         }
 
@@ -231,7 +231,7 @@ class KbffAuthRoutesTest {
                 cookie<KbffSession>("KBFF_SESSION")
             }
             routing {
-                kbffAuthRoutes(mockk(), KbffConfiguration())
+                kbffAuthRoutes(mockk(), testAuthConfiguration())
             }
         }
 
@@ -263,7 +263,7 @@ class KbffAuthRoutesTest {
             install(ContentNegotiation) {
                 json()
             }
-            val config = KbffConfiguration()
+            val config = testAuthConfiguration()
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", storage)
             }
@@ -289,7 +289,7 @@ class KbffAuthRoutesTest {
         configureLogin(oidcService, nonce = "")
 
         application {
-            val config = KbffConfiguration()
+            val config = testAuthConfiguration()
             install(ContentNegotiation) {
                 json()
             }
@@ -321,7 +321,7 @@ class KbffAuthRoutesTest {
         } returns ValidationError("ID token validation failed").left()
 
         application {
-            val config = KbffConfiguration()
+            val config = testAuthConfiguration()
             install(ContentNegotiation) {
                 json()
             }
@@ -370,7 +370,7 @@ class KbffAuthRoutesTest {
             install(ContentNegotiation) {
                 json()
             }
-            val config = KbffConfiguration()
+            val config = testAuthConfiguration()
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", storage)
             }
@@ -424,7 +424,7 @@ class KbffAuthRoutesTest {
                 cookie<KbffSession>("KBFF_SESSION", storage)
             }
             routing {
-                kbffAuthRoutes(oidcService, KbffConfiguration(), sessionStorage = storage)
+                kbffAuthRoutes(oidcService, testAuthConfiguration(), sessionStorage = storage)
             }
         }
 
@@ -478,7 +478,7 @@ class KbffAuthRoutesTest {
             install(ContentNegotiation) {
                 json()
             }
-            val config = KbffConfiguration()
+            val config = testAuthConfiguration()
             install(Koin) {
                 modules(module {
                     single { oidcService }
@@ -570,7 +570,7 @@ class KbffAuthRoutesTest {
             install(ContentNegotiation) {
                 json()
             }
-            val config = KbffConfiguration()
+            val config = testAuthConfiguration()
             install(Koin) {
                 modules(module {
                     single { oidcService }
@@ -618,7 +618,7 @@ class KbffAuthRoutesTest {
             install(ContentNegotiation) {
                 json()
             }
-            val config = KbffConfiguration()
+            val config = testAuthConfiguration()
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", storage)
             }
@@ -668,7 +668,7 @@ class KbffAuthRoutesTest {
             install(ContentNegotiation) {
                 json()
             }
-            val config = KbffConfiguration().apply {
+            val config = testAuthConfiguration().apply {
                 security {
                     enableCsrf = false
                 }
@@ -732,7 +732,7 @@ class KbffAuthRoutesTest {
             install(ContentNegotiation) {
                 json()
             }
-            val config = KbffConfiguration()
+            val config = testAuthConfiguration()
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION") {
                     serializer = object : SessionSerializer<KbffSession> {
@@ -769,7 +769,7 @@ class KbffAuthRoutesTest {
             install(ContentNegotiation) {
                 json()
             }
-            val config = KbffConfiguration()
+            val config = testAuthConfiguration()
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", storage)
             }
@@ -813,7 +813,7 @@ class KbffAuthRoutesTest {
             install(ContentNegotiation) {
                 json()
             }
-            val config = KbffConfiguration()
+            val config = testAuthConfiguration()
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", storage)
             }
@@ -855,7 +855,7 @@ class KbffAuthRoutesTest {
             install(ContentNegotiation) {
                 json()
             }
-            val config = KbffConfiguration()
+            val config = testAuthConfiguration()
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", storage)
             }
@@ -897,7 +897,7 @@ class KbffAuthRoutesTest {
             install(ContentNegotiation) {
                 json()
             }
-            val config = KbffConfiguration()
+            val config = testAuthConfiguration()
             install(Koin) {
                 modules(module {
                     single { oidcService }
@@ -948,7 +948,7 @@ class KbffAuthRoutesTest {
             install(ContentNegotiation) {
                 json()
             }
-            val config = KbffConfiguration()
+            val config = testAuthConfiguration()
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", storage)
             }
@@ -1002,7 +1002,7 @@ class KbffAuthRoutesTest {
             install(ContentNegotiation) {
                 json()
             }
-            val config = KbffConfiguration()
+            val config = testAuthConfiguration()
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", storage)
             }
@@ -1061,7 +1061,7 @@ class KbffAuthRoutesTest {
             install(ContentNegotiation) {
                 json()
             }
-            val config = KbffConfiguration()
+            val config = testAuthConfiguration()
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", authStorage)
             }
@@ -1113,7 +1113,7 @@ class KbffAuthRoutesTest {
             install(ContentNegotiation) {
                 json()
             }
-            val config = KbffConfiguration()
+            val config = testAuthConfiguration()
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", authStorage)
             }
@@ -1150,7 +1150,7 @@ class KbffAuthRoutesTest {
         val storage = InMemoryKbffSessionStorage()
 
         application {
-            val config = KbffConfiguration()
+            val config = testAuthConfiguration()
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", storage)
             }
@@ -1203,7 +1203,7 @@ class KbffAuthRoutesTest {
                     install(ContentNegotiation) {
                         json()
                     }
-                    val config = KbffConfiguration()
+                    val config = testAuthConfiguration()
                     install(Sessions) {
                         cookie<KbffSession>("KBFF_SESSION", storage)
                     }
@@ -1229,6 +1229,15 @@ class KbffAuthRoutesTest {
                 )
             }
         }
+    }
+}
+
+private fun testAuthConfiguration(): KbffConfiguration = KbffConfiguration().apply {
+    oidc {
+        authority = "https://auth.example.com"
+        clientId = "test-client"
+        clientSecret = "test-secret"
+        redirectUri = "https://app.example.com/signin-oidc"
     }
 }
 

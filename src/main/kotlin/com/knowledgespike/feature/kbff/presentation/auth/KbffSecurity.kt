@@ -27,21 +27,25 @@ fun Application.installKbffSecurityHeaders(configuration: KbffConfiguration) {
     }
 
     intercept(ApplicationCallPipeline.Plugins) {
-        if (security.csp.isNotEmpty()) {
-            call.response.header("Content-Security-Policy", security.csp)
-        }
-        if (security.frameOptions.isNotEmpty()) {
-            call.response.header("X-Frame-Options", security.frameOptions)
-        }
-        if (security.contentTypeOptions.isNotEmpty()) {
-            call.response.header("X-Content-Type-Options", security.contentTypeOptions)
-        }
-        security.permissionsPolicy?.let {
-            if (it.isNotEmpty()) {
-                call.response.header("Permissions-Policy", it)
+        call.response.pipeline.intercept(ApplicationSendPipeline.Before) {
+            if (security.csp.isNotEmpty() && call.response.headers["Content-Security-Policy"] == null) {
+                call.response.header("Content-Security-Policy", security.csp)
+            }
+            if (security.frameOptions.isNotEmpty() && call.response.headers["X-Frame-Options"] == null) {
+                call.response.header("X-Frame-Options", security.frameOptions)
+            }
+            if (security.contentTypeOptions.isNotEmpty() && call.response.headers["X-Content-Type-Options"] == null) {
+                call.response.header("X-Content-Type-Options", security.contentTypeOptions)
+            }
+            security.permissionsPolicy?.let {
+                if (it.isNotEmpty() && call.response.headers["Permissions-Policy"] == null) {
+                    call.response.header("Permissions-Policy", it)
+                }
+            }
+            if (call.response.headers["Referrer-Policy"] == null) {
+                call.response.header("Referrer-Policy", "strict-origin-when-cross-origin")
             }
         }
-        call.response.header("Referrer-Policy", "strict-origin-when-cross-origin")
     }
 }
 

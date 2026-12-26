@@ -524,6 +524,10 @@ class OidcServiceTest {
         val client = HttpClient(MockEngine { respondOk() })
         val config = KbffConfiguration().apply {
             oidc {
+                authority = "https://auth.example.com"
+                clientId = "test-client"
+                clientSecret = "test-secret"
+                redirectUri = "https://app.example.com/signin-oidc"
                 sslTrustAll = false
             }
             environment(isProduction = true)

@@ -98,4 +98,33 @@ class KbffConfigurationSecurityTest {
 
         assertFailsWith<IllegalStateException> { configuration.validate() }
     }
+
+    @Test
+    fun `production rejects blank authority, clientId, redirectUri, and required clientSecret`() {
+        val base = { block: OidcConfigurationBuilder.() -> Unit ->
+            KbffConfiguration().apply {
+                oidc {
+                    authority = "https://identity.example.com"
+                    clientId = "test-client"
+                    clientSecret = "test-secret"
+                    redirectUri = "https://app.example.com/signin-oidc"
+                    block()
+                }
+            }
+        }
+
+        assertFailsWith<IllegalStateException> { base { authority = "" }.validate() }
+        assertFailsWith<IllegalStateException> { base { clientId = "" }.validate() }
+        assertFailsWith<IllegalStateException> { base { redirectUri = "" }.validate() }
+        assertFailsWith<IllegalStateException> {
+            base {
+                clientAuthenticationMethod = OidcClientAuthenticationMethod.CLIENT_SECRET_BASIC
+                clientSecret = ""
+            }.validate()
+        }
+        base {
+            clientAuthenticationMethod = OidcClientAuthenticationMethod.NONE
+            clientSecret = ""
+        }.validate()
+    }
 }

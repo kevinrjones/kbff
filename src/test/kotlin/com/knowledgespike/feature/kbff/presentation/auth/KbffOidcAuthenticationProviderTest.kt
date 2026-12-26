@@ -367,4 +367,44 @@ class KbffOidcAuthenticationProviderTest {
         assertEquals(HttpStatusCode.Found, response.status)
         assertTrue(response.headers[HttpHeaders.Location].orEmpty().contains("/bff/login"))
     }
+
+    @Test
+    fun `default validate strips reserved bff-prefixed claims`() = testApplication {
+        val now = System.currentTimeMillis()
+        val session = KbffSession(
+            sessionId = "sid-bff-claims",
+            accessToken = "access-token",
+            expiresAt = now + 60_000,
+            createdAt = now,
+            lastAccessedAt = now,
+            claims = listOf(
+                KbffClaim("sub", "user-1"),
+                KbffClaim("bff:logout_url", "https://evil.example.com/logout"),
+                KbffClaim("BFF:custom", "injected")
+            )
+        )
+        val storage = InMemoryKbffSessionStorage()
+        application {
+            install(Authentication) { kbffOidc("kbff") }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(session)
+                    call.respond("ok")
+                }
+                authenticate("kbff") {
+                    get("/user") {
+                        val principal = call.principal<KbffUserPrincipal>()
+                        call.respond(principal?.claims?.joinToString(",") { it.type } ?: "")
+                    }
+                }
+            }
+        }
+
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val response = client.get("/user") { header(HttpHeaders.Cookie, sessionCookie) }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals("sub", response.bodyAsText())
+    }
 }
