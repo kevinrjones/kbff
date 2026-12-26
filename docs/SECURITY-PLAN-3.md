@@ -124,21 +124,21 @@ Dependencies:
 ### Workstream 5: Concurrent Refresh-Token Rotation Deduplication (Medium)
 
 #### Objective
-- [ ] Prevent simultaneous SPA requests near token expiry from racing on rotating (single-use) refresh tokens and logging the user out.
+- [x] Prevent simultaneous SPA requests near token expiry from racing on rotating (single-use) refresh tokens and logging the user out.
 
 #### Affected files
-- [ ] `presentation/route/KbffProxyRoutes.kt` (`ensureValidSession()`).
-- [ ] `KbffProxyRoutesTest.kt` or `KbffProxySecurityIntegrationTest.kt`.
+- [x] `presentation/route/KbffProxyRoutes.kt` (`ensureValidSession()`).
+- [x] `KbffProxyRoutesTest.kt` or `KbffProxySecurityIntegrationTest.kt`.
 
 #### Implementation steps
-- [ ] Serialize/deduplicate token refreshes per session ID using a single-flight `Mutex` keyed by session ID (cleaning up unused entries).
-- [ ] Re-check the stored session's `expiresAt` after acquiring the lock and reuse the refreshed session if another coroutine already refreshed it.
+- [x] Serialize/deduplicate token refreshes per session ID using a single-flight `Mutex` keyed by session ID (cleaning up unused entries).
+- [x] Re-check the stored session's `expiresAt` after acquiring the lock and reuse the refreshed session if another coroutine already refreshed it.
 
 #### Test updates
-- [ ] Run two concurrent proxy requests near token expiry against a rotating refresh mock; assert `refreshTokens` is called once and both requests succeed.
+- [x] Run two concurrent proxy requests near token expiry against a rotating refresh mock; assert `refreshTokens` is called once and both requests succeed.
 
 #### Done criteria
-- [ ] Concurrent requests for the same session share a single refresh operation and do not trigger spurious logouts with rotating refresh tokens.
+- [x] Concurrent requests for the same session share a single refresh operation and do not trigger spurious logouts with rotating refresh tokens.
 
 ### Workstream 6: Custom SSL Certificate Configuration (Medium)
 

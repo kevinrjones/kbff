@@ -20,13 +20,50 @@ import io.ktor.util.*
 import io.ktor.utils.io.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import org.slf4j.LoggerFactory
 import java.io.IOException
 import java.net.URI
 
 private val logger = LoggerFactory.getLogger("com.knowledgespike.feature.kbff.presentation.route.KbffProxyRoutes")
+
+private class SessionRefreshCoordinator {
+    private class Entry(
+        val mutex: Mutex = Mutex(),
+        var waiters: Int = 0,
+        var refreshedSession: KbffSession? = null
+    )
+
+    private val entries = HashMap<String, Entry>()
+
+    suspend fun withRefreshLock(
+        sessionId: String,
+        block: suspend (cachedRefreshed: KbffSession?) -> KbffSession?
+    ): KbffSession? {
+        val entry = synchronized(entries) {
+            entries.getOrPut(sessionId) { Entry() }.also { it.waiters += 1 }
+        }
+        return try {
+            entry.mutex.withLock {
+                val result = block(entry.refreshedSession)
+                if (result != null) {
+                    entry.refreshedSession = result
+                }
+                result
+            }
+        } finally {
+            synchronized(entries) {
+                entry.waiters -= 1
+                if (entry.waiters == 0) {
+                    entries.remove(sessionId, entry)
+                }
+            }
+        }
+    }
+}
 
 fun Route.kbffProxyRoutes(
     configuration: KbffConfiguration,
@@ -35,6 +72,7 @@ fun Route.kbffProxyRoutes(
 ) {
     configuration.validate()
     val concurrencyLimiter = Semaphore(configuration.proxy.maxConcurrentRequests)
+    val refreshCoordinator = SessionRefreshCoordinator()
     val proxyHttpClient = HttpClient(httpClient.engine) {
         followRedirects = false
     }
@@ -46,7 +84,14 @@ fun Route.kbffProxyRoutes(
         val path = endpoint.path.removePrefix("/")
         route("/$path/{proxy...}") {
             handle {
-                call.handleProxyRequest(configuration, endpoint, proxyHttpClient, oidcService, concurrencyLimiter)
+                call.handleProxyRequest(
+                    configuration,
+                    endpoint,
+                    proxyHttpClient,
+                    oidcService,
+                    concurrencyLimiter,
+                    refreshCoordinator
+                )
             }
         }
     }
@@ -57,7 +102,8 @@ private suspend fun RoutingCall.handleProxyRequest(
     endpoint: ProxyEndpoint,
     proxyHttpClient: HttpClient,
     oidcService: OidcService,
-    concurrencyLimiter: Semaphore
+    concurrencyLimiter: Semaphore,
+    refreshCoordinator: SessionRefreshCoordinator
 ) {
     logger.debug("Handling proxy request for endpoint {}", endpoint.path)
     if (!isSafeProxyMethodAllowed(request.httpMethod.value, endpoint.safeMethods)) {
@@ -72,7 +118,7 @@ private suspend fun RoutingCall.handleProxyRequest(
 
     val session = requireAuthenticatedSession(requireUnexpiredAccessToken = false) ?: return
     disableCaching()
-    val currentSession = ensureValidSession(this, session, oidcService) ?: return
+    val currentSession = ensureValidSession(this, session, oidcService, refreshCoordinator) ?: return
     val targetUrl = resolveProxyTarget(this, configuration, endpoint) ?: return
     executeProxyWithLimits(
         call = this,
@@ -174,6 +220,7 @@ private suspend fun ensureValidSession(
     call: ApplicationCall,
     session: KbffSession,
     oidcService: OidcService,
+    refreshCoordinator: SessionRefreshCoordinator,
     window: Int = 10000,
 ): KbffSession? {
     val now = System.currentTimeMillis()
@@ -193,33 +240,59 @@ private suspend fun ensureValidSession(
         return null
     }
 
-    logger.info("Access token expired or about to expire, attempting refresh")
-    val refreshedSession = try {
-        oidcService.refreshTokens(refreshToken, session).fold(
-            ifLeft = { error ->
-                logger.warn("Token refresh failed during proxy request")
-                null
-            },
-            ifRight = { it }
-        )
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (error: Exception) {
-        logger.warn("Token refresh failed during proxy request: {}", error::class.simpleName)
-        null
-    }
-    if (
-        refreshedSession == null || refreshedSession.accessToken.isNullOrBlank() ||
-        refreshedSession.expiresAt == null || refreshedSession.expiresAt <= now
-    ) {
-        call.sessions.clear<KbffSession>()
-        call.respondUnauthorized()
-        return null
-    }
+    return refreshCoordinator.withRefreshLock(session.sessionId) { cachedRefreshed ->
+        val lockNow = System.currentTimeMillis()
+        if (
+            cachedRefreshed != null &&
+            !cachedRefreshed.accessToken.isNullOrBlank() &&
+            cachedRefreshed.expiresAt != null &&
+            cachedRefreshed.expiresAt > lockNow + window
+        ) {
+            val activeSession = cachedRefreshed.copy(lastAccessedAt = lockNow)
+            call.sessions.set(activeSession)
+            return@withRefreshLock activeSession
+        }
 
-    val activeSession = refreshedSession.copy(lastAccessedAt = now)
-    call.sessions.set(activeSession)
-    return activeSession
+        val currentStored = call.sessions.get<KbffSession>() ?: session
+        val currentExpiresAt = currentStored.expiresAt
+        if (
+            !currentStored.accessToken.isNullOrBlank() &&
+            currentExpiresAt != null &&
+            currentExpiresAt > lockNow + window
+        ) {
+            val activeSession = currentStored.copy(lastAccessedAt = lockNow)
+            call.sessions.set(activeSession)
+            return@withRefreshLock activeSession
+        }
+
+        logger.info("Access token expired or about to expire, attempting refresh")
+        val refreshedSession = try {
+            oidcService.refreshTokens(refreshToken, currentStored).fold(
+                ifLeft = {
+                    logger.warn("Token refresh failed during proxy request")
+                    null
+                },
+                ifRight = { it }
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            logger.warn("Token refresh failed during proxy request: {}", error::class.simpleName)
+            null
+        }
+        if (
+            refreshedSession == null || refreshedSession.accessToken.isNullOrBlank() ||
+            refreshedSession.expiresAt == null || refreshedSession.expiresAt <= lockNow
+        ) {
+            call.sessions.clear<KbffSession>()
+            call.respondUnauthorized()
+            return@withRefreshLock null
+        }
+
+        val activeSession = refreshedSession.copy(lastAccessedAt = lockNow)
+        call.sessions.set(activeSession)
+        activeSession
+    }
 }
 
 /**

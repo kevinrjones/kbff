@@ -1306,6 +1306,65 @@ class KbffProxyRoutesTest {
         expectThat(response.status).isEqualTo(HttpStatusCode.OK)
     }
 
+    @Test
+    fun `concurrent proxy requests near expiry deduplicate rotating token refresh`() = testApplication {
+        val now = System.currentTimeMillis()
+        val expiringSession = KbffSession(
+            sessionId = "rotating-refresh-session",
+            accessToken = "old-access",
+            refreshToken = "one-time-refresh",
+            expiresAt = now + 2_000,
+            createdAt = now,
+            lastAccessedAt = now
+        )
+        val refreshCalls = AtomicInteger(0)
+        val refreshEntered = CompletableDeferred<Unit>()
+        val oidcService = mockk<OidcService>()
+        coEvery { oidcService.refreshTokens("one-time-refresh", any()) } coAnswers {
+            val attempt = refreshCalls.incrementAndGet()
+            if (attempt == 1) {
+                refreshEntered.complete(Unit)
+                kotlinx.coroutines.delay(100)
+                expiringSession.copy(
+                    accessToken = "new-access",
+                    refreshToken = "rotated-refresh",
+                    expiresAt = System.currentTimeMillis() + 60_000
+                ).right()
+            } else {
+                com.knowledgespike.feature.kbff.domain.model.InvalidTokenResponseError("refresh token reused").left()
+            }
+        }
+        val httpClient = HttpClient(MockEngine { request ->
+            assertEquals("Bearer new-access", request.headers[HttpHeaders.Authorization])
+            respond("ok")
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD")) }
+            security { enableCsrf = false }
+        }
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(expiringSession)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, oidcService) }
+        }
+
+        coroutineScope {
+            val first = async {
+                client.get("/api/one") { header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session") }
+            }
+            refreshEntered.await()
+            val second = async {
+                client.get("/api/two") { header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session") }
+            }
+            assertEquals(HttpStatusCode.OK, first.await().status)
+            assertEquals(HttpStatusCode.OK, second.await().status)
+        }
+        assertEquals(1, refreshCalls.get())
+    }
+
 
 }
 
