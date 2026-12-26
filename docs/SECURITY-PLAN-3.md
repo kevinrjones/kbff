@@ -143,21 +143,21 @@ Dependencies:
 ### Workstream 6: Custom SSL Certificate Configuration (Medium)
 
 #### Objective
-- [ ] Ensure `OidcConfiguration.sslCertificatePath` is never silently ignored.
+- [x] Ensure `OidcConfiguration.sslCertificatePath` is never silently ignored.
 
 #### Affected files
-- [ ] `domain/model/KbffConfiguration.kt` (`sslCertificatePath` and `validate()`).
-- [ ] `domain/service/OidcService.kt` (if implemented) and configuration tests.
+- [x] `domain/model/KbffConfiguration.kt` (`sslCertificatePath` and `validate()`).
+- [x] `domain/service/OidcService.kt` (if implemented) and configuration tests.
 
 #### Implementation steps
-- [ ] Decide whether to implement custom `TrustManager` / `SSLContext` loading for both `oidcHttpClient` and `createJwksResourceRetriever()` (with strict validation) or remove the property / fail fast in `validate()` if set.
-- [ ] Apply the chosen option consistently across configuration, DSL builder, and `toString()`.
+- [x] Decide whether to implement custom `TrustManager` / `SSLContext` loading for both `oidcHttpClient` and `createJwksResourceRetriever()` (with strict validation) or remove the property / fail fast in `validate()` if set.
+- [x] Apply the chosen option consistently across configuration, DSL builder, and `toString()`.
 
 #### Test updates
-- [ ] Add a configuration validation test rejecting unsupported `sslCertificatePath` (or an integration test proving the custom CA is enforced if implemented).
+- [x] Add a configuration validation test rejecting unsupported `sslCertificatePath` (or an integration test proving the custom CA is enforced if implemented).
 
 #### Done criteria
-- [ ] `sslCertificatePath` is either actively enforced across all OIDC connections or rejected/removed so operators cannot rely on a no-op setting.
+- [x] `sslCertificatePath` is either actively enforced across all OIDC connections or rejected/removed so operators cannot rely on a no-op setting.
 
 ### Workstream 7: Constant-Time Token Comparisons & CSRF Consistency (Medium)
 

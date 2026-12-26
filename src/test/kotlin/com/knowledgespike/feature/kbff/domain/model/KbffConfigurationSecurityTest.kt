@@ -86,4 +86,16 @@ class KbffConfigurationSecurityTest {
 
         configuration.validate()
     }
+
+    @Test
+    fun `unsupported sslCertificatePath fails fast during validation`() {
+        val configuration = KbffConfiguration().apply {
+            environment(isProduction = false)
+            oidc {
+                sslCertificatePath = "/etc/ssl/custom-ca.pem"
+            }
+        }
+
+        assertFailsWith<IllegalStateException> { configuration.validate() }
+    }
 }

@@ -206,6 +206,11 @@ class KbffConfiguration {
     }
 
     fun validate() {
+        if (!oidc.sslCertificatePath.isNullOrBlank()) {
+            throw IllegalStateException(
+                "oidc.sslCertificatePath is not supported; configure custom TLS trust on the host HttpClient engine and JVM truststore."
+            )
+        }
         if (isProduction && oidc.sslTrustAll) {
             throw IllegalStateException("Security breach: sslTrustAll=true is strictly prohibited in production mode.")
         }
