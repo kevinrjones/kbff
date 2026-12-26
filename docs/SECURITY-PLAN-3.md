@@ -205,21 +205,21 @@ Dependencies:
 ### Workstream 9: Session-ID Rotation & Test Assertion (Medium)
 
 #### Objective
-- [ ] Fix the incomplete session-rotation test assertion and harden session-ID rotation against Ktor upgrades.
+- [x] Fix the incomplete session-rotation test assertion and harden session-ID rotation against Ktor upgrades.
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt` (`KTOR_SESSION_ID_ATTRIBUTE`).
-- [ ] `KbffAuthRoutesTest.kt` (`callback rotates server-side session identifier`).
+- [x] `presentation/route/KbffAuthRoutes.kt` (`KTOR_SESSION_ID_ATTRIBUTE`).
+- [x] `KbffAuthRoutesTest.kt` (`callback rotates server-side session identifier`).
 
 #### Implementation steps
-- [ ] Fix `KbffAuthRoutesTest.kt` line 520 to assert `assertNotEquals(existingCookie, authenticatedCookie)` (in addition to verifying `existingCookie` returns `"none"`).
-- [ ] Evaluate replacing the unexported `AttributeKey<String>("SessionId")` dependency with explicit session-ID rotation or documenting/enforcing an integration test that runs on every Ktor upgrade.
+- [x] Fix `KbffAuthRoutesTest.kt` line 520 to assert `assertNotEquals(existingCookie, authenticatedCookie)` (in addition to verifying `existingCookie` returns `"none"`).
+- [x] Evaluate replacing the unexported `AttributeKey<String>("SessionId")` dependency with explicit session-ID rotation or documenting/enforcing an integration test that runs on every Ktor upgrade.
 
 #### Test updates
-- [ ] Confirm the updated assertion fails if the session-ID rotation line is removed from `KbffAuthRoutes.kt`.
+- [x] Confirm the updated assertion fails if the session-ID rotation line is removed from `KbffAuthRoutes.kt`.
 
 #### Done criteria
-- [ ] Session-ID rotation is directly verified by comparing the pre-login and post-login `KBFF_SESSION` cookies, and fragility against Ktor upgrades is mitigated or tested.
+- [x] Session-ID rotation is directly verified by comparing the pre-login and post-login `KBFF_SESSION` cookies, and fragility against Ktor upgrades is mitigated or tested.
 
 ### Workstream 10: RFC 6749 §2.3.1 HTTP Basic Credential Encoding (Medium)
 

@@ -21,6 +21,8 @@ import kotlinx.serialization.json.put
 import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("com.knowledgespike.feature.kbff.presentation.route.KbffAuthRoutes")
+// Matches Ktor SessionTrackerById's internal session ID attribute key so call.sessions.set()
+// mints a fresh ID on login. Verified directly by KbffAuthRoutesTest.`callback rotates server-side session identifier`.
 private val KTOR_SESSION_ID_ATTRIBUTE = AttributeKey<String>("SessionId")
 private const val LOGIN_TRANSACTION_PREFIX = "kbff-login-transaction-"
 private const val LOGIN_BINDING_COOKIE = "KBFF_LOGIN_BINDING"

@@ -523,7 +523,7 @@ class KbffAuthRoutesTest {
         expectThat(clearedBindingCookie).contains("Max-Age=0")
 
         assertEquals(HttpStatusCode.Found, callbackResponse.status)
-        assertNotEquals(loginCookie, authenticatedCookie)
+        assertNotEquals(existingCookie, authenticatedCookie)
         listOf("access-token-secret", "id-token-secret", "refresh-token-secret", "private-claim-secret")
             .forEach { secret ->
                 assertFalse(authenticatedCookie.contains(secret), "Session cookie exposed $secret")
