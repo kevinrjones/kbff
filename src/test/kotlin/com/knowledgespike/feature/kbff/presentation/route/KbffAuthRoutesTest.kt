@@ -54,6 +54,52 @@ import kotlin.time.Duration.Companion.milliseconds
 class KbffAuthRoutesTest {
 
     @Test
+    fun `logout revokes a claimed session with csrf disabled`() = assertLogoutRevokesClaim(enableCsrf = false)
+
+    @Test
+    fun `logout revokes a claimed session with csrf enabled`() = assertLogoutRevokesClaim(enableCsrf = true)
+
+    private fun assertLogoutRevokesClaim(enableCsrf: Boolean) = testApplication {
+        val oidcService = mockk<OidcService>(relaxed = true)
+        coEvery { oidcService.getLogoutUrl(any()) } returns null.right()
+        val storage = InMemoryKbffSessionStorage()
+        val session = KbffSession(
+            sessionId = "claimed-session",
+            accessToken = "access-token",
+            refreshToken = "refresh-token",
+            csrfToken = "csrf-token"
+        ).asActiveTestSession()
+        val config = testAuthConfiguration().apply { security { this.enableCsrf = enableCsrf } }
+
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(session)
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
+            }
+        }
+
+        val client = createClient { followRedirects = false }
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val transportId = sessionCookie.substringAfter('=')
+        val snapshot = requireNotNull(storage.readRefreshSnapshot(transportId))
+        val claim = requireNotNull(storage.claimRefresh(transportId, snapshot.generation, snapshot.refreshGeneration))
+
+        val response = client.post("/bff/logout") {
+            header(HttpHeaders.Cookie, sessionCookie)
+            header("X-CSRF", "csrf-token")
+            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+        }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertFalse(storage.commitRefresh(transportId, claim, snapshot.value), "Logout must revoke an active claim")
+    }
+
+    @Test
     fun `login admission limits one client without blocking another and recovers`() {
         val now = AtomicLong(1_000)
         val admission = LoginAdmissionController(maxRequests = 2, windowMillis = 1_000, maxClients = 2, clockMillis = now::get)

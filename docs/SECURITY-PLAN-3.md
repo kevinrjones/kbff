@@ -1,7 +1,7 @@
 ### Security Remediation Plan 3
 
 Derived from: the security review completed in this session
-Last updated: `2026-12-25`
+Last updated: `2026-12-27`
 
 Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src/main/kotlin/com/knowledgespike/feature/kbff/`. Other paths are relative to the project root. Test file names refer to matching packages under `src/test/kotlin`.
 
@@ -17,8 +17,8 @@ Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src
 
 - [x] Milestone 1 (High): Workstreams 1–4 complete and verified.
 - [x] Milestone 2 (Medium): Workstreams 5–17 complete and verified.
-- [x] Milestone 3 (Hardening): Workstream 18 complete and verified (CI release artifact download SHA left open for user pinning).
-- [x] Milestone 4 (Release Gate): all findings have evidence and are ready for release.
+- [ ] Milestone 3 (Hardening): Workstream 18 is complete and verified, including the CI artifact decision.
+- [ ] Milestone 4 (Release Gate): all findings have evidence and are ready for release.
 
 Dependencies:
 
@@ -384,14 +384,14 @@ Dependencies:
 ### Workstream 18: Lower-Priority Hardening
 
 #### Objective
-- [x] Address remaining header duplication, configuration validation, proxy semantics, claim namespace consistency, and docs/CI drift.
+- [ ] Address remaining header duplication, configuration validation, proxy semantics, claim namespace consistency, and docs/CI drift.
 
 #### Affected files
 - [x] `presentation/auth/KbffSecurity.kt` and `presentation/route/KbffProxyRoutes.kt`.
 - [x] `domain/model/KbffConfiguration.kt`.
 - [x] `presentation/auth/KbffOidcAuthenticationProvider.kt`.
 - [x] `README.md` (updated Kotlin badge to `2.3.21`).
-- [ ] `.github/workflows/build.yml` (left unchanged pending verified commit SHA for `actions/download-artifact`).
+- [ ] `.github/workflows/build.yml` (the current release job has no artifact-download step; verify the intended artifact handoff).
 - [x] Matching unit and integration tests.
 
 #### Implementation steps
@@ -399,7 +399,7 @@ Dependencies:
 - [x] **L2 (`KbffConfiguration.validate()` gaps)**: Reject blank `authority`/`clientId`/`redirectUri` in production mode, reject blank `clientSecret` when `clientAuthenticationMethod != NONE` at startup, and log a warning when `enableCsrf = false`.
 - [x] **L3 (Proxy framing & status semantics)**: Avoid manually copying `Content-Length` alongside `OutgoingContent.contentLength`, avoid attaching a `ReadChannelContent` body for `GET`/`HEAD`, return `502` instead of `413` when an upstream response exceeds `maxResponseBytes`, and set `Cache-Control: no-store` on unauthenticated `401`/`403`/`405` proxy responses.
 - [x] **L4 (Claim namespace reservation)**: Strip `bff:`-prefixed claims in `KbffOidcAuthenticationProvider`'s default `validate` handler to match `/bff/user`.
-- [ ] **L5 (Docs & CI drift)**: Updated `README.md` Kotlin badge from `2.3.20` to `2.3.21` (matching `gradle/libs.versions.toml`); `.github/workflows/build.yml` release artifact download left for user to pin a verified `actions/download-artifact` commit SHA.
+- [ ] **L5 (Docs & CI drift)**: The README badge was updated. Decide whether the release job must download the build artifact, implement the chosen approach, and verify the release workflow and artifact provenance. See `docs/SECURITY-PLAN-HITL.md`, section G.
 
 #### Test updates
 - [x] Verify active-content proxy responses emit single `Content-Security-Policy` and `X-Content-Type-Options` headers.
@@ -412,10 +412,10 @@ Dependencies:
 
 ### Release Gate Checklist
 
-- [x] Workstreams 1–18 are complete, with implementation and verification evidence for each finding.
-- [x] Targeted unit, route, OIDC, proxy, and configuration test suites pass (`./gradlew test --no-daemon`).
+- [ ] Workstreams 1–18 are complete, with implementation and verification evidence for each finding.
+- [ ] Targeted unit, route, OIDC, proxy, and configuration test suites pass. The latest full run has two failing logout-during-refresh tests.
 - [x] Existing controls remain effective: PKCE (`S256`), `state`, `nonce`, server-side sessions, session-ID rotation, CSRF checks, header allowlists, path validation, and `Cache-Control: no-store`.
-- [x] Any remaining risks, exceptions, or deployment-specific assumptions (e.g., edge rate limiting for `/bff/login`, logout query-log scrubbing) are documented and approved.
+- [ ] Any remaining risks, exceptions, or deployment-specific assumptions (e.g., edge rate limiting for `/bff/login`, logout query-log scrubbing) are documented and approved.
 
 ### Traceability Matrix
 
@@ -436,4 +436,5 @@ Dependencies:
 - [x] Review finding M11 -> Workstream 15 -> scheme/host/port target validation and URL encoding evidence.
 - [x] Review finding M12 -> Workstream 16 -> relative login redirect and unused helper removal evidence.
 - [x] Review finding M13 -> Workstream 17 -> fail-closed callback on missing `access_token` or expiry evidence.
-- [x] Review findings L1–L5 -> Workstream 18 -> duplicate headers, config validation, proxy semantics, claim namespace, and docs/CI drift evidence.
+- [x] Review findings L1–L4 -> Workstream 18 -> duplicate headers, config validation, proxy semantics, and claim namespace evidence.
+- [ ] Review finding L5 -> Workstream 18 -> docs/CI drift and release artifact evidence.

@@ -1,3 +1,19 @@
+### Security Handoff Instructions Clarified (Open)
+
+- **Date:** 2026-12-27 15:50 local time
+- **What shipped:** Expanded `docs/SECURITY-PLAN-HITL.md` with plain-language definitions and ordered procedures for callback races, session cookies, CSRF, browser isolation, OIDC transport, capacity, and release checks.
+- **Key decisions:** State clearly that the repository includes only the process-local `InMemoryKbffSessionStorage`; `KbffSessionStorage` is an interface, and a production adapter must be supplied and tested by the host.
+- **Gotchas:** The login-transaction store and login-binding coordinator are process-local by default too. A host-provided shared session store alone does not establish restart or multi-instance safety.
+- **Test coverage:** Documentation-only; no application tests run. `git diff --check` and the Markdown section/local-link check passed. The guide contains no Markdown links and all sections A–H are present.
+
+### Security Plan Handoff (Open)
+
+- **Date:** 2026-12-27 15:36 local time
+- **What shipped:** Added `docs/SECURITY-PLAN-HITL.md` with actions and evidence for the unchecked security-plan items.
+- **Key decisions:** Keep release gates open; map overlapping plan items to shared checks and correct contradictory Plan 3 statuses.
+- **Gotchas:** Two logout-during-refresh tests remain uncommitted and failing. The release workflow has no artifact-download step, despite the older plan's wording.
+- **Test coverage:** Documentation-only handoff. The last full suite ran 225 tests with two failures; no deployment tests were available.
+
 ### Security Plan Verification (Incomplete)
 
 - **Date:** 2026-12-27 08:34 GMT
