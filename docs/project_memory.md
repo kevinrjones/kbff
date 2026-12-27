@@ -1,3 +1,12 @@
+### Proxy Browser Isolation Check (Deployment Verification Open)
+
+- **Date:** 2026-12-27 08:15 GMT
+- **What shipped:** Added a local headless Chrome check against the real proxy and upstream.
+- **Key decisions:** Verify attachment, binary type, sandbox, and a working script-execution control.
+- **Gotchas:** The test skips without macOS Chrome; other browsers and deployed headers remain unverified.
+- **Test coverage:** HTML, SVG, XML, XSL, and multipart responses in Chrome 159; full Gradle suite.
+- **Complexity:** No production logic changed; no new complexity refactor was needed.
+
 ### Refresh Storage Primitives (Integration Open)
 
 - **Date:** 2026-12-27 08:15 GMT

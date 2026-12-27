@@ -115,9 +115,10 @@ Provider compatibility note: existing sessions require an ID token in refresh re
 
 #### Test updates
 - [x] Test HTML, XHTML, SVG, XML, XSL, `multipart/x-mixed-replace`, unknown, missing, ambiguous, and permitted safe types.
+- [x] Run a real local Chrome 159 test against the proxy for HTML, SVG, XML, XSL, and multipart responses, with a script-execution control and header assertions.
 - [ ] Verify actual deployed headers and browser behavior, including multipart content, in supported browsers.
 
-Browser verification remains open: the browser inspection service was unavailable during implementation. Hosts must test their browsers and deployed headers.
+Browser verification remains open for other browsers and the deployed host. The local headless Chrome test skips when the macOS Chrome executable is unavailable.
 
 #### Done criteria
 - [ ] The chosen isolation policy blocks execution of tested untrusted content; browser and deployment limits are documented.

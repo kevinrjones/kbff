@@ -27,6 +27,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import java.net.InetSocketAddress
 import java.net.URI
@@ -34,6 +35,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.TimeUnit
 import java.security.KeyStore
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.KeyManagerFactory
@@ -586,6 +588,111 @@ class KbffProxySecurityIntegrationTest {
             bff.stop(0, 1000)
             suppliedClient.close()
             upstream.stop(0)
+        }
+    }
+
+    @Test
+    fun `chrome does not execute proxied active content`() = runBlocking {
+        val chrome = Path.of("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        assumeTrue(Files.isExecutable(chrome), "Local Chrome is not available")
+        val mediaTypes = mapOf(
+            "html" to "text/html",
+            "svg" to "image/svg+xml",
+            "xml" to "application/xml",
+            "xsl" to "text/xsl",
+            "multipart" to "multipart/x-mixed-replace; boundary=example"
+        )
+        val upstreamHits = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val executed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/api/") { exchange ->
+                val kind = exchange.requestURI.path.substringAfterLast('/')
+                upstreamHits.add(kind)
+                val script = "<script>fetch('/executed?kind=$kind')</script>"
+                val body = if (kind == "multipart") {
+                    "--example\r\nContent-Type: text/html\r\n\r\n$script\r\n--example--\r\n"
+                } else script
+                exchange.responseHeaders.add(HttpHeaders.ContentType, mediaTypes.getValue(kind))
+                val bytes = body.toByteArray()
+                exchange.sendResponseHeaders(200, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+            }
+            start()
+        }
+        val suppliedClient = HttpClient(CIO)
+        val configuration = proxyConfiguration("http://127.0.0.1:${upstream.address.port}/api")
+        val session = authenticatedSession()
+        val bff = embeddedServer(Netty, host = "127.0.0.1", port = 0) {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", StaticSessionStorage) {
+                    serializer = sessionSerializer(session)
+                }
+            }
+            routing {
+                get("/probe") {
+                    call.response.cookies.append("KBFF_SESSION", "integration-session", path = "/")
+                    val paths = (listOf("/control-active") + mediaTypes.keys.map { "/api/$it" })
+                        .joinToString(",") { "'$it'" }
+                    call.respondText(
+                        """<body>starting<script>
+                            for (const path of [$paths]) {
+                                const frame = document.createElement('iframe');
+                                frame.src = path; document.body.appendChild(frame);
+                            }
+                            setTimeout(() => { document.body.textContent = 'complete'; }, 3000);
+                        </script></body>""".trimIndent(),
+                        ContentType.Text.Html
+                    )
+                }
+                get("/control-active") {
+                    call.respondText("<script>fetch('/executed?kind=control')</script>", ContentType.Text.Html)
+                }
+                get("/executed") {
+                    executed.add(call.request.queryParameters["kind"].orEmpty())
+                    call.respond(HttpStatusCode.NoContent)
+                }
+                kbffProxyRoutes(configuration, suppliedClient, mockk<OidcService>())
+            }
+        }.start(wait = false)
+        val browserDirectory = Files.createTempDirectory(Path.of("build"), "kbff-chrome-")
+        try {
+            val preferences = browserDirectory.resolve("Default/Preferences")
+            Files.createDirectories(preferences.parent)
+            val downloadDirectory = browserDirectory.resolve("downloads").toAbsolutePath().toString()
+            Files.writeString(preferences, """{"download":{"default_directory":"$downloadDirectory","prompt_for_download":false}}""")
+            val port = bff.engine.resolvedConnectors().single().port
+            val http = java.net.http.HttpClient.newHttpClient()
+            mediaTypes.keys.forEach { kind ->
+                val request = HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/$kind"))
+                    .header("Cookie", "KBFF_SESSION=integration-session")
+                    .GET()
+                    .build()
+                val response = http.send(request, HttpResponse.BodyHandlers.ofString())
+                assertEquals(200, response.statusCode())
+                assertEquals("application/octet-stream", response.headers().firstValue("Content-Type").orElse(null))
+                assertEquals("attachment", response.headers().firstValue("Content-Disposition").orElse(null))
+                assertTrue(response.headers().allValues("Content-Security-Policy").any { it.contains("sandbox") })
+            }
+            upstreamHits.clear()
+            val output = browserDirectory.resolve("chrome.log")
+            val process = ProcessBuilder(
+                chrome.toString(), "--headless=new", "--disable-gpu", "--disable-background-networking",
+                "--no-first-run", "--no-default-browser-check", "--user-data-dir=${browserDirectory.toAbsolutePath()}",
+                "--virtual-time-budget=7000", "--dump-dom", "http://127.0.0.1:$port/probe"
+            ).redirectErrorStream(true).redirectOutput(output.toFile()).start()
+            assertTrue(process.waitFor(40, TimeUnit.SECONDS), "Chrome did not finish")
+            assertEquals(0, process.exitValue(), Files.readString(output))
+            assertTrue(Files.readString(output).contains("complete"), "Browser probe did not complete")
+            assertEquals(mediaTypes.keys, upstreamHits)
+            assertTrue("control" in executed, "The active-content control did not execute")
+            assertTrue(executed.none { it in mediaTypes.keys }, "Proxied content executed: $executed")
+        } finally {
+            bff.stop(0, 1000)
+            suppliedClient.close()
+            upstream.stop(0)
+            Files.walk(browserDirectory).use { paths ->
+                paths.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists)
+            }
         }
     }
 
