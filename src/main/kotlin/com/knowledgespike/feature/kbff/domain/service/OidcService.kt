@@ -57,8 +57,9 @@ import kotlin.time.Duration.Companion.milliseconds
 
 class OidcService(
     httpClient: HttpClient,
-    private val configuration: KbffConfiguration
+    configuration: KbffConfiguration
 ) {
+    private val configuration = configuration.snapshot()
     private val logger = LoggerFactory.getLogger(OidcService::class.java)
 
     private data class BoundedOidcResponse(
@@ -70,11 +71,11 @@ class OidcService(
     private val customSslSocketFactory: SSLSocketFactory?
 
     init {
-        configuration.validate()
-        customSslSocketFactory = configuration.oidc.sslCertificatePath
+        this.configuration.validate()
+        customSslSocketFactory = this.configuration.oidc.sslCertificatePath
             ?.takeIf { it.isNotBlank() }
             ?.let { certPath -> createSslSocketFactory(loadCombinedTrustManager(certPath)) }
-        if (configuration.oidc.sslTrustAll) {
+        if (this.configuration.oidc.sslTrustAll) {
             logger.warn("sslTrustAll=true is enabled. This should only be used in development/test environments.")
         }
     }

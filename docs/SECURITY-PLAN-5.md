@@ -211,21 +211,21 @@ Standalone `KbffClaim` values are not redacted and should not be logged.
 ### Workstream 9: OIDC Configuration Consistency (Medium, Conditional)
 
 #### Objective
-- [ ] Prevent cached metadata from one provider being used with another provider's credentials or configuration.
+- [x] Prevent cached metadata from one provider being used with another provider's credentials or configuration.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt`, `domain/model/KbffConfiguration.kt`, and OIDC configuration and service tests.
+- [x] `domain/service/OidcService.kt`, `domain/model/KbffConfiguration.kt`, and OIDC configuration and service tests.
 
 #### Implementation steps
-- [ ] Make provider configuration immutable for the service lifetime, or atomically replace the service and its metadata cache when configuration changes.
-- [ ] Document the supported reconfiguration lifecycle.
+- [x] Take and validate an isolated provider configuration snapshot for the service lifetime.
+- [x] Document that reconfiguration requires a new service and host-managed replacement.
 
 #### Test updates
-- [ ] Warm provider A's metadata cache, change to provider B, and verify that B's credentials never reach A.
-- [ ] Test concurrent requests during any supported configuration replacement.
+- [x] Warm provider A's metadata cache, change to provider B, and verify that B's credentials never reach A.
+- [x] Test concurrent requests from the original service after the host configuration changes. Live replacement of services is managed by the host and is not provided by the library.
 
 #### Done criteria
-- [ ] Metadata, endpoints, credentials, and issuer validation always come from the same configuration generation.
+- [x] Metadata, endpoints, credentials, and issuer validation use the service's configuration snapshot.
 
 ### Workstream 10: OIDC Transport Trust (Medium, Conditional)
 

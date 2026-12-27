@@ -1,3 +1,12 @@
+### OIDC Configuration Snapshot
+
+- **Date completed:** 2026-12-27 07:34 GMT
+- **What shipped:** Each OIDC service validates and retains an isolated configuration snapshot.
+- **Key decisions:** A provider or credential change requires a new service; the host manages replacement.
+- **Gotchas:** Existing services do not observe later configuration changes.
+- **Test coverage:** Cached provider metadata, changed credentials, concurrent old-service requests, and OIDC validation tests.
+- **Complexity:** `lizard` found no threshold violations; no additional refactor was needed.
+
 ### Credential Diagnostic Redaction
 
 - **Date completed:** 2026-12-27 07:33 GMT

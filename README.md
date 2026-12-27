@@ -186,6 +186,8 @@ The first login succeeds only when the token response contains a valid ID token.
 
 OIDC discovery and every configured provider endpoint must use HTTPS and the same origin as `authority`, unless the origin is listed in `allowedEndpointOrigins`. In non-production mode, explicitly allowed loopback HTTP origins are accepted for local testing. KBFF does not follow redirects for discovery, token, UserInfo, or JWKS requests. OIDC responses and JWKS responses are limited to 1 MiB. The default total request deadline is 10 seconds; connection and inactivity timeouts are 5 seconds.
 
+Each `OidcService` takes a configuration snapshot when it is created. Changes to the original configuration do not update that service. To change providers or credentials, create and validate a new service and replace it in the host application; coordinate in-flight requests during the replacement.
+
 When a session has UserInfo claims, token refresh replaces them with current claims from the provider. Refresh fails if the UserInfo endpoint is unavailable or returns another subject. Applications that authorize local routes from UserInfo roles should test this behavior with their provider.
 
 `sslCertificatePath` adds trust anchors to the separate JWKS HTTPS connection. It does not configure the Ktor `HttpClient` engine supplied by the host. Configure that engine to use the intended trust anchors and keep hostname verification enabled for discovery, token, PAR, and UserInfo requests. A permissive host engine can expose client credentials and tokens even when `sslCertificatePath` is set.

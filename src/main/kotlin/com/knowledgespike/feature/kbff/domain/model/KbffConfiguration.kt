@@ -209,12 +209,14 @@ class KbffConfiguration {
     var security = SecurityConfiguration()
         private set
 
+    @Synchronized
     fun oidc(block: OidcConfigurationBuilder.() -> Unit) {
         val builder = OidcConfigurationBuilder()
         builder.block()
         this.oidc = builder.build()
     }
 
+    @Synchronized
     fun security(block: SecurityConfigurationBuilder.() -> Unit) {
         val builder = SecurityConfigurationBuilder()
         builder.block()
@@ -222,14 +224,26 @@ class KbffConfiguration {
         logger.debug("Security configuration built: {}", this.security)
     }
 
+    @Synchronized
     fun proxy(block: ProxyConfigurationBuilder.() -> Unit) {
         val builder = ProxyConfigurationBuilder()
         builder.block()
         this.proxy = builder.build()
     }
 
+    @Synchronized
     fun environment(isProduction: Boolean) {
         this.isProduction = isProduction
+    }
+
+    @Synchronized
+    internal fun snapshot(): KbffConfiguration = KbffConfiguration().also {
+        it.isProduction = isProduction
+        it.oidc = oidc.copy(scopes = oidc.scopes.toList(), allowedEndpointOrigins = oidc.allowedEndpointOrigins.toList())
+        it.security = security.copy(exposedClaims = security.exposedClaims.toList())
+        it.proxy = proxy.copy(endpoints = proxy.endpoints.map { endpoint ->
+            endpoint.copy(safeMethods = endpoint.safeMethods.toSet(), allowedMethods = endpoint.allowedMethods.toSet())
+        })
     }
 
     fun validate() {

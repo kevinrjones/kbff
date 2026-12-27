@@ -124,6 +124,51 @@ class OidcServiceTest {
     }
 
     @Test
+    fun `provider changes cannot send new credentials to cached old token endpoint`() = runBlocking {
+        val credentials = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val client = HttpClient(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" ->
+                    respond(metadataResponse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                "/connect/token" -> {
+                    credentials.add(request.headers[HttpHeaders.Authorization].orEmpty())
+                    respond(
+                        """{"access_token":"access","token_type":"Bearer","expires_in":3600}""",
+                        HttpStatusCode.OK,
+                        headersOf(HttpHeaders.ContentType, "application/json")
+                    )
+                }
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        })
+        val config = KbffConfiguration().apply {
+            oidc {
+                authority = "https://auth.example.com"
+                clientId = "old-client"
+                clientSecret = "old-secret"
+                redirectUri = "https://app.example.com/callback"
+            }
+        }
+        val service = OidcService(client, config)
+        try {
+            assertTrue(service.getAuthorizationUrl("state", "nonce", "challenge") is Either.Right)
+            config.oidc {
+                authority = "https://other.example.com"
+                clientId = "new-client"
+                clientSecret = "new-secret"
+                redirectUri = "https://app.example.com/callback"
+            }
+            val requests = List(10) { async { service.refreshTokens("refresh-token", null) } }
+            requests.forEach { assertTrue(it.await() is Either.Right) }
+            val expected = java.util.Base64.getEncoder().encodeToString("old-client:old-secret".toByteArray())
+            assertEquals(List(10) { "Basic $expected" }, credentials.toList())
+        } finally {
+            service.close()
+            client.close()
+        }
+    }
+
+    @Test
     fun `test logout url construction`(): Unit = runBlocking {
         val service = createService(MockEngine { request ->
             if (request.url.encodedPath == "/.well-known/openid-configuration") {
