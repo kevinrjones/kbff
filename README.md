@@ -211,6 +211,8 @@ The proxy forwards only these end-to-end request headers: `Accept`, `Accept-Enco
 
 The proxy uses a separate client over the supplied client's HTTP engine. It does not use that client's plugins or default request headers. This prevents a client cookie jar, authentication plugin, or default credential from adding headers to a proxied request. Engine settings, such as TLS trust, still apply. The proxy applies its own overall request timeout; configure engine-level connection and TLS timeouts as well. The proxy does not follow upstream redirects. Configure each proxy endpoint to the final upstream URL and do not rely on client-level redirect or authentication plugins. A custom engine must not add credentials or follow redirects itself. The application owns the supplied client and must close it with the application lifecycle.
 
+For `GET`, `HEAD`, and `OPTIONS`, the proxy forwards a `Location` only when it resolves within the configured upstream base path and rewrites it to the matching proxy path. It rejects dot segments and percent-encoded paths in redirect locations. An upstream redirect after any other method returns `502` instead of redirecting the browser.
+
 ### Proxy Resource Limits
 The proxy allows at most 100 requests at a time. It returns `503` when all slots are in use. Each request has a 30-second time limit. The proxy streams response bodies in small chunks and allows up to 25 MiB per response. A larger declared response returns `413`. If a response without a declared size exceeds the limit after streaming starts, KBFF stops the transfer; the client may see a truncated response. Set `maxConcurrentRequests`, `requestTimeoutMillis`, and `maxResponseBytes` in the `proxy` configuration when you need different limits.
 

@@ -1,3 +1,12 @@
+### Proxy Redirect Boundary Protection
+
+- **Date completed:** 2026-12-27 07:22 GMT
+- **What shipped:** Proxy redirects are confined to the configured upstream base and mapped proxy path. Redirects after unsafe methods return `502`.
+- **Key decisions:** Reject dot segments and percent-encoded paths in redirect locations. Keep upstream automatic redirects disabled.
+- **Gotchas:** Upstreams must not require redirects after mutations. Encoded redirect paths are not supported.
+- **Test coverage:** Proxy route tests cover redirect boundaries and unsafe methods. A real redirect-following HTTP client verifies `307` and `308` cannot replay a POST at a host route.
+- **Complexity:** `lizard` found one warning. The redirect logic was split; the second check passed without warnings.
+
 ### Security Remediation Work (In Progress)
 
 - **Date:** 2026-12-26

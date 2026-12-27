@@ -423,13 +423,17 @@ private suspend fun executeProxyRequest(
             )
         }
     }.execute { proxiedResponse ->
+        if (call.request.httpMethod.value !in SAFE_PROXY_METHODS && proxiedResponse.status.value in 300..399) {
+            call.respond(HttpStatusCode.BadGateway, "Upstream redirects are not allowed for unsafe requests")
+            return@execute
+        }
         val contentLength = proxiedResponse.headers[HttpHeaders.ContentLength]?.toLongOrNull()
         if (contentLength != null && contentLength > maxResponseBytes) {
             call.respond(HttpStatusCode.BadGateway, "Upstream response exceeds the configured size limit")
             return@execute
         }
 
-        forwardResponseHeaders(proxiedResponse, call, endpoint)
+        forwardResponseHeaders(proxiedResponse, call, endpoint, targetUrl)
         call.respondBytesWriter(status = proxiedResponse.status) {
             onResponseStarted()
             copyResponseBody(proxiedResponse.bodyAsChannel(), this, maxResponseBytes)
@@ -494,7 +498,8 @@ private suspend fun readRequestBodyBounded(channel: ByteReadChannel, maxBytes: L
 private fun forwardResponseHeaders(
     proxiedResponse: HttpResponse,
     call: ApplicationCall,
-    endpoint: ProxyEndpoint
+    endpoint: ProxyEndpoint,
+    targetUrl: Url
 ) {
     val mediaType = proxiedResponse.headers[HttpHeaders.ContentType]
         ?.substringBefore(';')
@@ -515,7 +520,13 @@ private fun forwardResponseHeaders(
             !(activeContent && key.equals(HttpHeaders.ContentDisposition, ignoreCase = true))
         ) {
             if (lowerKey == HttpHeaders.Location.lowercase()) {
-                values.mapNotNull { sanitizeUpstreamLocation(it, endpoint) }.forEach { safeLocation ->
+                values.mapNotNull {
+                    if (call.request.httpMethod.value in SAFE_PROXY_METHODS) {
+                        sanitizeUpstreamLocation(it, endpoint, targetUrl)
+                    } else {
+                        null
+                    }
+                }.forEach { safeLocation ->
                     call.response.headers.append(HttpHeaders.Location, safeLocation)
                 }
             } else {
@@ -533,12 +544,8 @@ private fun forwardResponseHeaders(
     }
 }
 
-private fun sanitizeUpstreamLocation(rawLocation: String, endpoint: ProxyEndpoint): String? {
-    val candidate = rawLocation.trim()
-    if (!isSafeLocationSyntax(candidate)) return null
-    if (candidate.isRootRelativeLocation()) return candidate
-    val locationUri = candidate.parseHttpLocation() ?: return null
-
+private fun sanitizeUpstreamLocation(rawLocation: String, endpoint: ProxyEndpoint, targetUrl: Url): String? {
+    val locationUri = resolveSafeRedirect(rawLocation, targetUrl) ?: return null
     val endpointUri = runCatching { URI(endpoint.targetUrl) }.getOrNull() ?: return null
     if (!endpointUri.hasSameOrigin(locationUri)) {
         logger.warn("Stripped disallowed upstream Location header for proxy endpoint {}", endpoint.path)
@@ -547,26 +554,34 @@ private fun sanitizeUpstreamLocation(rawLocation: String, endpoint: ProxyEndpoin
 
     val basePath = endpointUri.rawPath.orEmpty().removeSuffix("/")
     val locPath = locationUri.rawPath.orEmpty()
-    if (!locPath.isWithinBasePath(basePath)) return null
+    if (!basePath.isSafeRedirectPath() || !locPath.isSafeRedirectPath() || !locPath.isWithinBasePath(basePath)) return null
     val relativeTail = if (basePath.isEmpty()) locPath else locPath.removePrefix(basePath)
     val bffPrefix = "/" + endpoint.path.trim('/')
+    if (!bffPrefix.isSafeRedirectPath()) return null
     val query = locationUri.rawQuery?.let { "?$it" }.orEmpty()
     val fragment = locationUri.rawFragment?.let { "#$it" }.orEmpty()
     return "$bffPrefix$relativeTail$query$fragment"
 }
 
+private fun resolveSafeRedirect(rawLocation: String, targetUrl: Url): URI? {
+    val candidate = rawLocation.trim()
+    if (!isSafeLocationSyntax(candidate)) return null
+    val reference = runCatching { URI(candidate) }.getOrNull() ?: return null
+    if (reference.rawAuthority != null && !reference.isAbsolute) return null
+    if (!reference.rawPath.orEmpty().isSafeRedirectPath()) return null
+    val requestUri = runCatching { URI(targetUrl.toString()) }.getOrNull() ?: return null
+    val location = runCatching { requestUri.resolve(reference) }.getOrNull() ?: return null
+    return location.takeIf {
+        it.scheme?.lowercase() in setOf("http", "https") && it.rawUserInfo == null && !it.host.isNullOrBlank()
+    }
+}
+
 private fun isSafeLocationSyntax(candidate: String): Boolean =
     candidate.isNotEmpty() && candidate.none(Char::isISOControl) && '\\' !in candidate
 
-private fun String.isRootRelativeLocation(): Boolean = startsWith("/") && !startsWith("//")
-
-private fun String.parseHttpLocation(): URI? {
-    val uri = runCatching { URI(this) }.getOrNull() ?: return null
-    val scheme = uri.scheme?.lowercase() ?: return null
-    return uri.takeIf {
-        scheme in setOf("http", "https") && it.rawUserInfo == null && !it.host.isNullOrBlank()
-    }
-}
+private fun String.isSafeRedirectPath(): Boolean =
+    '%' !in this && '\\' !in this && "//" !in this &&
+        split('/').none { it == "." || it == ".." }
 
 private fun URI.hasSameOrigin(other: URI): Boolean =
     scheme.equals(other.scheme, ignoreCase = true) &&

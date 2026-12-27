@@ -80,22 +80,22 @@ Provider compatibility note: existing sessions require an ID token in refresh re
 ### Workstream 3: Proxy Redirect Boundaries (High, Conditional)
 
 #### Objective
-- [ ] Prevent upstream redirects from sending browser requests outside the configured proxy route boundary.
+- [x] Prevent upstream redirects from sending browser requests outside the configured proxy route boundary.
 
 #### Affected files
-- [ ] `presentation/route/KbffProxyRoutes.kt`, proxy route tests, and proxy integration tests.
+- [x] `presentation/route/KbffProxyRoutes.kt`, proxy route tests, proxy integration tests, and `README.md`.
 
 #### Implementation steps
-- [ ] Resolve and normalize redirect locations; reject traversal, ambiguous encodings, and destinations outside the mapped upstream base and BFF proxy prefix.
-- [ ] Define and enforce a policy for redirects after unsafe methods, including `307` and `308`.
-- [ ] Keep automatic upstream redirect following disabled unless every hop has an explicit, tested trust policy.
+- [x] Resolve redirect locations; reject traversal, encoded paths, and destinations outside the mapped upstream base and BFF proxy prefix.
+- [x] Return `502` for redirects after unsafe methods, including `307` and `308`.
+- [x] Keep automatic upstream redirect following disabled.
 
 #### Test updates
-- [ ] Test root-relative cross-prefix redirects, dot segments, encoded traversal, allowed redirects, and redirects to other origins.
-- [ ] Use a redirect-following browser or real client to test `307` and `308` with method, body, and CSRF header preservation.
+- [x] Test root-relative cross-prefix redirects, dot segments, encoded traversal, allowed redirects, and redirects to other origins.
+- [x] Use a real redirect-following HTTP client to test `307` and `308`, with a control proving method, body, and CSRF header preservation.
 
 #### Done criteria
-- [ ] An upstream redirect cannot move a proxied browser request to an unauthorized BFF route under the supported policy.
+- [x] An upstream redirect cannot move a proxied browser request to an unauthorized BFF route under the supported policy.
 
 ### Workstream 4: Proxy Content Isolation (High, Conditional)
 

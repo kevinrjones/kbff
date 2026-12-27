@@ -22,11 +22,15 @@ import io.ktor.server.sessions.*
 import io.ktor.server.testing.*
 import io.ktor.utils.io.ByteReadChannel
 import io.mockk.mockk
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.net.InetSocketAddress
+import java.net.URI
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.KeyStore
@@ -420,6 +424,69 @@ class KbffProxySecurityIntegrationTest {
             suppliedClient.close()
             internal.stop(0, 1000)
             primary.stop(0, 1000)
+        }
+    }
+
+    @Test
+    fun `redirect following client cannot replay unsafe proxy request on host routes`() = runBlocking {
+        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/api/") { exchange ->
+                val status = exchange.requestURI.path.substringAfterLast('/').toInt()
+                exchange.responseHeaders.add("Location", "/host-mutation")
+                exchange.sendResponseHeaders(status, -1)
+                exchange.close()
+            }
+            start()
+        }
+        val suppliedClient = HttpClient(CIO)
+        val configuration = proxyConfiguration("http://127.0.0.1:${upstream.address.port}/api")
+        val session = authenticatedSession()
+        val received = AtomicReference<List<String>>(emptyList())
+        val bff = embeddedServer(Netty, host = "127.0.0.1", port = 0) {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", StaticSessionStorage) {
+                    serializer = sessionSerializer(session)
+                }
+            }
+            routing {
+                post("/control") {
+                    call.response.headers.append(HttpHeaders.Location, "/host-mutation")
+                    call.respond(HttpStatusCode.TemporaryRedirect)
+                }
+                post("/host-mutation") {
+                    received.set(listOf(call.request.httpMethod.value, call.receiveText(), call.request.headers["X-CSRF"].orEmpty()))
+                    call.respond(HttpStatusCode.OK)
+                }
+                kbffProxyRoutes(configuration, suppliedClient, mockk<OidcService>())
+            }
+        }.start(wait = false)
+        try {
+            val port = bff.engine.resolvedConnectors().single().port
+            val client = java.net.http.HttpClient.newBuilder()
+                .followRedirects(java.net.http.HttpClient.Redirect.ALWAYS)
+                .build()
+            fun send(path: String): HttpResponse<String> = client.send(
+                HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path"))
+                    .header("Cookie", "KBFF_SESSION=integration-session")
+                    .header("X-CSRF", "session-csrf")
+                    .POST(HttpRequest.BodyPublishers.ofString("sensitive-body"))
+                    .build(),
+                HttpResponse.BodyHandlers.ofString()
+            )
+
+            assertEquals(200, send("/control").statusCode())
+            assertEquals(listOf("POST", "sensitive-body", "session-csrf"), received.get())
+            received.set(emptyList())
+            listOf(307, 308).forEach { status ->
+                val response = send("/api/$status")
+                assertEquals(502, response.statusCode())
+                assertTrue(response.headers().firstValue("Location").isEmpty)
+                assertTrue(received.get().isEmpty())
+            }
+        } finally {
+            bff.stop(0, 1000)
+            suppliedClient.close()
+            upstream.stop(0)
         }
     }
 

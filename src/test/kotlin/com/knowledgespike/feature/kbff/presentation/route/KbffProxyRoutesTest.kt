@@ -1406,7 +1406,14 @@ class KbffProxyRoutesTest {
     fun `proxy validates and sanitizes upstream Location headers`() = testApplication {
         val session = newActiveSession()
         val locations = listOf(
-            "/relative/next" to "/relative/next",
+            "/relative/next" to null,
+            "/api/next" to "/api/next",
+            "/api/../another-route" to null,
+            "/api/%2e%2e/another-route" to null,
+            "/api/%252e%252e/another-route" to null,
+            "/api/%2f..%2fanother-route" to null,
+            "https://downstream.com/api/../another-route" to null,
+            "https://downstream.com/api/%2e%2e/another-route" to null,
             "https://downstream.com/api/items/42?sort=asc" to "/api/items/42?sort=asc",
             "https://evil.example.com/phish" to null,
             "javascript:alert(1)" to null,
@@ -1439,6 +1446,38 @@ class KbffProxyRoutesTest {
             }
             assertEquals(HttpStatusCode.Found, response.status)
             assertEquals(expected, response.headers[HttpHeaders.Location], "Unexpected Location for upstream '$raw'")
+        }
+    }
+
+    @Test
+    fun `proxy does not forward redirects from unsafe requests`() = testApplication {
+        val session = newActiveSession()
+        val statuses = listOf(HttpStatusCode.TemporaryRedirect, HttpStatusCode.PermanentRedirect)
+        val index = AtomicInteger(0)
+        val httpClient = HttpClient(MockEngine {
+            respond("", statuses[index.getAndIncrement()], headersOf(HttpHeaders.Location, "/api/next"))
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD")) }
+            security { enableCsrf = false }
+        }
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+
+        val testClient = createClient { followRedirects = false }
+        statuses.forEach { _ ->
+            val response = testClient.post("/api/redirect") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+                setBody("sensitive-body")
+            }
+            assertEquals(HttpStatusCode.BadGateway, response.status)
+            assertEquals(null, response.headers[HttpHeaders.Location])
         }
     }
 
