@@ -166,7 +166,7 @@ private suspend fun resolveProxyTarget(
 ): Url? {
     val targetUrl = buildTargetUrl(endpoint.targetUrl, call)
     if (targetUrl == null) {
-        call.respond(HttpStatusCode.BadRequest, "Invalid proxy path")
+        call.respond(HttpStatusCode.BadRequest, "Invalid proxy path or query")
         return null
     }
 
@@ -327,18 +327,22 @@ private suspend fun ensureValidSession(
 /**
  * Builds a target URL from the configured upstream base and captured proxy path segments.
  *
- * Query parameters are copied separately and cannot change the path. Unsafe path segments are rejected.
+ * Query parameters are copied separately and cannot change the path. Unsafe path segments and query
+ * keys that collide with configured target keys are rejected.
  *
  * @param targetBaseUrl The base URL to which the proxy path and query parameters will be appended.
  * @param call The routing call containing the incoming path and query parameters.
- * @return The constructed target URL, or null if a path segment is unsafe.
+ * @return The constructed target URL, or null if a path segment or query key is invalid.
  */
 private fun buildTargetUrl(targetBaseUrl: String, call: RoutingCall): Url? {
     val pathSegments = call.pathParameters.getAll("proxy").orEmpty()
     if (pathSegments.any { !it.isSafeProxyPathSegment() }) return null
     val remainingPath = pathSegments.joinToString("/") { it.encodeURLPathPart() }
+    val targetUrl = URLBuilder(targetBaseUrl)
+    val configuredQueryKeys = targetUrl.parameters.names()
+    if (call.request.queryParameters.names().any { it in configuredQueryKeys }) return null
 
-    return URLBuilder(targetBaseUrl).apply {
+    return targetUrl.apply {
         if (remainingPath.isNotEmpty()) {
             val currentPath = encodedPath.removeSuffix("/")
             val newPath = remainingPath.removePrefix("/")

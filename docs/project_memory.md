@@ -1,3 +1,12 @@
+### Proxy Query Collision Rejection
+
+- **Date completed:** 2026-12-27 07:38 GMT
+- **What shipped:** Proxy requests reject decoded caller keys that match configured target query keys.
+- **Key decisions:** Comparisons are case-sensitive; non-colliding repeated keys remain supported.
+- **Gotchas:** Downstream services must enforce authorization and account for their own query normalization.
+- **Test coverage:** Real upstream tests cover last-value parsing, encoded collisions, and repeated non-colliding parameters.
+- **Complexity:** `lizard` found no threshold violations; no additional refactor was needed.
+
 ### OIDC Configuration Snapshot
 
 - **Date completed:** 2026-12-27 07:34 GMT

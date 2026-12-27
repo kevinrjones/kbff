@@ -229,6 +229,8 @@ Standalone `KbffClaim` values are not redacted and should not be logged.
 
 ### Workstream 10: OIDC Transport Trust (Medium, Conditional)
 
+Open integration issue: the injected Ktor engine's certificate and hostname verification policy is not inspectable or enforced by the current service API. `sslCertificatePath` applies to JWKS only. Real private-CA, untrusted-CA, and hostname-mismatch handshake tests remain required for both transports.
+
 #### Objective
 - [ ] Apply a trusted and consistent TLS policy to all OIDC endpoints.
 
@@ -247,6 +249,8 @@ Standalone `KbffClaim` values are not redacted and should not be logged.
 - [ ] All supported OIDC requests reject untrusted certificates and hostname mismatches under the documented policy.
 
 ### Workstream 11: JWKS Availability and Cancellation (Medium)
+
+Open implementation issue: JWKS retrieval still blocks on bounded worker completion and has no shared rotation-aware key cache. Concurrency, cancellation, saturation, and key-rotation tests remain required; existing deadlines do not establish cancellability.
 
 #### Objective
 - [ ] Prevent slow JWKS retrieval from unnecessarily blocking request threads or exhausting bounded workers.
@@ -269,21 +273,21 @@ Standalone `KbffClaim` values are not redacted and should not be logged.
 ### Workstream 12: Configured Proxy Query Parameters (Medium)
 
 #### Objective
-- [ ] Prevent caller-supplied query parameters from overriding security-significant configured values.
+- [x] Reject caller-supplied query keys that match configured target query keys.
 
 #### Affected files
-- [ ] `presentation/route/KbffProxyRoutes.kt`, proxy configuration guidance, and proxy integration tests.
+- [x] `presentation/route/KbffProxyRoutes.kt`, proxy configuration guidance, and proxy integration tests.
 
 #### Implementation steps
-- [ ] Reject collisions with configured target query keys or define a separate, unambiguous required-parameter policy.
-- [ ] Document that downstream services must enforce tenant and resource authorization.
+- [x] Reject collisions with configured target query keys after URL decoding.
+- [x] Document that downstream services must enforce tenant and resource authorization and account for their own query normalization.
 
 #### Test updates
-- [ ] Test a configured key and a caller-supplied duplicate against an upstream that selects the last value.
-- [ ] Confirm non-colliding and repeated caller parameters retain their intended semantics.
+- [x] Test a configured key and a caller-supplied duplicate against an upstream that selects the last value.
+- [x] Confirm non-colliding and repeated caller parameters retain their intended semantics.
 
 #### Done criteria
-- [ ] Caller input cannot override a configured query value under the supported policy.
+- [x] Caller input cannot repeat a configured query key under the supported case-sensitive decoded-key policy. Upstream normalization remains a deployment responsibility.
 
 ### Workstream 13: Refresh Token and Session Binding (Medium, Conditional)
 

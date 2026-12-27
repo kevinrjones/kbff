@@ -11,6 +11,7 @@ import io.ktor.client.engine.cio.*
 import io.ktor.client.plugins.*
 import io.ktor.client.plugins.cookies.*
 import io.ktor.client.request.*
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.engine.*
@@ -147,6 +148,104 @@ class KbffProxySecurityIntegrationTest {
             assertEquals(HttpStatusCode.OK, encodedPathResponse.status)
             assertEquals("/api/safe name", normalizedPath.get())
             assertEquals(listOf("one", "two"), parseQueryString(forwardedQuery.get()).getAll("tag"))
+        } finally {
+            suppliedClient.close()
+            upstream.stop(0)
+        }
+    }
+
+    @Test
+    fun `proxy rejects caller query keys that collide with configured target keys`() = testApplication {
+        val upstreamHits = AtomicReference(0)
+        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/") { exchange ->
+                upstreamHits.updateAndGet { it + 1 }
+                val query = parseQueryString(exchange.requestURI.rawQuery.orEmpty())
+                val response = "tenant=${query.getAll("tenant")?.lastOrNull()},policy=${query.getAll("policy")?.lastOrNull()}".toByteArray()
+                exchange.sendResponseHeaders(HttpStatusCode.OK.value, response.size.toLong())
+                exchange.responseBody.use { it.write(response) }
+            }
+            start()
+        }
+        val suppliedClient = HttpClient(CIO)
+        val configuration = proxyConfiguration("http://127.0.0.1:${upstream.address.port}/api?ten%61nt=trusted&policy=read")
+        val session = authenticatedSession()
+
+        try {
+            application {
+                install(Sessions) {
+                    cookie<KbffSession>("KBFF_SESSION", StaticSessionStorage) {
+                        serializer = sessionSerializer(session)
+                    }
+                }
+                routing {
+                    kbffProxyRoutes(configuration, suppliedClient, mockk<OidcService>())
+                }
+            }
+
+            val queries = listOf(
+                "tenant=attacker",
+                "te%6Eant=attacker",
+                "tenant=trusted",
+                "tag=one&tenant=attacker&tenant=other",
+                "policy=write"
+            )
+            val responses = queries.map { query ->
+                client.get("/api/items?$query") {
+                    header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+                }
+            }
+
+            assertEquals(
+                List(queries.size) { HttpStatusCode.BadRequest },
+                responses.map { it.status },
+                "Upstream last-value selections: ${responses.map { it.bodyAsText() }}"
+            )
+            assertEquals(0, upstreamHits.get())
+        } finally {
+            suppliedClient.close()
+            upstream.stop(0)
+        }
+    }
+
+    @Test
+    fun `proxy preserves configured and repeated noncolliding caller query parameters`() = testApplication {
+        val forwardedQuery = AtomicReference("")
+        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/") { exchange ->
+                forwardedQuery.set(exchange.requestURI.rawQuery.orEmpty())
+                val response = "ok".toByteArray()
+                exchange.sendResponseHeaders(HttpStatusCode.OK.value, response.size.toLong())
+                exchange.responseBody.use { it.write(response) }
+            }
+            start()
+        }
+        val suppliedClient = HttpClient(CIO)
+        val configuration = proxyConfiguration("http://127.0.0.1:${upstream.address.port}/api?tenant=trusted&scope=read&scope=write")
+        val session = authenticatedSession()
+
+        try {
+            application {
+                install(Sessions) {
+                    cookie<KbffSession>("KBFF_SESSION", StaticSessionStorage) {
+                        serializer = sessionSerializer(session)
+                    }
+                }
+                routing {
+                    kbffProxyRoutes(configuration, suppliedClient, mockk<OidcService>())
+                }
+            }
+
+            val response = client.get("/api/items?tag=one&tag=two&filter=hello%20world") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+            }
+
+            assertEquals(HttpStatusCode.OK, response.status)
+            val query = parseQueryString(forwardedQuery.get())
+            assertEquals(listOf("trusted"), query.getAll("tenant"))
+            assertEquals(listOf("read", "write"), query.getAll("scope"))
+            assertEquals(listOf("one", "two"), query.getAll("tag"))
+            assertEquals(listOf("hello world"), query.getAll("filter"))
         } finally {
             suppliedClient.close()
             upstream.stop(0)

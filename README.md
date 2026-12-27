@@ -222,6 +222,8 @@ The proxy uses a separate client over the supplied client's HTTP engine. It does
 
 For `GET`, `HEAD`, and `OPTIONS`, the proxy forwards a `Location` only when it resolves within the configured upstream base path and rewrites it to the matching proxy path. It rejects dot segments and percent-encoded paths in redirect locations. An upstream redirect after any other method returns `502` instead of redirecting the browser.
 
+The proxy rejects a caller query key that matches a configured target query key after decoding. Key comparison is case-sensitive. Repeated non-colliding caller keys are forwarded. Do not use target query parameters as an authorization boundary: upstream services must enforce tenant and resource access, including any query-key normalization they apply.
+
 ### Proxy Resource Limits
 The proxy allows at most 100 requests at a time. It returns `503` when all slots are in use. Each request has a 30-second time limit. The proxy streams response bodies in small chunks and allows up to 25 MiB per response. A larger declared response returns `413`. If a response without a declared size exceeds the limit after streaming starts, KBFF stops the transfer; the client may see a truncated response. Set `maxConcurrentRequests`, `requestTimeoutMillis`, and `maxResponseBytes` in the `proxy` configuration when you need different limits.
 
