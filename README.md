@@ -183,6 +183,8 @@ Proxy request bodies are limited to 1 MiB by default with `proxy { maxRequestByt
 
 Refresh result coordination is local to one route installation. A shared session store or session affinity alone does not provide atomic refresh and conditional session writes across instances or rebalancing. The library does not supply a distributed refresh coordinator. Do not rely on it for rotating refresh tokens in a multi-instance deployment until the host provides and verifies shared atomic refresh, revocation, and stale-write protection for all session mutations.
 
+`KbffRefreshSessionStorage` defines optional refresh-claim and conditional-update primitives. The proxy does not use them yet. The in-memory implementation is for development and tests only; these primitives alone do not make Ktor or host session writes safe.
+
 ### OIDC Token Validation
 The first login succeeds only when the token response contains a valid ID token. KBFF checks the token signature, expiry, issuer against the configured `authority`, client audience, and the nonce stored for that login. A missing or invalid ID token, or a missing login nonce, stops the login. KBFF does not store tokens from that failed response in the session.
 

@@ -1,3 +1,12 @@
+### Refresh Storage Primitives (Integration Open)
+
+- **Date:** 2026-12-27 08:15 GMT
+- **What shipped:** Added an opt-in refresh claim and conditional-update contract with a process-local test implementation.
+- **Key decisions:** Claims fail closed on uncertain outcomes; stale unversioned writes are rejected for protected records.
+- **Gotchas:** The proxy does not use the contract. Ktor and host writes still need coordinated integration, and the in-memory store is not durable.
+- **Test coverage:** Two in-memory coordinators, cancellation, logout, rotation, stale writes, expiry, and the full Gradle suite.
+- **Complexity:** `lizard` found no threshold violations; no additional refactor was needed.
+
 ### Runtime Dependency Alignment (Host Scan Open)
 
 - **Date:** 2026-12-27 08:07 GMT

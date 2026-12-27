@@ -6,12 +6,19 @@ import arrow.core.right
 import com.knowledgespike.feature.kbff.domain.model.KbffError
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
 import com.knowledgespike.feature.kbff.domain.model.SessionError
-import com.knowledgespike.feature.kbff.domain.repository.KbffSessionStorage
+import com.knowledgespike.feature.kbff.domain.repository.KbffRefreshClaim
+import com.knowledgespike.feature.kbff.domain.repository.KbffRefreshSessionStorage
+import com.knowledgespike.feature.kbff.domain.repository.KbffRefreshSnapshot
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.ConcurrentHashMap
+import java.util.UUID
 
 class SessionCapacityExceededException(message: String) : IllegalStateException(message)
 
+/**
+ * Process-local storage for development and tests. Claims do not survive restart, and revocation
+ * tombstones are finite. The refresh primitives are not integrated with Ktor session writes and
+ * do not make this store suitable for shared deployments or arbitrarily delayed writes.
+ */
 class InMemoryKbffSessionStorage(
     private val maxSessions: Int = DEFAULT_MAX_SESSIONS,
     private val maxSessionBytes: Int = DEFAULT_MAX_SESSION_BYTES,
@@ -19,11 +26,15 @@ class InMemoryKbffSessionStorage(
     private val absoluteTimeoutMillis: Long = KbffSession.ABSOLUTE_TIMEOUT_MILLIS,
     private val trackRevokedSessionIds: Boolean = true,
     private val clockMillis: () -> Long = System::currentTimeMillis
-) : KbffSessionStorage {
+) : KbffRefreshSessionStorage {
     private data class StoredSession(
         val value: String,
         val createdAt: Long,
-        val lastAccessedAt: Long
+        val lastAccessedAt: Long,
+        val generation: String = UUID.randomUUID().toString(),
+        val refreshGeneration: String = UUID.randomUUID().toString(),
+        val protected: Boolean = false,
+        val claimId: String? = null
     ) {
         fun isExpired(now: Long, idleTimeoutMillis: Long, absoluteTimeoutMillis: Long): Boolean =
             now < createdAt || now < lastAccessedAt ||
@@ -31,7 +42,7 @@ class InMemoryKbffSessionStorage(
                 now - lastAccessedAt >= idleTimeoutMillis
     }
 
-    private val sessions = ConcurrentHashMap<String, StoredSession>()
+    private val sessions = mutableMapOf<String, StoredSession>()
     private val writeLock = Any()
     private val revokedSessionIds = mutableMapOf<String, Long>()
     private val revocationRetentionMillis = maxOf(absoluteTimeoutMillis, KbffSession.ABSOLUTE_TIMEOUT_MILLIS)
@@ -45,13 +56,16 @@ class InMemoryKbffSessionStorage(
     }
 
     override suspend fun invalidate(id: String) = synchronized(writeLock) {
-        val now = clockMillis()
+        revoke(id, clockMillis())
+    }
+
+    private fun revoke(id: String, now: Long) {
         sessions.remove(id)
-        if (!trackRevokedSessionIds) return@synchronized
+        if (!trackRevokedSessionIds) return
 
         if (now < rejectUnknownWritesUntil) {
             rejectUnknownWritesUntil = now + revocationRetentionMillis
-            return@synchronized
+            return
         }
 
         revokedSessionIds.entries.removeIf { (_, expiresAt) -> now >= expiresAt }
@@ -71,22 +85,21 @@ class InMemoryKbffSessionStorage(
         )
     }
 
-    override suspend fun readSession(id: String): Either<KbffError, String> {
+    override suspend fun readSession(id: String): Either<KbffError, String> = synchronized(writeLock) {
         val now = clockMillis()
-        val session = sessions.computeIfPresent(id) { _, stored ->
-            if (stored.isExpired(now, idleTimeoutMillis, absoluteTimeoutMillis)) {
-                null
-            } else {
-                stored.copy(lastAccessedAt = now)
-            }
-        }
-        return session?.value?.right() ?: SessionError("Session expired or not found").left()
+        val session = activeSession(id, now)
+            ?: return@synchronized SessionError("Session expired or not found").left()
+        if (session.claimId != null) return@synchronized SessionError("Session refresh in progress").left()
+        sessions[id] = session.copy(lastAccessedAt = now)
+        session.value.right()
     }
 
     override suspend fun consume(id: String): Either<KbffError, String> = synchronized(writeLock) {
         val now = clockMillis()
-        val session = sessions.remove(id)
+        val session = sessions[id]
             ?: return@synchronized SessionError("Session expired or not found").left()
+        if (session.protected) return@synchronized SessionError("Conditional session update required").left()
+        sessions.remove(id)
         if (session.isExpired(now, idleTimeoutMillis, absoluteTimeoutMillis)) {
             SessionError("Session expired or not found").left()
         } else {
@@ -95,28 +108,22 @@ class InMemoryKbffSessionStorage(
     }
 
     override suspend fun write(id: String, value: String) {
-        require(value.length <= maxSessionBytes) {
-            "Serialized session exceeds the configured size limit"
-        }
-        require(value.toByteArray(StandardCharsets.UTF_8).size <= maxSessionBytes) {
-            "Serialized session exceeds the configured size limit"
-        }
-        val now = clockMillis()
+        validateSize(value)
         synchronized(writeLock) {
-            val existing = sessions[id]
+            val now = clockMillis()
+            val existing = activeSession(id, now)
+            check(existing?.protected != true) { "Conditional session update required" }
             revokedSessionIds[id]?.let { expiresAt ->
                 if (now < expiresAt) {
                     throw IllegalStateException("Invalidated session identifiers cannot be recreated")
                 }
                 revokedSessionIds.remove(id)
             }
+            if (existing == null && sessions.size >= maxSessions) {
+                sessions.keys.toList().forEach { activeSession(it, now) }
+            }
             if (existing == null && now < rejectUnknownWritesUntil) {
                 throw IllegalStateException("Session creation is temporarily unavailable")
-            }
-            if (existing == null && sessions.size >= maxSessions) {
-                sessions.entries.removeIf { (_, stored) ->
-                    stored.isExpired(now, idleTimeoutMillis, absoluteTimeoutMillis)
-                }
             }
             if (existing == null && sessions.size >= maxSessions) {
                 throw SessionCapacityExceededException("In-memory session capacity has been reached")
@@ -124,8 +131,82 @@ class InMemoryKbffSessionStorage(
             sessions[id] = StoredSession(
                 value = value,
                 createdAt = existing?.createdAt ?: now,
-                lastAccessedAt = now
+                lastAccessedAt = now,
+                refreshGeneration = existing?.refreshGeneration ?: UUID.randomUUID().toString()
             )
+        }
+    }
+
+    override suspend fun readRefreshSnapshot(id: String): KbffRefreshSnapshot? = synchronized(writeLock) {
+        val session = activeSession(id, clockMillis()) ?: return@synchronized null
+        if (session.claimId != null) return@synchronized null
+        KbffRefreshSnapshot(session.generation, session.refreshGeneration, session.value)
+    }
+
+    override suspend fun updateRefreshSnapshot(id: String, generation: String, value: String): Boolean {
+        validateSize(value)
+        return synchronized(writeLock) {
+            if (!trackRevokedSessionIds) return@synchronized false
+            val session = activeSession(id, clockMillis()) ?: return@synchronized false
+            if (session.generation != generation || session.claimId != null) return@synchronized false
+            sessions[id] = session.copy(value = value, generation = UUID.randomUUID().toString(), protected = true)
+            true
+        }
+    }
+
+    override suspend fun claimRefresh(
+        id: String,
+        generation: String,
+        refreshGeneration: String
+    ): KbffRefreshClaim? = synchronized(writeLock) {
+        if (!trackRevokedSessionIds) return@synchronized null
+        val session = activeSession(id, clockMillis()) ?: return@synchronized null
+        if (session.generation != generation || session.refreshGeneration != refreshGeneration || session.claimId != null) {
+            return@synchronized null
+        }
+        val claimId = UUID.randomUUID().toString()
+        sessions[id] = session.copy(protected = true, claimId = claimId)
+        KbffRefreshClaim(claimId, session.value)
+    }
+
+    override suspend fun commitRefresh(id: String, claim: KbffRefreshClaim, value: String): Boolean {
+        validateSize(value)
+        return synchronized(writeLock) {
+            val now = clockMillis()
+            val session = activeSession(id, now) ?: return@synchronized false
+            if (session.claimId != claim.claimId) return@synchronized false
+            sessions[id] = session.copy(
+                value = value,
+                generation = UUID.randomUUID().toString(),
+                refreshGeneration = UUID.randomUUID().toString(),
+                lastAccessedAt = now,
+                claimId = null
+            )
+            true
+        }
+    }
+
+    override suspend fun invalidateRefresh(id: String, claim: KbffRefreshClaim): Boolean = synchronized(writeLock) {
+        val now = clockMillis()
+        val session = activeSession(id, now) ?: return@synchronized false
+        if (session.claimId != claim.claimId) return@synchronized false
+        revoke(id, now)
+        true
+    }
+
+    private fun activeSession(id: String, now: Long): StoredSession? {
+        val session = sessions[id] ?: return null
+        if (!session.isExpired(now, idleTimeoutMillis, absoluteTimeoutMillis)) return session
+        if (session.protected) revoke(id, now) else sessions.remove(id)
+        return null
+    }
+
+    private fun validateSize(value: String) {
+        require(value.length <= maxSessionBytes) {
+            "Serialized session exceeds the configured size limit"
+        }
+        require(value.toByteArray(StandardCharsets.UTF_8).size <= maxSessionBytes) {
+            "Serialized session exceeds the configured size limit"
         }
     }
 

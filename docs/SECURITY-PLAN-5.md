@@ -147,7 +147,9 @@ Open integration issue: the guard covers only `KbffSession` and is automatic onl
 
 ### Workstream 6: Shared Refresh Coordination (Medium)
 
-Open design issue: `kbffProxyRoutes` does not receive a session-storage adapter, and `KbffSessionStorage` has no shared refresh transaction or versioned conditional update. Ktor persists call-local session snapshots without an expected version. A production adapter must enforce linearizable refresh claims, conditional writes and revocation across every Ktor and host session mutation. An uncertain refresh outcome must not retry the same rotating token. Affinity alone is not sufficient across rebalancing or restart. The in-memory store's finite tombstones do not block arbitrarily delayed writes after expiry.
+Open design issue: `kbffProxyRoutes` does not receive a session-storage adapter or use the new opt-in `KbffRefreshSessionStorage` primitives. Ktor persists call-local session snapshots without an expected version. A production adapter must enforce linearizable refresh claims, conditional writes and revocation across every Ktor and host session mutation. An uncertain refresh outcome must not retry the same rotating token. Affinity alone is not sufficient across rebalancing or restart. The in-memory store's finite tombstones do not block arbitrarily delayed writes after expiry.
+
+Partial groundwork: the opt-in contract and development-only in-memory implementation provide claims, snapshots, conditional updates and invalidation. Tests cover two coordinators sharing one in-memory store, cancellation, stale writes, logout, rotation and expiry. This is not a two-instance production integration.
 
 #### Objective
 - [ ] Prevent concurrent instances from reusing rotating refresh tokens or overwriting newer session state.

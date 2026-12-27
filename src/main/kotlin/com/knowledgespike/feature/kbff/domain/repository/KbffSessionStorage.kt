@@ -29,3 +29,47 @@ interface KbffSessionStorage : SessionStorage {
     suspend fun consume(id: String): Either<KbffError, String> =
         SessionError("Atomic session consumption is not supported by this store").left()
 }
+
+/**
+ * Opt-in primitives for coordinating a refresh. This is not sufficient by itself to make a
+ * Ktor session installation safe: every session mutation, including response-time Ktor and host
+ * writes, must be guarded by the same authoritative store. Shared deployments also require
+ * linearizable, durable state and revocation across instances and restarts.
+ *
+ * A claim is made before contacting the provider. It must not be released for retry after an
+ * uncertain provider outcome, cancellation, process failure, or an expired lease. A successful
+ * claim returns the authoritative value; callers must validate it again before using its token.
+ * The caller must commit or conditionally invalidate the claim, and fail closed on errors.
+ * Implementations must prevent unversioned writes from overwriting claimed or committed state.
+ *
+ * All operations and revocation must be linearizable with ordinary reads and writes. Session
+ * generations must change on every value mutation and must not be reused for a different state.
+ * A claim must succeed for at most one caller for the expected refresh generation. While claimed, snapshots and
+ * conditional updates are unavailable. Commit and conditional invalidation must affect only the
+ * matching live claim; a stale claim must never overwrite or invalidate a later session state.
+ * A conditional update must also prevent older unversioned writes from overwriting its result.
+ * Null or false means no operation was performed, not permission to retry a provider request.
+ * Session generations change on ordinary updates; refresh generations change only on a successful
+ * refresh commit. The integration must preserve the refresh token on ordinary updates and verify
+ * the provider's rotation semantics before committing: opaque serialized values cannot establish
+ * that a replacement refresh token is different or safe to reuse.
+ */
+interface KbffRefreshSessionStorage : KbffSessionStorage {
+    suspend fun readRefreshSnapshot(id: String): KbffRefreshSnapshot?
+
+    suspend fun updateRefreshSnapshot(id: String, generation: String, value: String): Boolean
+
+    suspend fun claimRefresh(id: String, generation: String, refreshGeneration: String): KbffRefreshClaim?
+
+    suspend fun commitRefresh(id: String, claim: KbffRefreshClaim, value: String): Boolean
+
+    suspend fun invalidateRefresh(id: String, claim: KbffRefreshClaim): Boolean
+}
+
+data class KbffRefreshSnapshot(val generation: String, val refreshGeneration: String, val value: String) {
+    override fun toString(): String = "KbffRefreshSnapshot(redacted)"
+}
+
+data class KbffRefreshClaim(val claimId: String, val value: String) {
+    override fun toString(): String = "KbffRefreshClaim(redacted)"
+}

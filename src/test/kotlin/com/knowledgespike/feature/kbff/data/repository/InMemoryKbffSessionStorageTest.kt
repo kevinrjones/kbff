@@ -2,7 +2,17 @@ package com.knowledgespike.feature.kbff.data.repository
 
 import arrow.core.Either
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import com.knowledgespike.feature.kbff.domain.repository.KbffRefreshClaim
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -10,6 +20,206 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class InMemoryKbffSessionStorageTest {
+    @Test
+    fun `only one independent caller can claim a session generation`(): Unit = runBlocking {
+        val storage = InMemoryKbffSessionStorage()
+        storage.write("session", "old-token")
+        val snapshot = requireNotNull(storage.readRefreshSnapshot("session"))
+        val start = CountDownLatch(1)
+
+        val claims = coroutineScope {
+            val callers = List(2) {
+                async(Dispatchers.Default) {
+                    start.await()
+                    storage.claimRefresh("session", snapshot.generation, snapshot.refreshGeneration)
+                }
+            }
+            start.countDown()
+            callers.awaitAll().filterNotNull()
+        }
+
+        assertEquals(1, claims.size)
+        assertEquals("old-token", claims.single().value)
+        assertTrue(storage.commitRefresh("session", claims.single(), "rotated-token"))
+        assertEquals("rotated-token", storage.read("session"))
+        assertFailsWith<IllegalStateException> { storage.write("session", "old-token") }
+    }
+
+    @Test
+    fun `stale generations cannot claim or replace newer session data`() = runBlocking {
+        val storage = InMemoryKbffSessionStorage()
+        storage.write("session", "first")
+        val first = requireNotNull(storage.readRefreshSnapshot("session"))
+        storage.write("session", "second")
+        assertEquals(null, storage.claimRefresh("session", first.generation, first.refreshGeneration))
+        assertTrue(!storage.updateRefreshSnapshot("session", first.generation, "stale"))
+
+        val second = requireNotNull(storage.readRefreshSnapshot("session"))
+        assertTrue(first.refreshGeneration == second.refreshGeneration)
+        assertTrue(storage.updateRefreshSnapshot("session", second.generation, "third"))
+        assertEquals(second.refreshGeneration, requireNotNull(storage.readRefreshSnapshot("session")).refreshGeneration)
+        assertTrue(!storage.updateRefreshSnapshot("session", second.generation, "stale"))
+        assertFailsWith<IllegalStateException> { storage.write("session", "stale") }
+        assertEquals("third", storage.read("session"))
+    }
+
+    @Test
+    fun `uncertain refresh stays claimed and conditional invalidation fails closed`(): Unit = runBlocking {
+        val storage = InMemoryKbffSessionStorage()
+        storage.write("session", "one-time-token")
+        val snapshot = requireNotNull(storage.readRefreshSnapshot("session"))
+        val claim = requireNotNull(storage.claimRefresh("session", snapshot.generation, snapshot.refreshGeneration))
+        val otherClaim = KbffRefreshClaim("another-claim", "one-time-token")
+
+        assertEquals(null, storage.readRefreshSnapshot("session"))
+        assertEquals(null, storage.claimRefresh("session", snapshot.generation, snapshot.refreshGeneration))
+        assertTrue(storage.readSession("session") is Either.Left<*>)
+        assertTrue(storage.consume("session") is Either.Left<*>)
+        assertFailsWith<IllegalStateException> { storage.write("session", "stale") }
+        assertTrue(!storage.commitRefresh("session", otherClaim, "stale"))
+        assertTrue(!storage.invalidateRefresh("session", otherClaim))
+        assertTrue(storage.invalidateRefresh("session", claim))
+        assertFailsWith<IllegalStateException> { storage.write("session", "stale") }
+    }
+
+    @Test
+    fun `logout prevents an in flight claim from committing`(): Unit = runBlocking {
+        val storage = InMemoryKbffSessionStorage()
+        storage.write("session", "one-time-token")
+        val snapshot = requireNotNull(storage.readRefreshSnapshot("session"))
+        val claim = requireNotNull(storage.claimRefresh("session", snapshot.generation, snapshot.refreshGeneration))
+
+        storage.invalidate("session")
+        assertTrue(!storage.commitRefresh("session", claim, "rotated-token"))
+        assertTrue(!storage.invalidateRefresh("session", claim))
+        assertFailsWith<IllegalStateException> { storage.write("session", "stale") }
+    }
+
+    @Test
+    fun `old claims cannot change or revoke a later refresh generation`() = runBlocking {
+        val storage = InMemoryKbffSessionStorage()
+        storage.write("session", "first-token")
+        val firstSnapshot = requireNotNull(storage.readRefreshSnapshot("session"))
+        val firstClaim = requireNotNull(storage.claimRefresh("session", firstSnapshot.generation, firstSnapshot.refreshGeneration))
+        assertTrue(storage.commitRefresh("session", firstClaim, "second-token"))
+
+        val secondSnapshot = requireNotNull(storage.readRefreshSnapshot("session"))
+        assertTrue(firstSnapshot.generation != secondSnapshot.generation)
+        assertTrue(firstSnapshot.refreshGeneration != secondSnapshot.refreshGeneration)
+        assertEquals(null, storage.claimRefresh("session", firstSnapshot.generation, firstSnapshot.refreshGeneration))
+        assertEquals(null, storage.claimRefresh("session", secondSnapshot.generation, firstSnapshot.refreshGeneration))
+        val secondClaim = requireNotNull(storage.claimRefresh("session", secondSnapshot.generation, secondSnapshot.refreshGeneration))
+        assertEquals("second-token", secondClaim.value)
+        assertTrue(!storage.commitRefresh("session", firstClaim, "old-token"))
+        assertTrue(!storage.invalidateRefresh("session", firstClaim))
+        assertTrue(!storage.updateRefreshSnapshot("session", secondSnapshot.generation, "stale"))
+        assertTrue(storage.commitRefresh("session", secondClaim, "third-token"))
+        assertEquals("third-token", storage.read("session"))
+    }
+
+    @Test
+    fun `conditional operations are unavailable when revocation tracking is disabled`() = runBlocking {
+        val storage = InMemoryKbffSessionStorage(trackRevokedSessionIds = false)
+        storage.write("session", "old-token")
+        val snapshot = requireNotNull(storage.readRefreshSnapshot("session"))
+
+        assertEquals(null, storage.claimRefresh("session", snapshot.generation, snapshot.refreshGeneration))
+        assertTrue(!storage.updateRefreshSnapshot("session", snapshot.generation, "new-token"))
+        assertEquals("old-token", storage.read("session"))
+    }
+
+    @Test
+    fun `independent coordinators cannot reuse a claimed token`() = runBlocking {
+        val storage = InMemoryKbffSessionStorage()
+        storage.write("session", "one-time-token")
+        val providerCalls = AtomicInteger()
+        val entered = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        class Coordinator {
+            suspend fun refresh(): Boolean {
+                val snapshot = storage.readRefreshSnapshot("session") ?: return false
+                val claim = storage.claimRefresh("session", snapshot.generation, snapshot.refreshGeneration) ?: return false
+                assertEquals("one-time-token", claim.value)
+                providerCalls.incrementAndGet()
+                entered.complete(Unit)
+                finish.await()
+                return storage.commitRefresh("session", claim, "rotated-token")
+            }
+        }
+
+        val first = Coordinator()
+        val second = Coordinator()
+        val result = async { first.refresh() }
+        entered.await()
+        assertTrue(!second.refresh())
+        finish.complete(Unit)
+        assertTrue(result.await())
+        assertEquals(1, providerCalls.get())
+        assertEquals("rotated-token", requireNotNull(storage.readRefreshSnapshot("session")).value)
+    }
+
+    @Test
+    fun `cancelled claimant cannot cause another use of the token`(): Unit = runBlocking {
+        val storage = InMemoryKbffSessionStorage()
+        storage.write("session", "one-time-token")
+        val snapshot = requireNotNull(storage.readRefreshSnapshot("session"))
+        val entered = CompletableDeferred<Unit>()
+        val request = async {
+            requireNotNull(storage.claimRefresh("session", snapshot.generation, snapshot.refreshGeneration))
+            entered.complete(Unit)
+            awaitCancellation()
+        }
+        entered.await()
+        request.cancelAndJoin()
+
+        assertEquals(null, storage.claimRefresh("session", snapshot.generation, snapshot.refreshGeneration))
+        assertEquals(null, storage.readRefreshSnapshot("session"))
+        assertFailsWith<IllegalStateException> { storage.write("session", "one-time-token") }
+    }
+
+    @Test
+    fun `expired claimed sessions reject delayed writes and commits`() = runBlocking {
+        val now = AtomicLong(1_000)
+        val storage = InMemoryKbffSessionStorage(idleTimeoutMillis = 10, clockMillis = now::get)
+        storage.write("session", "one-time-token")
+        val snapshot = requireNotNull(storage.readRefreshSnapshot("session"))
+        val claim = requireNotNull(storage.claimRefresh("session", snapshot.generation, snapshot.refreshGeneration))
+
+        now.set(1_011)
+        assertTrue(!storage.commitRefresh("session", claim, "rotated-token"))
+        assertFailsWith<IllegalStateException> { storage.write("session", "one-time-token") }
+        assertTrue(storage.readSession("session") is Either.Left<*>)
+    }
+
+    @Test
+    fun `expiry cleanup cannot bypass a newly activated revocation blackout`(): Unit = runBlocking {
+        val now = AtomicLong(1_000)
+        val storage = InMemoryKbffSessionStorage(maxSessions = 1, idleTimeoutMillis = 10, clockMillis = now::get)
+        storage.write("session", "token")
+        val snapshot = requireNotNull(storage.readRefreshSnapshot("session"))
+        requireNotNull(storage.claimRefresh("session", snapshot.generation, snapshot.refreshGeneration))
+        storage.invalidate("previously-revoked")
+
+        now.set(1_011)
+        assertFailsWith<IllegalStateException> { storage.write("unknown", "token") }
+        assertFailsWith<IllegalStateException> { storage.write("previously-revoked", "token") }
+    }
+
+    @Test
+    fun `failed commit keeps the token claimed and snapshots redact secrets`() = runBlocking {
+        val storage = InMemoryKbffSessionStorage(maxSessionBytes = 8)
+        storage.write("session", "secret")
+        val snapshot = requireNotNull(storage.readRefreshSnapshot("session"))
+        val claim = requireNotNull(storage.claimRefresh("session", snapshot.generation, snapshot.refreshGeneration))
+
+        assertTrue("secret" !in snapshot.toString())
+        assertTrue("secret" !in claim.toString())
+        assertTrue(claim.claimId !in claim.toString())
+        assertFailsWith<IllegalArgumentException> { storage.commitRefresh("session", claim, "oversized") }
+        assertEquals(null, storage.readRefreshSnapshot("session"))
+        assertEquals(null, storage.claimRefresh("session", snapshot.generation, snapshot.refreshGeneration))
+        assertTrue(storage.invalidateRefresh("session", claim))
+    }
     @Test
     fun `expired sessions are removed and their capacity can be reused`() = runBlocking {
         val now = AtomicLong(1_000)
