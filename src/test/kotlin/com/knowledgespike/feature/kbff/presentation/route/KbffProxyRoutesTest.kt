@@ -16,6 +16,7 @@ import io.ktor.http.content.OutgoingContent
 import io.ktor.serialization.kotlinx.json.*
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.server.application.*
+import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
 import io.ktor.server.testing.*
@@ -53,6 +54,186 @@ class KbffProxyRoutesTest {
         override suspend fun write(id: String, value: String) = Unit
 
         override suspend fun invalidate(id: String) = Unit
+    }
+
+    @Test
+    fun `configured CSP also applies when a response already has a weak policy`() = testApplication {
+        val configuredPolicy = "default-src 'self'; frame-ancestors 'none'"
+        val weakPolicy = "default-src *"
+        val config = testProxyConfiguration().apply {
+            security { csp = configuredPolicy; hsts = false }
+        }
+        application {
+            installKbffSecurityHeaders(config)
+            routing {
+                get("/weak") {
+                    call.response.headers.append("Content-Security-Policy", weakPolicy)
+                    call.respondText("ok")
+                }
+            }
+        }
+
+        val response = client.get("/weak")
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals(listOf(weakPolicy, configuredPolicy, "frame-ancestors 'none'"), response.headers.getAll("Content-Security-Policy"))
+    }
+
+    @Test
+    fun `missing security headers receive configured defaults`() = testApplication {
+        val config = testProxyConfiguration().apply {
+            security { hsts = false; permissionsPolicy = "camera=()" }
+        }
+        application {
+            installKbffSecurityHeaders(config)
+            routing { get("/missing") { call.respondText("ok") } }
+        }
+
+        val response = client.get("/missing")
+
+        assertEquals(listOf(config.security.csp, "frame-ancestors 'none'"), response.headers.getAll("Content-Security-Policy"))
+        assertEquals(listOf("DENY"), response.headers.getAll("X-Frame-Options"))
+        assertEquals(listOf("nosniff"), response.headers.getAll("X-Content-Type-Options"))
+        assertEquals(listOf("camera=()"), response.headers.getAll("Permissions-Policy"))
+        assertEquals(listOf("strict-origin-when-cross-origin"), response.headers.getAll("Referrer-Policy"))
+    }
+
+    @Test
+    fun `existing strict policies remain alongside configured CSP without duplicate values`() = testApplication {
+        val configuredPolicy = "default-src 'self'"
+        val strictPolicy = "default-src 'none'; sandbox"
+        val config = testProxyConfiguration().apply {
+            security { csp = configuredPolicy; frameOptions = "SAMEORIGIN"; hsts = false }
+        }
+        application {
+            installKbffSecurityHeaders(config)
+            routing {
+                get("/strict") {
+                    call.response.headers.append("Content-Security-Policy", strictPolicy)
+                    call.response.headers.append("Content-Security-Policy", configuredPolicy)
+                    call.response.headers.append("X-Frame-Options", "DENY")
+                    call.response.headers.append("X-Content-Type-Options", "nosniff")
+                    call.respondText("ok")
+                }
+            }
+        }
+
+        val response = client.get("/strict")
+
+        assertEquals(listOf(strictPolicy, configuredPolicy, "frame-ancestors 'none'"), response.headers.getAll("Content-Security-Policy"))
+        assertEquals(listOf("DENY"), response.headers.getAll("X-Frame-Options"))
+        assertEquals(listOf("nosniff"), response.headers.getAll("X-Content-Type-Options"))
+    }
+
+    @Test
+    fun `configured CSP does not override stricter observed frame options`() = testApplication {
+        val config = testProxyConfiguration().apply {
+            security { csp = "frame-ancestors *"; hsts = false }
+        }
+        application {
+            installKbffSecurityHeaders(config)
+            routing {
+                get("/deny") {
+                    call.response.headers.append("X-Frame-Options", "DENY")
+                    call.respondText("ok")
+                }
+                get("/same-origin") {
+                    call.response.headers.append("X-Frame-Options", "SAMEORIGIN")
+                    call.respondText("ok")
+                }
+            }
+        }
+
+        val denied = client.get("/deny")
+        val sameOrigin = client.get("/same-origin")
+
+        assertTrue(denied.headers.getAll("Content-Security-Policy").orEmpty().contains("frame-ancestors 'none'"))
+        assertTrue(sameOrigin.headers.getAll("Content-Security-Policy").orEmpty().contains("frame-ancestors 'self'"))
+    }
+
+    @Test
+    fun `weak existing single-value headers remain host responsibility`() = testApplication {
+        val config = testProxyConfiguration().apply { security { hsts = false } }
+        application {
+            installKbffSecurityHeaders(config)
+            routing {
+                get("/weak-headers") {
+                    call.response.headers.append("X-Frame-Options", "SAMEORIGIN")
+                    call.response.headers.append("X-Content-Type-Options", "invalid")
+                    call.response.headers.append("Referrer-Policy", "unsafe-url")
+                    call.respondText("ok")
+                }
+            }
+        }
+
+        val response = client.get("/weak-headers")
+
+        assertEquals(listOf("SAMEORIGIN"), response.headers.getAll("X-Frame-Options"))
+        assertEquals(listOf("invalid"), response.headers.getAll("X-Content-Type-Options"))
+        assertEquals(listOf("unsafe-url"), response.headers.getAll("Referrer-Policy"))
+    }
+
+    @Test
+    fun `headers supplied by outgoing content can conflict with response defaults`() = testApplication {
+        val config = testProxyConfiguration().apply { security { hsts = false } }
+        application {
+            installKbffSecurityHeaders(config)
+            routing {
+                get("/content-headers") {
+                    call.respond(object : OutgoingContent.ByteArrayContent() {
+                        override val headers = headersOf(
+                            "X-Frame-Options" to listOf("SAMEORIGIN"),
+                            "X-Content-Type-Options" to listOf("invalid")
+                        )
+                        override fun bytes() = "ok".toByteArray()
+                    })
+                }
+            }
+        }
+
+        val response = client.get("/content-headers")
+
+        assertEquals(setOf("DENY", "SAMEORIGIN"), response.headers.getAll("X-Frame-Options")?.toSet())
+        assertEquals(setOf("nosniff", "invalid"), response.headers.getAll("X-Content-Type-Options")?.toSet())
+    }
+
+    @Test
+    fun `configured CSP accompanies weak policy on error response`() = testApplication {
+        val config = testProxyConfiguration().apply { security { hsts = false } }
+        application {
+            installKbffSecurityHeaders(config)
+            routing {
+                get("/error") {
+                    call.response.headers.append("Content-Security-Policy", "default-src *")
+                    call.respond(HttpStatusCode.Forbidden)
+                }
+            }
+        }
+
+        val response = client.get("/error")
+
+        assertEquals(HttpStatusCode.Forbidden, response.status)
+        assertEquals(
+            listOf("default-src *", config.security.csp, "frame-ancestors 'none'"),
+            response.headers.getAll("Content-Security-Policy")
+        )
+    }
+
+    @Test
+    fun `empty configured headers do not add policies`() = testApplication {
+        val config = testProxyConfiguration().apply {
+            security { csp = ""; frameOptions = ""; contentTypeOptions = ""; hsts = false }
+        }
+        application {
+            installKbffSecurityHeaders(config)
+            routing { get("/disabled") { call.respondText("ok") } }
+        }
+
+        val response = client.get("/disabled")
+
+        assertEquals(null, response.headers.getAll("Content-Security-Policy"))
+        assertEquals(null, response.headers.getAll("X-Frame-Options"))
+        assertEquals(null, response.headers.getAll("X-Content-Type-Options"))
     }
 
     @Test
@@ -1587,6 +1768,7 @@ class KbffProxyRoutesTest {
             security { enableCsrf = true }
         }
         application {
+            installKbffSecurityHeaders(config)
             install(io.ktor.server.plugins.contentnegotiation.ContentNegotiation) { json() }
             install(Sessions) {
                 cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
@@ -1610,10 +1792,15 @@ class KbffProxyRoutesTest {
         assertEquals("no-store", csrfRejected.headers[HttpHeaders.CacheControl])
         assertEquals(HttpStatusCode.MethodNotAllowed, methodNotAllowed.status)
         assertEquals("no-store", methodNotAllowed.headers[HttpHeaders.CacheControl])
+        listOf(unauthenticated, csrfRejected, methodNotAllowed).forEach { response ->
+            assertEquals(listOf(config.security.csp, "frame-ancestors 'none'"), response.headers.getAll("Content-Security-Policy"))
+            assertEquals(listOf("DENY"), response.headers.getAll("X-Frame-Options"))
+            assertEquals(listOf("nosniff"), response.headers.getAll("X-Content-Type-Options"))
+        }
     }
 
     @Test
-    fun `proxy emits single CSP and nosniff headers on active content with security headers installed`() = testApplication {
+    fun `proxy preserves sandbox and configured CSP on active content with security headers installed`() = testApplication {
         val session = newActiveSession()
         val httpClient = HttpClient(MockEngine {
             respond("<svg/>", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/svg+xml"))
@@ -1638,7 +1825,46 @@ class KbffProxyRoutesTest {
 
         assertEquals(HttpStatusCode.OK, response.status)
         assertEquals(listOf("nosniff"), response.headers.getAll("X-Content-Type-Options"))
-        assertEquals(listOf("default-src 'none'; sandbox"), response.headers.getAll("Content-Security-Policy"))
+        assertEquals(
+            listOf("default-src 'none'; sandbox", config.security.csp, "frame-ancestors 'none'"),
+            response.headers.getAll("Content-Security-Policy")
+        )
+    }
+
+    @Test
+    fun `proxy response header allowlist does not forward upstream CSP`() = testApplication {
+        val upstreamPolicy = "default-src 'none'; img-src 'none'"
+        val session = newActiveSession()
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api") }
+            security { enableCsrf = false; hsts = false }
+        }
+        val httpClient = HttpClient(MockEngine {
+            respond(
+                content = "ok",
+                headers = headersOf(
+                    HttpHeaders.ContentType to listOf("text/plain"),
+                    "Content-Security-Policy" to listOf(upstreamPolicy)
+                )
+            )
+        })
+        application {
+            installKbffSecurityHeaders(config)
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+
+        val response = client.get("/api/file") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertTrue(upstreamPolicy !in response.headers.getAll("Content-Security-Policy").orEmpty())
+        assertTrue(config.security.csp in response.headers.getAll("Content-Security-Policy").orEmpty())
     }
 
     @Test

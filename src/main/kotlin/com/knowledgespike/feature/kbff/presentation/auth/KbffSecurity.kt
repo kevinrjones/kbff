@@ -17,7 +17,10 @@ private val logger = LoggerFactory.getLogger("com.knowledgespike.feature.kbff.pr
 private val CSRF_CONFIGURATION = AttributeKey<SecurityConfiguration>("KbffCsrfConfiguration")
 
 /**
- * Installs recommended security headers based on the provided configuration.
+ * Adds the configured CSP alongside existing policies, preserving recognized framing
+ * restrictions visible at send time. Other headers are defaults: Ktor's response headers
+ * are append-only, so the host must prevent conflicting existing or later values and verify
+ * the final headers after all plugins and any reverse proxy have run.
  */
 @Suppress("unused")
 fun Application.installKbffSecurityHeaders(configuration: KbffConfiguration) {
@@ -31,11 +34,21 @@ fun Application.installKbffSecurityHeaders(configuration: KbffConfiguration) {
 
     intercept(ApplicationCallPipeline.Plugins) {
         call.response.pipeline.intercept(ApplicationSendPipeline.Before) {
-            if (security.csp.isNotEmpty() && call.response.headers["Content-Security-Policy"] == null) {
+            if (security.csp.isNotEmpty() && security.csp !in call.response.headers.values("Content-Security-Policy").orEmpty()) {
                 call.response.header("Content-Security-Policy", security.csp)
             }
             if (security.frameOptions.isNotEmpty() && call.response.headers["X-Frame-Options"] == null) {
                 call.response.header("X-Frame-Options", security.frameOptions)
+            }
+            if (security.csp.isNotEmpty()) {
+                val framePolicy = when (call.response.headers.values("X-Frame-Options").orEmpty().singleOrNull()?.trim()?.uppercase()) {
+                    "DENY" -> "frame-ancestors 'none'"
+                    "SAMEORIGIN" -> "frame-ancestors 'self'"
+                    else -> null
+                }
+                if (framePolicy != null && framePolicy !in call.response.headers.values("Content-Security-Policy").orEmpty()) {
+                    call.response.header("Content-Security-Policy", framePolicy)
+                }
             }
             if (security.contentTypeOptions.isNotEmpty() && call.response.headers["X-Content-Type-Options"] == null) {
                 call.response.header("X-Content-Type-Options", security.contentTypeOptions)

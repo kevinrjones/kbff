@@ -1,3 +1,12 @@
+### Security Header Policy (Host Ownership Open)
+
+- **Date:** 2026-12-27 08:19 GMT
+- **What shipped:** Configured CSP is added alongside existing policies; visible frame restrictions get equivalent CSP framing constraints.
+- **Key decisions:** Preserve restrictive sandbox policies rather than replacing them.
+- **Gotchas:** Other headers remain defaults; later host components or reverse proxies can change final values. Upstream CSP is not forwarded by the proxy.
+- **Test coverage:** Weak, missing, and stricter CSP; framing restrictions, errors, sandbox responses, and the full Gradle suite.
+- **Complexity:** `lizard` found no threshold violations; no additional refactor was needed.
+
 ### Proxy Browser Isolation Check (Deployment Verification Open)
 
 - **Date:** 2026-12-27 08:15 GMT

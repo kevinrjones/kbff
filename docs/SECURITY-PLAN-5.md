@@ -346,7 +346,7 @@ Repository dependency evidence: the Ktor BOM aligns `ktor-server-di-jvm` with Kt
 - [ ] `presentation/auth/KbffSecurity.kt`, `presentation/auth/KbffOidcAuthenticationProvider.kt`, session storage integration, proxy configuration, `README.md`, and relevant tests.
 
 #### Implementation steps
-- [ ] Define security-header ownership and enforce the required minimum policy without weakening stricter protections.
+- [ ] Enforce the required minimum policy without weakening stricter protections. Configured CSP is now added alongside existing CSP, with recognized framing restrictions preserved; other headers remain host-owned defaults and may be changed by later components.
 - [ ] Document and verify production session-store guarantees for revocation, rotation, and delayed writes across instances.
 - [ ] Verify that the deployed `__Host-BFF_SESSION` cookie has `Secure`, `Path=/`, and no `Domain`, and that old cookies are rejected.
 - [ ] Set aggregate proxy upload and concurrency limits from the deployment memory budget; consider bounded streaming or spooling.
@@ -355,7 +355,8 @@ Repository dependency evidence: the Ktor BOM aligns `ktor-server-di-jvm` with Kt
 - [x] Require a nonblank validated subject for UserInfo requests and reject a different returned subject.
 
 #### Test updates
-- [ ] Test weak, missing, and stricter pre-existing security headers.
+- [x] Test weak, missing, and stricter pre-existing CSP and framing headers, including error responses and proxy sandbox preservation.
+- [ ] Verify non-CSP header minimums after all host plugins and reverse proxies.
 - [ ] Test delayed writes against the actual production store and load-test concurrent near-limit uploads with the deployment heap.
 - [x] Give the value-based-session rejection fixture valid expiry timestamps and token expiry; confirm it fails if the server-side-session guard is removed.
 - [x] Test UserInfo with missing, blank, matching, and mismatched subjects.

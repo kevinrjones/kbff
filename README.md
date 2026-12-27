@@ -252,6 +252,8 @@ The `installKbffSecurityHeaders(config)` helper sets up:
 - **X-Content-Type-Options**: `nosniff`
 - **Referrer-Policy**: `strict-origin-when-cross-origin`
 
+The helper adds the configured CSP alongside existing policies. Browsers apply all CSP policies. It also adds a CSP framing restriction for a visible `DENY` or `SAMEORIGIN` frame header. Other headers are defaults, not enforced minimums. The host must prevent conflicting headers from other components and verify the final response after all plugins and reverse proxies. The proxy does not forward upstream CSP policies.
+
 ## Error Handling
 The library returns standardized JSON responses for errors:
 ```json
