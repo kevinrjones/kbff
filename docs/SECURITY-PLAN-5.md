@@ -153,7 +153,7 @@ Open design issue: `kbffProxyRoutes` does not receive a session-storage adapter 
 
 Partial groundwork: the opt-in contract and development-only in-memory implementation provide claims, snapshots, conditional updates and invalidation. Tests cover two coordinators sharing one in-memory store, cancellation, stale writes, logout, rotation and expiry. This is not a two-instance production integration.
 
-Blocking regression: two new route tests show that logout during an active claim does not revoke the claim when CSRF is disabled, and is rejected when CSRF is enabled. The claimed session is hidden from Ktor, which then loses the transport ID. A safe fix needs request-bound access to the verified session ID, the matching storage and serializer, and CSRF validation without exposing the claimed token to another refresh. These tests are currently failing and remain in the working tree.
+Local logout regression resolved: logout now obtains the transport ID through the registered Ktor provider, requires that its server-side storage is the same instance configured for `kbffAuthRoutes`, and uses the provider serializer to validate a claimed-session snapshot. It validates CSRF before conditionally revoking the matching claim; missing or incorrect CSRF, a mismatched store, a stale claim, or a store error does not report successful logout. The two original route regressions and added fail-closed cases pass with the in-memory implementation. This does not complete Workstream 6: the proxy does not use the claim API, and shared-store, multi-instance, restart, and general response-time-write coordination remain unimplemented and unverified.
 
 #### Objective
 - [ ] Prevent concurrent instances from reusing rotating refresh tokens or overwriting newer session state.

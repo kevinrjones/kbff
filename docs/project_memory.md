@@ -1,3 +1,12 @@
+### Claimed-Session Logout Fix (Shared Store Work Open)
+
+- **Date:** 2026-12-27 16:32 GMT
+- **What shipped:** Logout now reads a claimed session only through the registered Ktor provider's transport and serializer, checks CSRF, and conditionally revokes the exact active claim. It rejects a provider/storage mismatch and does not report success after stale-claim or storage failures.
+- **Key decisions:** Keep claimed-session data out of ordinary reads. Require the exact same storage instance in the Ktor provider and `kbffAuthRoutes`; a stale snapshot cannot revoke a committed refresh.
+- **Gotchas:** The proxy still does not use refresh claims. The in-memory implementation is process-local; shared-store, multiple-instance, restart, and general Ktor response-time-write coordination remain unverified.
+- **Test coverage:** Missing and incorrect CSRF, both original logout regressions, transformed cookie transport, mismatched store, invalidation failure, and stale snapshots. `./gradlew test --tests '*KbffAuthRoutesTest' --tests '*InMemoryKbffSessionStorageTest'` passed; `./gradlew test` passed with 232 tests and 0 failures.
+- **Complexity:** `lizard` found no threshold violations in the affected production files; no complexity reduction was needed.
+
 ### Security Handoff Instructions Clarified (Open)
 
 - **Date:** 2026-12-27 15:50 local time

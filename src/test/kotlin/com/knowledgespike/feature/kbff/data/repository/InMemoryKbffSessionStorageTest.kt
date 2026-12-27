@@ -83,6 +83,43 @@ class InMemoryKbffSessionStorageTest {
     }
 
     @Test
+    fun `logout snapshot is available only for an active claim and revokes it atomically`(): Unit = runBlocking {
+        val storage = InMemoryKbffSessionStorage()
+        storage.write("session", "serialized-session")
+        val refreshSnapshot = requireNotNull(storage.readRefreshSnapshot("session"))
+        assertEquals(null, storage.readClaimedSessionSnapshot("session"))
+        val claim = requireNotNull(
+            storage.claimRefresh("session", refreshSnapshot.generation, refreshSnapshot.refreshGeneration)
+        )
+        val logoutSnapshot = requireNotNull(storage.readClaimedSessionSnapshot("session"))
+
+        assertEquals(claim.claimId, logoutSnapshot.claimId)
+        assertEquals("serialized-session", logoutSnapshot.value)
+        assertTrue(storage.readSession("session") is Either.Left<*>)
+        assertEquals(null, storage.readRefreshSnapshot("session"))
+        assertTrue(storage.invalidateClaimedSession("session", logoutSnapshot))
+        assertTrue(!storage.commitRefresh("session", claim, "rotated-session"))
+        assertEquals(null, storage.readClaimedSessionSnapshot("session"))
+        assertFailsWith<IllegalStateException> { storage.write("session", "stale-session") }
+    }
+
+    @Test
+    fun `stale logout snapshot cannot revoke a committed refresh`() = runBlocking {
+        val storage = InMemoryKbffSessionStorage()
+        storage.write("session", "first-session")
+        val refreshSnapshot = requireNotNull(storage.readRefreshSnapshot("session"))
+        val claim = requireNotNull(
+            storage.claimRefresh("session", refreshSnapshot.generation, refreshSnapshot.refreshGeneration)
+        )
+        val logoutSnapshot = requireNotNull(storage.readClaimedSessionSnapshot("session"))
+
+        assertTrue(storage.commitRefresh("session", claim, "committed-session"))
+
+        assertTrue(!storage.invalidateClaimedSession("session", logoutSnapshot))
+        assertEquals("committed-session", storage.read("session"))
+    }
+
+    @Test
     fun `logout prevents an in flight claim from committing`(): Unit = runBlocking {
         val storage = InMemoryKbffSessionStorage()
         storage.write("session", "one-time-token")

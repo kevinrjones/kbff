@@ -99,6 +99,10 @@ fun Application.installKbffCsrfProtection(configuration: KbffConfiguration) {
 fun ApplicationCall.verifyCsrfToken(configuration: KbffConfiguration): Boolean = verifyCsrfToken(configuration.security)
 
 internal fun ApplicationCall.verifyCsrfToken(security: SecurityConfiguration): Boolean {
+    return verifyCsrfToken(security, sessions.get<KbffSession>())
+}
+
+internal fun ApplicationCall.verifyCsrfToken(security: SecurityConfiguration, session: KbffSession?): Boolean {
 
     if (!security.enableCsrf) {
         return true
@@ -109,7 +113,6 @@ internal fun ApplicationCall.verifyCsrfToken(security: SecurityConfiguration): B
     }
 
     val csrfHeader = request.headers[security.csrfHeaderName]
-    val session = sessions.get<KbffSession>()
     val sessionCsrf = session?.csrfToken
 
     val matches = !csrfHeader.isNullOrBlank() &&

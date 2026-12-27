@@ -44,9 +44,11 @@ interface KbffSessionStorage : SessionStorage {
  *
  * All operations and revocation must be linearizable with ordinary reads and writes. Session
  * generations must change on every value mutation and must not be reused for a different state.
- * A claim must succeed for at most one caller for the expected refresh generation. While claimed, snapshots and
- * conditional updates are unavailable. Commit and conditional invalidation must affect only the
- * matching live claim; a stale claim must never overwrite or invalidate a later session state.
+ * A claim must succeed for at most one caller for the expected refresh generation. While claimed,
+ * ordinary refresh snapshots and conditional updates are unavailable. A separate claimed-session
+ * snapshot may be read only to validate and revoke a request such as logout; it must not be used to
+ * reuse a refresh token. Commit and conditional invalidation must affect only the matching live claim;
+ * a stale claim must never overwrite or invalidate a later session state.
  * A conditional update must also prevent older unversioned writes from overwriting its result.
  * Null or false means no operation was performed, not permission to retry a provider request.
  * Session generations change on ordinary updates; refresh generations change only on a successful
@@ -56,6 +58,12 @@ interface KbffSessionStorage : SessionStorage {
  */
 interface KbffRefreshSessionStorage : KbffSessionStorage {
     suspend fun readRefreshSnapshot(id: String): KbffRefreshSnapshot?
+
+    /** Reads serialized session data for logout validation only while its refresh claim is active. */
+    suspend fun readClaimedSessionSnapshot(id: String): KbffClaimedSessionSnapshot?
+
+    /** Revokes a session only if its active refresh claim still matches [snapshot]. */
+    suspend fun invalidateClaimedSession(id: String, snapshot: KbffClaimedSessionSnapshot): Boolean
 
     suspend fun updateRefreshSnapshot(id: String, generation: String, value: String): Boolean
 
@@ -68,6 +76,10 @@ interface KbffRefreshSessionStorage : KbffSessionStorage {
 
 data class KbffRefreshSnapshot(val generation: String, val refreshGeneration: String, val value: String) {
     override fun toString(): String = "KbffRefreshSnapshot(redacted)"
+}
+
+data class KbffClaimedSessionSnapshot(val generation: String, val claimId: String, val value: String) {
+    override fun toString(): String = "KbffClaimedSessionSnapshot(redacted)"
 }
 
 data class KbffRefreshClaim(val claimId: String, val value: String) {

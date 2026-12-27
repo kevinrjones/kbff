@@ -9,6 +9,7 @@ import com.knowledgespike.feature.kbff.domain.model.SessionError
 import com.knowledgespike.feature.kbff.domain.repository.KbffRefreshClaim
 import com.knowledgespike.feature.kbff.domain.repository.KbffRefreshSessionStorage
 import com.knowledgespike.feature.kbff.domain.repository.KbffRefreshSnapshot
+import com.knowledgespike.feature.kbff.domain.repository.KbffClaimedSessionSnapshot
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 
@@ -141,6 +142,26 @@ class InMemoryKbffSessionStorage(
         val session = activeSession(id, clockMillis()) ?: return@synchronized null
         if (session.claimId != null) return@synchronized null
         KbffRefreshSnapshot(session.generation, session.refreshGeneration, session.value)
+    }
+
+    override suspend fun readClaimedSessionSnapshot(id: String): KbffClaimedSessionSnapshot? = synchronized(writeLock) {
+        val session = activeSession(id, clockMillis()) ?: return@synchronized null
+        val claimId = session.claimId ?: return@synchronized null
+        KbffClaimedSessionSnapshot(session.generation, claimId, session.value)
+    }
+
+    override suspend fun invalidateClaimedSession(id: String, snapshot: KbffClaimedSessionSnapshot): Boolean = synchronized(writeLock) {
+        if (!trackRevokedSessionIds) return@synchronized false
+        val now = clockMillis()
+        val session = activeSession(id, now) ?: return@synchronized false
+        if (
+            session.generation != snapshot.generation || session.claimId != snapshot.claimId ||
+            session.value != snapshot.value
+        ) {
+            return@synchronized false
+        }
+        revoke(id, now)
+        true
     }
 
     override suspend fun updateRefreshSnapshot(id: String, generation: String, value: String): Boolean {

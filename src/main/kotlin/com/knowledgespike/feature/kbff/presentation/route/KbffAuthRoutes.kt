@@ -3,6 +3,8 @@ package com.knowledgespike.feature.kbff.presentation.route
 import com.knowledgespike.feature.kbff.data.repository.InMemoryKbffSessionStorage
 import com.knowledgespike.feature.kbff.data.repository.SessionCapacityExceededException
 import com.knowledgespike.feature.kbff.domain.model.*
+import com.knowledgespike.feature.kbff.domain.repository.KbffClaimedSessionSnapshot
+import com.knowledgespike.feature.kbff.domain.repository.KbffRefreshSessionStorage
 import com.knowledgespike.feature.kbff.domain.repository.KbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.service.OidcService
 import com.knowledgespike.feature.kbff.domain.util.constantTimeEquals
@@ -14,8 +16,10 @@ import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
+import io.ktor.utils.io.InternalAPI
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.CancellationException
 import io.ktor.util.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -476,7 +480,14 @@ fun Route.kbffAuthRoutes(
         post {
             logger.debug("Handling logout request")
             call.response.headers.append(HttpHeaders.CacheControl, "no-store")
-            if (!call.verifyCsrfToken(configuration)) {
+            val logoutContext = call.resolveLogoutSessionContext(sessionStorage)
+            if (logoutContext == null) {
+                logger.warn("Logout failed: server-side session provider configuration is unavailable")
+                call.respondSessionConfigurationError()
+                return@post
+            }
+            val session = logoutContext.session
+            if (!call.verifyCsrfToken(configuration.security, session)) {
                 logger.warn("Logout failed: Missing or invalid CSRF header")
                 call.respond(HttpStatusCode.Forbidden, KbffErrorResponse("forbidden", "Missing or invalid CSRF header"))
                 return@post
@@ -485,19 +496,40 @@ fun Route.kbffAuthRoutes(
             val browserCookieName = browserGenerationCookieName(configuration)
             val bindingId = call.cookieValues(cookieName).singleOrNull()?.takeIf(::isValidLoginBindingId)
             val browserId = call.cookieValues(browserCookieName).singleOrNull()?.takeIf(::isValidLoginBindingId)
-            val session = call.sessions.get<KbffSession>()
-            val currentSessionId = call.kbffSessionTransportId()
+            val currentSessionId = logoutContext.transportId
             val parentSessionIds = currentSessionId?.let { loginBindingCoordinator.revokeParent(it) }.orEmpty()
             val pendingSessionIds = when {
                 browserId != null -> loginBindingCoordinator.revokeBrowser(browserId)
                 bindingId != null -> setOfNotNull(loginBindingCoordinator.revoke(bindingId))
                 else -> emptySet()
             }
+            val sessionsRevoked = try {
+                (parentSessionIds + pendingSessionIds + listOfNotNull(currentSessionId)).distinct().all { sessionId ->
+                    if (sessionId == currentSessionId && logoutContext.claimedSnapshot != null) {
+                        val refreshStorage = logoutContext.storage as? KbffRefreshSessionStorage
+                            ?: return@all false
+                        refreshStorage.invalidateClaimedSession(sessionId, logoutContext.claimedSnapshot)
+                    } else {
+                        logoutContext.storage.invalidate(sessionId)
+                        true
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            if (!sessionsRevoked) {
+                logger.warn("Logout failed: session revocation did not complete")
+                call.respond(
+                    HttpStatusCode.ServiceUnavailable,
+                    KbffErrorResponse("logout_unavailable", "Logout could not be completed")
+                )
+                return@post
+            }
+
             call.clearLoginBindingCookie(cookieName, configuration)
             call.clearBrowserGenerationCookie(browserCookieName, configuration)
-            (parentSessionIds + pendingSessionIds + listOfNotNull(currentSessionId)).forEach { sessionId ->
-                sessionStorage?.invalidate(sessionId)
-            }
             val logoutUrl = when (val logoutResult = oidcService.getLogoutUrl(session?.idToken)) {
                 is arrow.core.Either.Left -> {
                     call.sessions.clear<KbffSession>()
@@ -545,6 +577,62 @@ fun Route.kbffAuthRoutes(
             call.respond(claimsArray)
         }
     }
+}
+
+private data class LogoutSessionContext(
+    val storage: KbffSessionStorage,
+    val transportId: String?,
+    val session: KbffSession?,
+    val claimedSnapshot: KbffClaimedSessionSnapshot?
+)
+
+@OptIn(InternalAPI::class)
+private suspend fun ApplicationCall.resolveLogoutSessionContext(
+    configuredStorage: KbffSessionStorage?
+): LogoutSessionContext? {
+    val storage = configuredStorage ?: return null
+    val provider = application.attributes.getOrNull(SessionProvidersKey)
+        ?.singleOrNull { it.type == KbffSession::class }
+        ?: return null
+    @Suppress("UNCHECKED_CAST")
+    val typedProvider = provider as SessionProvider<KbffSession>
+    val tracker = typedProvider.tracker as? SessionTrackerById<*> ?: return null
+    if (tracker.storage !== storage) return null
+    @Suppress("UNCHECKED_CAST")
+    val typedTracker = tracker as SessionTrackerById<KbffSession>
+
+    val transportId = try {
+        typedProvider.transport.receive(this)
+    } catch (_: Exception) {
+        return null
+    }?.takeIf { it.isNotBlank() }
+    val session = try {
+        sessions.get<KbffSession>()
+    } catch (_: IllegalStateException) {
+        null
+    }
+    val loadedTransportId = kbffSessionTransportId()
+    if (session != null) {
+        if (transportId == null || loadedTransportId != transportId) return null
+        return LogoutSessionContext(storage, transportId, session, null)
+    }
+    if (transportId == null) return LogoutSessionContext(storage, null, null, null)
+
+    val refreshStorage = storage as? KbffRefreshSessionStorage
+        ?: return LogoutSessionContext(storage, transportId, null, null)
+    val snapshot = try {
+        refreshStorage.readClaimedSessionSnapshot(transportId)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        return null
+    } ?: return LogoutSessionContext(storage, transportId, null, null)
+    val claimedSession = try {
+        typedTracker.serializer.deserialize(snapshot.value).also(typedTracker::validate)
+    } catch (_: Exception) {
+        return null
+    }
+    return LogoutSessionContext(storage, transportId, claimedSession, snapshot)
 }
 
 private fun ApplicationCall.hasServerSideKbffSessionProvider(): Boolean =

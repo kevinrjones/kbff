@@ -4,6 +4,7 @@ import arrow.core.left
 import arrow.core.right
 import com.knowledgespike.feature.kbff.data.repository.InMemoryKbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.model.*
+import com.knowledgespike.feature.kbff.domain.repository.KbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.service.OidcService
 import com.knowledgespike.feature.kbff.presentation.auth.installKbffCsrfProtection
 import io.ktor.client.call.*
@@ -46,7 +47,29 @@ class KbffAuthRoutesTest {
     @Test
     fun `logout revokes a claimed session with csrf enabled`() = assertLogoutRevokesClaim(enableCsrf = true)
 
-    private fun assertLogoutRevokesClaim(enableCsrf: Boolean) = testApplication {
+    @Test
+    fun `logout rejects a claimed session with a missing csrf token`() = assertLogoutRevokesClaim(
+        enableCsrf = true,
+        csrfHeader = null,
+        expectedStatus = HttpStatusCode.Forbidden,
+        claimRemainsCommittable = true
+    )
+
+    @Test
+    fun `logout rejects a claimed session with an incorrect csrf token`() = assertLogoutRevokesClaim(
+        enableCsrf = true,
+        csrfHeader = "incorrect-csrf-token",
+        expectedStatus = HttpStatusCode.Forbidden,
+        claimRemainsCommittable = true
+    )
+
+    private fun assertLogoutRevokesClaim(
+        enableCsrf: Boolean,
+        csrfHeader: String? = "csrf-token",
+        expectedStatus: HttpStatusCode = HttpStatusCode.OK,
+        claimRemainsCommittable: Boolean = false,
+        transformer: SessionTransportTransformer? = null
+    ) = testApplication {
         val oidcService = mockk<OidcService>(relaxed = true)
         coEvery { oidcService.getLogoutUrl(any()) } returns null.right()
         val storage = InMemoryKbffSessionStorage()
@@ -60,7 +83,11 @@ class KbffAuthRoutesTest {
 
         application {
             install(ContentNegotiation) { json() }
-            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage) {
+                    transformer?.let(::transform)
+                }
+            }
             routing {
                 get("/seed-session") {
                     call.sessions.set(session)
@@ -72,18 +99,109 @@ class KbffAuthRoutesTest {
 
         val client = createClient { followRedirects = false }
         val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
-        val transportId = sessionCookie.substringAfter('=')
+        val cookieValue = sessionCookie.substringAfter('=')
+        val transportId = transformer?.transformRead(cookieValue) ?: cookieValue
         val snapshot = requireNotNull(storage.readRefreshSnapshot(transportId))
         val claim = requireNotNull(storage.claimRefresh(transportId, snapshot.generation, snapshot.refreshGeneration))
 
+        val response = client.post("/bff/logout") {
+            header(HttpHeaders.Cookie, sessionCookie)
+            csrfHeader?.let { header("X-CSRF", it) }
+            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+        }
+
+        assertEquals(expectedStatus, response.status)
+        assertEquals(
+            claimRemainsCommittable,
+            storage.commitRefresh(transportId, claim, snapshot.value),
+            "An invalid CSRF token must not revoke the active claim"
+        )
+    }
+
+    @Test
+    fun `logout recovers a claimed session through its configured cookie transformer`() = assertLogoutRevokesClaim(
+        enableCsrf = true,
+        transformer = PrefixSessionTransformer
+    )
+
+    @Test
+    fun `logout rejects a storage instance different from the Ktor session provider`() = testApplication {
+        val oidcService = mockk<OidcService>(relaxed = true)
+        coEvery { oidcService.getLogoutUrl(any()) } returns null.right()
+        val providerStorage = InMemoryKbffSessionStorage()
+        val routeStorage = InMemoryKbffSessionStorage()
+        val session = KbffSession(
+            sessionId = "provider-session",
+            csrfToken = "csrf-token"
+        ).asActiveTestSession()
+
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", providerStorage) }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(session)
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(
+                    oidcService,
+                    testAuthConfiguration(),
+                    sessionStorage = routeStorage
+                )
+            }
+        }
+
+        val client = createClient { followRedirects = false }
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(';')
         val response = client.post("/bff/logout") {
             header(HttpHeaders.Cookie, sessionCookie)
             header("X-CSRF", "csrf-token")
             header(HttpHeaders.Accept, ContentType.Application.Json.toString())
         }
 
-        assertEquals(HttpStatusCode.OK, response.status)
-        assertFalse(storage.commitRefresh(transportId, claim, snapshot.value), "Logout must revoke an active claim")
+        assertEquals(HttpStatusCode.InternalServerError, response.status)
+        val transportId = sessionCookie.substringAfter('=')
+        val storedSession = providerStorage.readSession(transportId).fold(
+            ifLeft = { fail(it.message) },
+            ifRight = { Json.decodeFromString<KbffSession>(it) }
+        )
+        assertEquals("csrf-token", storedSession.csrfToken)
+    }
+
+    @Test
+    fun `logout does not report success when session invalidation fails`() = testApplication {
+        val oidcService = mockk<OidcService>(relaxed = true)
+        val backingStorage = InMemoryKbffSessionStorage()
+        val failingStorage = object : KbffSessionStorage by backingStorage {
+            override suspend fun invalidate(id: String) {
+                throw IllegalStateException("test storage failure")
+            }
+        }
+        val session = KbffSession(sessionId = "failure-session", csrfToken = "csrf-token").asActiveTestSession()
+
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", failingStorage) }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(session)
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(oidcService, testAuthConfiguration(), sessionStorage = failingStorage)
+            }
+        }
+
+        val client = createClient { followRedirects = false }
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(';')
+        val transportId = sessionCookie.substringAfter('=')
+        val response = client.post("/bff/logout") {
+            header(HttpHeaders.Cookie, sessionCookie)
+            header("X-CSRF", "csrf-token")
+            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+        }
+
+        assertEquals(HttpStatusCode.ServiceUnavailable, response.status)
+        assertEquals("csrf-token", Json.decodeFromString<KbffSession>(backingStorage.read(transportId)).csrfToken)
     }
 
     @Test
@@ -1728,6 +1846,13 @@ private fun testAuthConfiguration(): KbffConfiguration = KbffConfiguration().app
         clientSecret = "test-secret"
         redirectUri = "https://app.example.com/signin-oidc"
     }
+}
+
+private object PrefixSessionTransformer : SessionTransportTransformer {
+    override fun transformRead(transportValue: String): String? =
+        transportValue.takeIf { it.startsWith("wrapped-") }?.removePrefix("wrapped-")
+
+    override fun transformWrite(transportValue: String): String = "wrapped-$transportValue"
 }
 
 private fun KbffSession.asActiveTestSession(): KbffSession {

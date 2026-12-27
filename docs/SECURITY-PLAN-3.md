@@ -413,7 +413,7 @@ Dependencies:
 ### Release Gate Checklist
 
 - [ ] Workstreams 1–18 are complete, with implementation and verification evidence for each finding.
-- [ ] Targeted unit, route, OIDC, proxy, and configuration test suites pass. The latest full run has two failing logout-during-refresh tests.
+- [x] Targeted auth and session-storage suites pass; full Gradle run: 232 tests, 0 failures.
 - [x] Existing controls remain effective: PKCE (`S256`), `state`, `nonce`, server-side sessions, session-ID rotation, CSRF checks, header allowlists, path validation, and `Cache-Control: no-store`.
 - [ ] Any remaining risks, exceptions, or deployment-specific assumptions (e.g., edge rate limiting for `/bff/login`, logout query-log scrubbing) are documented and approved.
 
