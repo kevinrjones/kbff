@@ -1,13 +1,9 @@
 package com.knowledgespike.feature.kbff.presentation.route
 
-import arrow.core.right
 import arrow.core.left
+import arrow.core.right
 import com.knowledgespike.feature.kbff.data.repository.InMemoryKbffSessionStorage
-import com.knowledgespike.feature.kbff.domain.model.KbffClaim
-import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
-import com.knowledgespike.feature.kbff.domain.model.KbffSession
-import com.knowledgespike.feature.kbff.domain.model.MetadataUnavailableError
-import com.knowledgespike.feature.kbff.domain.model.ValidationError
+import com.knowledgespike.feature.kbff.domain.model.*
 import com.knowledgespike.feature.kbff.domain.service.OidcService
 import com.knowledgespike.feature.kbff.presentation.auth.installKbffCsrfProtection
 import io.ktor.client.call.*
@@ -26,15 +22,11 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.*
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.coroutines.async
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.koin.dsl.module
 import org.koin.ktor.plugin.Koin
@@ -42,16 +34,57 @@ import strikt.api.expectThat
 import strikt.assertions.contains
 import strikt.assertions.hasSize
 import strikt.assertions.isEqualTo
-import strikt.assertions.isNotNull
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertFailsWith
-import kotlin.test.assertNotEquals
-import kotlin.test.assertTrue
+import kotlin.test.*
 import kotlin.time.Duration.Companion.milliseconds
 
 class KbffAuthRoutesTest {
+
+    @Test
+    fun `logout revokes a claimed session with csrf disabled`() = assertLogoutRevokesClaim(enableCsrf = false)
+
+    @Test
+    fun `logout revokes a claimed session with csrf enabled`() = assertLogoutRevokesClaim(enableCsrf = true)
+
+    private fun assertLogoutRevokesClaim(enableCsrf: Boolean) = testApplication {
+        val oidcService = mockk<OidcService>(relaxed = true)
+        coEvery { oidcService.getLogoutUrl(any()) } returns null.right()
+        val storage = InMemoryKbffSessionStorage()
+        val session = KbffSession(
+            sessionId = "claimed-session",
+            accessToken = "access-token",
+            refreshToken = "refresh-token",
+            csrfToken = "csrf-token"
+        ).asActiveTestSession()
+        val config = testAuthConfiguration().apply { security { this.enableCsrf = enableCsrf } }
+
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(session)
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
+            }
+        }
+
+        val client = createClient { followRedirects = false }
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val transportId = sessionCookie.substringAfter('=')
+        val snapshot = requireNotNull(storage.readRefreshSnapshot(transportId))
+        val claim = requireNotNull(storage.claimRefresh(transportId, snapshot.generation, snapshot.refreshGeneration))
+
+        val response = client.post("/bff/logout") {
+            header(HttpHeaders.Cookie, sessionCookie)
+            header("X-CSRF", "csrf-token")
+            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+        }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertFalse(storage.commitRefresh(transportId, claim, snapshot.value), "Logout must revoke an active claim")
+    }
 
     @Test
     fun `login admission limits one client without blocking another and recovers`() {
@@ -463,7 +496,7 @@ class KbffAuthRoutesTest {
             assertEquals(HttpStatusCode.Found, callback.status)
             val delayedCookie = callback.headers.getAll(HttpHeaders.SetCookie).orEmpty()
                 .first { it.startsWith("KBFF_SESSION=") }.substringBefore(';')
-            delay(31_000)
+            delay(31_000.milliseconds)
             releaseLogout.complete(Unit)
             assertEquals(HttpStatusCode.Found, logout.await().status)
             val afterLogout = client.get("/bff/user") { header(HttpHeaders.Cookie, delayedCookie) }
@@ -571,7 +604,7 @@ class KbffAuthRoutesTest {
         val loginBindingCookie = response.headers.getAll(HttpHeaders.SetCookie).orEmpty().joinToString("; ")
         expectThat(loginBindingCookie).contains("KBFF_LOGIN_BINDING")
         expectThat(loginBindingCookie).contains("KBFF_BROWSER_GENERATION")
-        assertFalse(loginBindingCookie.orEmpty().contains("KBFF_SESSION"))
+        assertFalse(loginBindingCookie.contains("KBFF_SESSION"))
     }
 
     @Test
@@ -1546,7 +1579,7 @@ class KbffAuthRoutesTest {
 
     @Test
     fun `login transaction expires after short login-flow TTL`() = testApplication {
-        val now = java.util.concurrent.atomic.AtomicLong(1_000L)
+        val now = AtomicLong(1_000L)
         val oidcService = mockk<OidcService>()
         configureLogin(oidcService, state = "expiring-state")
 

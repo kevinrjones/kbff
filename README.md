@@ -147,6 +147,8 @@ KBFF expires an authenticated session after 30 minutes without activity or 8 hou
 
 ## Security
 
+For open security work and deployment checks, see [the security handoff](docs/SECURITY-PLAN-HITL.md). The release gate remains open.
+
 ### CSRF Protection
 `kbffAuthRoutes` installs the application-level CSRF guard for unsafe requests that carry a `KbffSession`. If you use the authentication provider without those routes, install `installKbffCsrfProtection(kbffConfig)` after `Sessions`. Explicit installation is also safe with `kbffAuthRoutes`; conflicting security settings are rejected. Set `security = kbffConfig.security` on `kbffOidc` so the provider uses the same policy. The guard does not protect sessions from other authentication systems. Hosts must protect those routes separately. Do not rely on provider ordering when multiple authentication providers are enabled.
 
