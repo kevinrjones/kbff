@@ -292,21 +292,21 @@ Open implementation issue: JWKS retrieval still blocks on bounded worker complet
 ### Workstream 13: Refresh Token and Session Binding (Medium, Conditional)
 
 #### Objective
-- [ ] Prevent a refresh token from being paired with a different session identity.
+- [x] Reject a refresh token that does not match the supplied session.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt`, refresh callers, and OIDC service tests.
+- [x] `domain/service/OidcService.kt`, refresh callers, OIDC service tests, and `README.md`.
 
 #### Implementation steps
-- [ ] Derive the refresh token from the authenticated session or reject mismatched inputs.
-- [ ] Require an existing validated identity for session refresh and define any separate non-session API explicitly.
+- [x] Reject mismatched or blank refresh-token inputs before any provider request.
+- [x] Require issuer, subject, and client audience claims for session refresh, and document the separate sessionless token operation. Session storage must preserve claims from validated login.
 
 #### Test updates
-- [ ] Supply a token from another session and omit the replacement ID token; confirm rejection.
-- [ ] Test valid refresh, missing identity, missing token, and rotated token paths.
+- [x] Supply a token from another session and omit the replacement ID token; confirm rejection without contacting the provider.
+- [x] Test valid refresh, missing identity, missing token, and rotated token paths.
 
 #### Done criteria
-- [ ] A refreshed session cannot combine one identity with another session's access credentials.
+- [x] A session refresh cannot use a different supplied refresh token; the session's identity claims must come from trusted validated login state.
 
 ### Workstream 14: Refresh Authentication Time (Medium, Conditional)
 

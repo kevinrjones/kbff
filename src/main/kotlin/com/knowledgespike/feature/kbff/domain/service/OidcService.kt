@@ -205,6 +205,15 @@ class OidcService(
     }
 
     suspend fun refreshTokens(refreshToken: String, session: KbffSession? = null): Either<OidcFlowError, KbffSession> {
+        if (refreshToken.isBlank()) return ValidationError("Missing refresh token").left()
+        if (session != null) {
+            if (session.refreshToken.isNullOrBlank() || !constantTimeEquals(session.refreshToken, refreshToken)) {
+                return ValidationError("Refresh token did not match the existing session").left()
+            }
+            if (!hasRefreshIdentity(session.claims)) {
+                return ValidationError("Existing session did not contain the expected identity claims").left()
+            }
+        }
         val metadata = when (val metadataResult = getProviderMetadata()) {
             is Either.Left -> return metadataResult.value.left()
             is Either.Right -> metadataResult.value
@@ -888,6 +897,11 @@ class OidcService(
     }
 
     private fun String.isLoopbackHost(): Boolean = this == "localhost" || this == "127.0.0.1" || this == "::1"
+
+    private fun hasRefreshIdentity(claims: List<KbffClaim>): Boolean =
+        claims.singleOrNull { it.type == "iss" }?.value == configuration.oidc.authority.trim() &&
+            !claims.singleOrNull { it.type == "sub" }?.value.isNullOrBlank() &&
+            claims.any { it.type == "aud" && it.value == configuration.oidc.clientId }
 
     private fun sameIdentity(existingClaims: List<KbffClaim>, replacementClaims: List<KbffClaim>): Boolean {
         val existingIssuer = existingClaims.singleOrNull { it.type == "iss" }?.value

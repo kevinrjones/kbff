@@ -204,6 +204,8 @@ The default client authentication method is `CLIENT_SECRET_BASIC`. Set `clientAu
 
 For an existing session, a refresh response must contain a replacement ID token. KBFF validates it and requires the same issuer, subject, and audience set as the existing session. A missing ID token makes refresh fail and requires reauthentication; KBFF does not reuse possibly stale identity or authorization claims. The current refresh token is retained when the provider does not return a replacement. UserInfo claims are accepted only when their `sub` matches the validated ID token.
 
+For session refresh, `refreshTokens` rejects a token that does not match the stored session token and requires identity claims for the configured issuer and client. These claims must come from the earlier validated login and trusted server-side session storage. Calling `refreshTokens` without a session is a separate token operation; its result must not be attached to a session without identity validation.
+
 ### Authenticated Response Caching
 Successful `/bff/user` and proxy responses include `Cache-Control: no-store`. The proxy does not forward upstream cache directives. Configure shared caches to respect this policy; deployment-specific cache behavior still requires verification.
 

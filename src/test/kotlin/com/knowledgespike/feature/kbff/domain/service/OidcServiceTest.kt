@@ -640,7 +640,14 @@ class OidcServiceTest {
         val service = createService(mockEngine)
         val result = service.refreshTokens(
             "refresh-token",
-            KbffSession(sessionId = "refresh-session", refreshToken = "refresh-token")
+            KbffSession(
+                sessionId = "refresh-session", refreshToken = "refresh-token",
+                claims = listOf(
+                    KbffClaim("iss", "https://auth.example.com"),
+                    KbffClaim("sub", "user123"),
+                    KbffClaim("aud", "test-client")
+                )
+            )
         )
 
         expectThat(tokenRequestCount).isEqualTo(1)

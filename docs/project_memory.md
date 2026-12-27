@@ -1,3 +1,12 @@
+### Refresh Token and Session Binding
+
+- **Date completed:** 2026-12-27 07:40 GMT
+- **What shipped:** Session refresh rejects mismatched or missing refresh tokens and missing expected identity claims before contacting the provider.
+- **Key decisions:** Preserve sessionless refresh as a separate token operation; session identity remains rooted in trusted validated login state.
+- **Gotchas:** Sessionless results must not be attached to a session without identity validation.
+- **Test coverage:** Mismatched and missing tokens, missing identity, missing replacement ID token, valid signed refresh, and proxy refresh tests.
+- **Complexity:** `lizard` found no threshold violations; no additional refactor was needed.
+
 ### Proxy Query Collision Rejection
 
 - **Date completed:** 2026-12-27 07:38 GMT

@@ -366,6 +366,44 @@ class OidcServiceIdTokenValidationTest {
     }
 
     @Test
+    fun `refresh rejects mismatched token or missing session identity before token request`() =
+        withJwksServer { jwksUri, signingKey ->
+            val requests = AtomicInteger()
+            val (service, client) = createService(jwksUri, tokenResponse(signedIdToken(signingKey, nonce = null)), requests)
+            val session = loginSession().copy(refreshToken = "session-refresh-token")
+            try {
+                val cases = listOf(
+                    "other-refresh-token" to session,
+                    "session-refresh-token" to session.copy(refreshToken = null),
+                    "session-refresh-token" to session.copy(claims = emptyList()),
+                    "" to session.copy(refreshToken = "")
+                )
+                cases.forEach { (token, currentSession) ->
+                    val result = runBlocking { service.refreshTokens(token, currentSession) }
+                    assertTrue(result is Either.Left<*>)
+                }
+                assertEquals(0, requests.get())
+            } finally {
+                client.close()
+            }
+        }
+
+    @Test
+    fun `mismatched refresh token is rejected when provider would omit id token`() = withJwksServer { jwksUri, _ ->
+        val requests = AtomicInteger()
+        val (service, client) = createService(jwksUri, tokenResponse(idToken = null), requests)
+        try {
+            val result = runBlocking {
+                service.refreshTokens("other-refresh-token", loginSession())
+            }
+            assertTrue(result is Either.Left<*>)
+            assertEquals(0, requests.get())
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
     fun `refresh validates replacement ID token and accepts refresh nonce rules`() = withJwksServer { jwksUri, signingKey ->
         val replacement = signedIdToken(signingKey, nonce = null)
         val (service, client) = createService(
@@ -519,6 +557,7 @@ class OidcServiceIdTokenValidationTest {
 
     private fun loginSession(nonce: String? = expectedNonce) = KbffSession(
         sessionId = "test-session",
+        refreshToken = "previous-refresh-token",
         state = "test-state",
         nonce = nonce,
         codeVerifier = "test-verifier",
