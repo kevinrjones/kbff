@@ -33,14 +33,14 @@ Dependencies:
 ### Workstream 1: Login and Logout Races (High)
 
 #### Objective
-- [x] Prevent pending or delayed login callbacks from restoring a session after logout in the documented single-installation deployment.
+- [ ] Prevent pending or delayed login callbacks from restoring a session after logout in the documented single-installation deployment.
 
 #### Affected files
 - [x] `presentation/route/KbffAuthRoutes.kt`, session and login transaction storage, auth route tests, and `README.md`.
 
 #### Implementation steps
-- [x] Associate all outstanding login transactions with a revocable browser generation; validate it when a callback commits.
-- [x] Make logout invalidate earlier pending transactions and sessions created by callbacks whose responses are still in flight.
+- [ ] Associate all outstanding login transactions with a revocable browser generation; validate it when a callback commits. A first login response may not yet have delivered the browser-generation cookie when logout occurs.
+- [ ] Make logout invalidate earlier pending transactions and sessions created by callbacks whose responses are still in flight, including that first-cookie race.
 - [x] Replace the 30-second callback-to-session association with a browser-generation association retained through the maximum session lifetime.
 - [x] Document the supported single-installation/session-affinity behavior and the lack of cross-instance or restart-safe coordination.
 
@@ -50,9 +50,11 @@ Dependencies:
 - [ ] Test a real delayed HTTP response, revocation failures, and cross-instance behavior; cross-instance and restart-safe deployments are not supported by this in-memory coordinator.
 
 #### Done criteria
-- [x] No tested pending or delayed callback can create a usable session after its login generation is revoked in the documented single-installation configuration.
+- [ ] No pending or delayed callback can create a usable session after logout, including when the first browser-generation cookie is still in flight.
 
 Open deployment issue: production deployments that route one browser across multiple application instances, or require revocation state to survive a process restart, need a durable shared coordinator before this workstream is considered release-ready.
+
+Open race: logout cannot identify a first pending login if its browser-generation cookie has not yet reached the browser. The existing regression covers the case where that cookie has already been received, not this ordering.
 
 ### Workstream 2: Authorization Claim Freshness (High, Conditional)
 

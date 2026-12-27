@@ -1,3 +1,12 @@
+### Login Coordinator Follow-up (Open)
+
+- **Date:** 2026-12-27 07:29 GMT
+- **What shipped:** Fixed revoked binding reference counts and synchronized coordinator state updates.
+- **Key decisions:** Keep the first-cookie race and cross-instance revocation as open release issues.
+- **Gotchas:** Logout cannot identify a pending first login before its generation cookie reaches the browser.
+- **Test coverage:** The auth suite includes a revoked-binding expiry regression.
+- **Complexity:** `lizard` found no threshold violations; no additional refactor was needed.
+
 ### Host CSRF Guard (Integration In Progress)
 
 - **Date:** 2026-12-27 07:28 GMT

@@ -192,6 +192,8 @@ When a session has UserInfo claims, token refresh replaces them with current cla
 
 Login transaction and browser-generation state is held in memory by each `kbffAuthRoutes` installation. In a multi-instance deployment, use session affinity so the same installation receives every login, callback, and logout for a browser. A shared session or transaction store alone does not share this revocation state. One installation tracks up to 10,000 browser generations for up to 8 hours and 5 minutes; new login starts receive `503` while that capacity is full. A process restart clears this state. Do not rely on this design for cross-instance or restart-safe revocation; those deployments need durable, shared, atomic generation coordination.
 
+A login that begins before the browser receives its first browser-generation cookie is not yet linked to that cookie. A concurrent logout may not revoke that login. This race remains open; do not treat the current coordinator as a complete logout guarantee.
+
 The built-in login transaction store holds up to 1,000 transactions for up to five minutes. It returns `503` when full. Apply a rate limit to login starts at the host or ingress, and monitor capacity errors. The library does not enforce a per-client rate limit.
 
 Add only exact origins to `allowedEndpointOrigins`, for example `https://keys.example.net` or `https://login.example.net:8443`. Do not add a path or a wildcard. Keep this list as short as possible.

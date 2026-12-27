@@ -132,6 +132,16 @@ class KbffAuthRoutesTest {
     }
 
     @Test
+    fun `revoked pending binding expires and releases capacity`() = runBlocking {
+        val now = AtomicLong(1_000)
+        val coordinator = LoginBindingCoordinator(now::get)
+        assertTrue(coordinator.register("binding"))
+        assertEquals(null, coordinator.revoke("binding"))
+        now.addAndGet(KbffSession.ABSOLUTE_TIMEOUT_MILLIS + LOGIN_TRANSACTION_TTL_MILLIS + 1)
+        assertTrue(coordinator.register("binding"))
+    }
+
+    @Test
     fun `logout after a second login blocks an older callback still exchanging tokens`() = testApplication {
         val oidcService = mockk<OidcService>()
         val states = java.util.concurrent.CopyOnWriteArrayList<String>()

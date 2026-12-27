@@ -76,11 +76,11 @@ internal class LoginBindingCoordinator(
     }
 
     suspend fun revoke(bindingId: String): String? {
-        val browserId = synchronized(bindings) {
+        val entry = synchronized(bindings) {
             pruneExpired()
-            bindings[bindingId]
+            bindings[bindingId]?.also { it.users += 1 }
         } ?: return null
-        return revokeEntry(browserId).lastOrNull()
+        return revokeEntry(entry).lastOrNull()
     }
 
     suspend fun revokeBrowser(browserId: String): Set<String> {
@@ -98,8 +98,10 @@ internal class LoginBindingCoordinator(
     private suspend fun revokeEntry(entry: BrowserEntry): Set<String> {
         return try {
             entry.mutex.withLock {
-                entry.revoked = true
-                entry.expiresAt = clockMillis() + BROWSER_GENERATION_TTL_MILLIS
+                synchronized(bindings) {
+                    entry.revoked = true
+                    entry.expiresAt = clockMillis() + BROWSER_GENERATION_TTL_MILLIS
+                }
                 entry.sessionIds.toSet()
             }
         } finally {
@@ -111,11 +113,14 @@ internal class LoginBindingCoordinator(
         val entry = synchronized(bindings) { bindings[bindingId]?.also { it.users += 1 } } ?: return false
         return try {
             entry.mutex.withLock {
-                if (entry.revoked) {
+                val revoked = synchronized(bindings) { entry.revoked }
+                if (revoked) {
                     false
                 } else {
                     entry.sessionIds += sessionId
-                    entry.expiresAt = clockMillis() + BROWSER_GENERATION_TTL_MILLIS
+                    synchronized(bindings) {
+                        entry.expiresAt = clockMillis() + BROWSER_GENERATION_TTL_MILLIS
+                    }
                     try {
                         action()
                         true
