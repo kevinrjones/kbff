@@ -1,3 +1,10 @@
+### Shared Refresh Coordination (Open)
+
+- **Date:** 2026-12-27 07:55 GMT
+- **Decision:** Do not claim shared refresh safety without atomic storage coordination and conditional writes across every session mutation.
+- **Gotchas:** Ktor can persist stale call-local snapshots after route handling. Session affinity does not cover rebalancing or restart.
+- **Verification:** Static inspection of the proxy and session-storage interfaces; no shared production store was available.
+
 ### Login Parent-Session Revocation (Shared Coordination Open)
 
 - **Date:** 2026-12-27 07:55 GMT

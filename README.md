@@ -179,7 +179,7 @@ The proxy checks the HTTP method. It does not check the user's role or permissio
 
 Proxy request bodies are limited to 1 MiB by default with `proxy { maxRequestBytes = ... }`. Oversized fixed-length and streamed bodies are rejected with `413`; accepted bodies are buffered up to this limit before they are forwarded. Account for the configured limit multiplied by `maxConcurrentRequests` when sizing memory.
 
-Refresh result coordination is local to one route installation. In a multi-instance deployment with rotating refresh tokens, use affinity or a shared, atomic refresh mechanism. A shared session store alone does not coordinate refresh requests.
+Refresh result coordination is local to one route installation. A shared session store or session affinity alone does not provide atomic refresh and conditional session writes across instances or rebalancing. The library does not supply a distributed refresh coordinator. Do not rely on it for rotating refresh tokens in a multi-instance deployment until the host provides and verifies shared atomic refresh, revocation, and stale-write protection for all session mutations.
 
 ### OIDC Token Validation
 The first login succeeds only when the token response contains a valid ID token. KBFF checks the token signature, expiry, issuer against the configured `authority`, client audience, and the nonce stored for that login. A missing or invalid ID token, or a missing login nonce, stops the login. KBFF does not store tokens from that failed response in the session.

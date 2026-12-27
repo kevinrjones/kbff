@@ -146,7 +146,7 @@ Open integration issue: `installKbffCsrfProtection` is not automatic and covers 
 
 ### Workstream 6: Shared Refresh Coordination (Medium)
 
-Open design issue: `KbffSessionStorage` has no shared refresh transaction or versioned conditional update. Ktor can persist a stale call-local session after a route returns, so adding a distributed refresh lock alone would not satisfy this workstream. A production storage adapter and its atomic update/revocation contract are required before shared-store support can be claimed.
+Open design issue: `kbffProxyRoutes` does not receive a session-storage adapter, and `KbffSessionStorage` has no shared refresh transaction or versioned conditional update. Ktor can persist a stale call-local session after a route returns, so adding a distributed refresh lock alone would not satisfy this workstream. A production storage adapter and atomic update/revocation contract across all session writes are required before shared-store support can be claimed. Affinity alone is not sufficient across rebalancing or restart.
 
 #### Objective
 - [ ] Prevent concurrent instances from reusing rotating refresh tokens or overwriting newer session state.
