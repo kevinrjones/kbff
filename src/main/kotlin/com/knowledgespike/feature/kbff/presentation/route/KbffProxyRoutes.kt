@@ -433,7 +433,13 @@ private suspend fun executeProxyRequest(
             return@execute
         }
 
-        forwardResponseHeaders(proxiedResponse, call, endpoint, targetUrl)
+        val download = !proxiedResponse.hasSafeContentType()
+        if (call.hasConflictingContentHeaders(download)) {
+            call.respond(HttpStatusCode.BadGateway, "Conflicting response security headers")
+            return@execute
+        }
+
+        forwardResponseHeaders(proxiedResponse, call, endpoint, targetUrl, download)
         call.respondBytesWriter(status = proxiedResponse.status) {
             onResponseStarted()
             copyResponseBody(proxiedResponse.bodyAsChannel(), this, maxResponseBytes)
@@ -499,13 +505,9 @@ private fun forwardResponseHeaders(
     proxiedResponse: HttpResponse,
     call: ApplicationCall,
     endpoint: ProxyEndpoint,
-    targetUrl: Url
+    targetUrl: Url,
+    download: Boolean
 ) {
-    val mediaType = proxiedResponse.headers[HttpHeaders.ContentType]
-        ?.substringBefore(';')
-        ?.trim()
-        ?.lowercase()
-    val activeContent = mediaType in ACTIVE_CONTENT_TYPES
     val connectionHeaders = proxiedResponse.headers.getAll(HttpHeaders.Connection)
         .orEmpty()
         .flatMap { it.split(',') }
@@ -517,7 +519,7 @@ private fun forwardResponseHeaders(
         if (
             lowerKey in FORWARDED_RESPONSE_HEADERS &&
             lowerKey !in connectionHeaders &&
-            !(activeContent && key.equals(HttpHeaders.ContentDisposition, ignoreCase = true))
+            !(download && lowerKey in setOf(HttpHeaders.ContentDisposition.lowercase(), HttpHeaders.ContentType.lowercase()))
         ) {
             if (lowerKey == HttpHeaders.Location.lowercase()) {
                 values.mapNotNull {
@@ -537,11 +539,33 @@ private fun forwardResponseHeaders(
         }
     }
 
-    call.response.headers.append("X-Content-Type-Options", "nosniff")
-    if (activeContent) {
+    if (call.response.headers["X-Content-Type-Options"] == null) {
+        call.response.headers.append("X-Content-Type-Options", "nosniff")
+    }
+    if (download) {
+        call.response.headers.append(HttpHeaders.ContentType, "application/octet-stream")
         call.response.headers.append(HttpHeaders.ContentDisposition, "attachment")
         call.response.headers.append("Content-Security-Policy", "default-src 'none'; sandbox")
     }
+}
+
+private fun HttpResponse.hasSafeContentType(): Boolean {
+    val nominatedHeaders = headers.getAll(HttpHeaders.Connection).orEmpty()
+        .flatMap { it.split(',') }
+        .map { it.trim().lowercase() }
+    if (HttpHeaders.ContentType.lowercase() in nominatedHeaders) return false
+    val values = headers.getAll(HttpHeaders.ContentType).orEmpty()
+    if (values.size != 1) return false
+    val mediaType = values.single().substringBefore(';').trim().lowercase()
+    return mediaType in SAFE_RESPONSE_CONTENT_TYPES
+}
+
+private fun ApplicationCall.hasConflictingContentHeaders(download: Boolean): Boolean {
+    val headers = response.headers
+    val contentTypeOptions = headers.values("X-Content-Type-Options").orEmpty()
+    return headers[HttpHeaders.ContentType] != null ||
+        contentTypeOptions.any { !it.equals("nosniff", ignoreCase = true) } ||
+        (download && headers[HttpHeaders.ContentDisposition] != null)
 }
 
 private fun sanitizeUpstreamLocation(rawLocation: String, endpoint: ProxyEndpoint, targetUrl: Url): String? {
@@ -618,12 +642,14 @@ private val FORWARDED_RESPONSE_HEADERS = setOf(
     HttpHeaders.Vary.lowercase()
 )
 
-private val ACTIVE_CONTENT_TYPES = setOf(
-    "text/html",
-    "application/xhtml+xml",
-    "image/svg+xml",
-    "application/xml",
-    "text/xml"
+private val SAFE_RESPONSE_CONTENT_TYPES = setOf(
+    "application/json",
+    "application/problem+json",
+    "text/plain",
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp"
 )
 private val SAFE_PROXY_METHODS = setOf("GET", "HEAD", "OPTIONS")
 

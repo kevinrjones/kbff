@@ -418,7 +418,10 @@ class KbffProxyRoutesTest {
     @Test
     fun `active upstream content is isolated and forced to download`() = testApplication {
         val session = newActiveSession()
-        val activeContentTypes = listOf("text/html", "image/svg+xml")
+        val activeContentTypes = listOf(
+            "text/html", "application/xhtml+xml", "image/svg+xml", "text/xsl",
+            "multipart/x-mixed-replace; boundary=example", "application/x-unknown"
+        )
         val responseIndex = AtomicInteger()
         val httpClient = HttpClient(MockEngine {
             val contentType = activeContentTypes[responseIndex.getAndIncrement()]
@@ -452,7 +455,96 @@ class KbffProxyRoutesTest {
             assertEquals("attachment", response.headers[HttpHeaders.ContentDisposition])
             assertTrue(response.headers["Content-Security-Policy"].orEmpty().contains("sandbox"))
             assertEquals("nosniff", response.headers["X-Content-Type-Options"])
+            assertEquals("application/octet-stream", response.headers[HttpHeaders.ContentType])
         }
+    }
+
+    @Test
+    fun `safe upstream response types remain usable`() = testApplication {
+        val session = newActiveSession()
+        val types = listOf("application/json; charset=utf-8", "text/plain; charset=utf-8", "image/png")
+        val index = AtomicInteger()
+        val httpClient = HttpClient(MockEngine {
+            respond("safe", headers = headersOf(HttpHeaders.ContentType, types[index.getAndIncrement()]))
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api") }
+        }
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+        types.forEachIndexed { index, type ->
+            val response = client.get("/api/safe-$index") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            }
+            assertEquals(type, response.headers[HttpHeaders.ContentType])
+            assertEquals(null, response.headers[HttpHeaders.ContentDisposition])
+            assertEquals("nosniff", response.headers["X-Content-Type-Options"])
+        }
+    }
+
+    @Test
+    fun `ambiguous or hop by hop content types are forced to download`() = testApplication {
+        val session = newActiveSession()
+        val cases = listOf(
+            headersOf(HttpHeaders.ContentType to listOf("application/json", "text/html")),
+            headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.Connection to listOf("Content-Type")),
+            headersOf()
+        )
+        val index = AtomicInteger()
+        val httpClient = HttpClient(MockEngine {
+            respond("<script>untrusted</script>", headers = cases[index.getAndIncrement()])
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api") }
+        }
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+        cases.forEachIndexed { index, _ ->
+            val response = client.get("/api/ambiguous-$index") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            }
+            assertEquals("application/octet-stream", response.headers[HttpHeaders.ContentType])
+            assertEquals("attachment", response.headers[HttpHeaders.ContentDisposition])
+        }
+    }
+
+    @Test
+    fun `proxy does not emit untrusted body when host predefines unsafe content headers`() = testApplication {
+        val session = newActiveSession()
+        val httpClient = HttpClient(MockEngine {
+            respond("<script>untrusted-body</script>", headers = headersOf(HttpHeaders.ContentType, "text/html"))
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api") }
+        }
+        application {
+            intercept(ApplicationCallPipeline.Plugins) {
+                call.response.headers.append(HttpHeaders.ContentDisposition, "inline")
+            }
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+        val response = client.get("/api/active") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+        assertEquals(HttpStatusCode.BadGateway, response.status)
+        assertTrue(!response.bodyAsText().contains("untrusted-body"))
     }
 
     @Test
@@ -1579,7 +1671,7 @@ class KbffProxyRoutesTest {
             assertTrue(response.headers[HttpHeaders.ContentDisposition]?.contains("attachment") == true)
             assertEquals("default-src 'none'; sandbox", response.headers["Content-Security-Policy"])
             assertEquals("nosniff", response.headers["X-Content-Type-Options"])
-            assertEquals(mediaType, response.headers[HttpHeaders.ContentType])
+            assertEquals("application/octet-stream", response.headers[HttpHeaders.ContentType], mediaType)
         }
     }
 

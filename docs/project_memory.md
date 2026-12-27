@@ -1,3 +1,12 @@
+### Proxy Content Isolation (Verification In Progress)
+
+- **Date:** 2026-12-27 07:25 GMT
+- **What shipped:** Proxy responses use a safe-type allowlist. Other content is a sandboxed binary download; conflicting host headers reject the upstream body.
+- **Key decisions:** Multipart and unknown media types are downloads. A separate content origin remains preferable.
+- **Gotchas:** Previously inline content outside the allowlist downloads. Browser inspection was unavailable; supported browsers and deployment headers still need tests.
+- **Test coverage:** Proxy tests cover active, multipart, unknown, missing, duplicate, hop-by-hop, and allowed content types, plus conflicting host headers.
+- **Complexity:** `lizard` found no threshold violations; no additional refactor was needed.
+
 ### Proxy Redirect Boundary Protection
 
 - **Date completed:** 2026-12-27 07:22 GMT

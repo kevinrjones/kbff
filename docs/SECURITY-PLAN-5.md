@@ -103,16 +103,18 @@ Provider compatibility note: existing sessions require an ID token in refresh re
 - [ ] Prevent untrusted upstream content from executing with BFF-origin privileges.
 
 #### Affected files
-- [ ] `presentation/route/KbffProxyRoutes.kt`, host security-header guidance, and proxy tests.
+- [x] `presentation/route/KbffProxyRoutes.kt`, host security-header guidance, and proxy tests.
 
 #### Implementation steps
-- [ ] Prefer a separate untrusted-content origin where the deployment supports it; otherwise define a safe response-type allowlist and force other types to a non-executable download.
-- [ ] Do not rely on an active-content denylist or `nosniff` alone. Define how multipart responses and their parts are handled.
-- [ ] Preserve effective sandbox, download, and content-type protections even when another component supplies response headers.
+- [x] Recommend a separate untrusted-content origin; otherwise allow only selected safe response types and force others to a binary download.
+- [x] Treat multipart responses as downloads, without interpreting their parts.
+- [x] Add a sandbox policy and reject upstream bodies when pre-existing content headers conflict with isolation.
 
 #### Test updates
-- [ ] Test HTML, SVG, XML, XSL, `multipart/x-mixed-replace`, unknown types, and permitted safe types.
+- [x] Test HTML, XHTML, SVG, XML, XSL, `multipart/x-mixed-replace`, unknown, missing, ambiguous, and permitted safe types.
 - [ ] Verify actual deployed headers and browser behavior, including multipart content, in supported browsers.
+
+Browser verification remains open: the browser inspection service was unavailable during implementation. Hosts must test their browsers and deployed headers.
 
 #### Done criteria
 - [ ] The chosen isolation policy blocks execution of tested untrusted content; browser and deployment limits are documented.
