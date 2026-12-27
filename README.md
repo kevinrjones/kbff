@@ -208,6 +208,8 @@ Successful `/bff/user` and proxy responses include `Cache-Control: no-store`. Th
 ### Browser-Visible Claims and Diagnostics
 `/bff/user` returns only claims listed in `security.exposedClaims`. The default list contains common profile and role claims. Provider claims that start with `bff:` are reserved and are not returned. KBFF returns fixed public authentication errors and does not log token values, callback state, or query strings.
 
+Session and principal string representations omit credentials, identifiers, and claim values. Do not log individual `KbffClaim` objects; they can contain sensitive data.
+
 ### Active Upstream Content
 The proxy allows inline responses for JSON, problem JSON, plain text, PNG, JPEG, GIF, and WebP. It serves other, missing, or ambiguous content types as `application/octet-stream` attachments with a sandbox content security policy and `X-Content-Type-Options: nosniff`. It returns `502` instead of the upstream body if existing host headers conflict with this policy. Verify these headers and browser behavior in the host deployment. Use a separate origin for untrusted content when possible.
 

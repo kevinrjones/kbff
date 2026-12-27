@@ -12,9 +12,38 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class KbffConfigurationSecurityTest {
+    @Test
+    fun `session diagnostic redacts sensitive values and preserves serialization`() {
+        val sensitive = listOf(
+            "sentinel-session-id", "sentinel-access-token", "sentinel-id-token", "sentinel-refresh-token",
+            "sentinel-code-verifier", "sentinel-state", "sentinel-nonce", "sentinel-return-url",
+            "sentinel-csrf-token", "sentinel-claim-type", "sentinel-claim-value", "sentinel-claim-value-type",
+            "sentinel-userinfo-type", "sentinel-userinfo-value", "sentinel-userinfo-value-type"
+        )
+        val session = KbffSession(
+            sessionId = sensitive[0], accessToken = sensitive[1], idToken = sensitive[2], refreshToken = sensitive[3],
+            expiresAt = 123L, createdAt = 456L, lastAccessedAt = 789L,
+            codeVerifier = sensitive[4], state = sensitive[5], nonce = sensitive[6],
+            returnUrl = sensitive[7], csrfToken = sensitive[8],
+            claims = listOf(KbffClaim(sensitive[9], sensitive[10], sensitive[11])),
+            userInfoClaims = listOf(KbffClaim(sensitive[12], sensitive[13], sensitive[14]))
+        )
+        val diagnostic = session.toString()
+        sensitive.forEach { assertFalse(diagnostic.contains(it), "Diagnostic exposed $it") }
+        assertEquals(
+            "KbffSession(expiresAt=123, createdAt=456, lastAccessedAt=789, claimsCount=1, userInfoClaimsCount=1)",
+            diagnostic
+        )
+        assertEquals(session, Json.decodeFromString<KbffSession>(Json.encodeToString(KbffSession.serializer(), session)))
+        assertEquals(
+            "KbffSession(expiresAt=null, createdAt=null, lastAccessedAt=null, claimsCount=0, userInfoClaimsCount=0)",
+            KbffSession(sessionId = "sentinel-session-id").toString()
+        )
+    }
     private fun validProductionConfiguration(configure: OidcConfigurationBuilder.() -> Unit = {}) =
         KbffConfiguration().apply {
             oidc {

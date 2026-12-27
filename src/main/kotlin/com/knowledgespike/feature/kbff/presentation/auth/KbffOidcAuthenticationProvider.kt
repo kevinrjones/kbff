@@ -33,7 +33,9 @@ data class KbffUserPrincipal(
     val claims: List<KbffClaim>,
     val accessToken: String?,
     val idToken: String?
-)
+) {
+    override fun toString(): String = "KbffUserPrincipal(claimsCount=${claims.size})"
+}
 
 /**
  * Provides authentication support for OIDC-based applications in a BFF (Backend for Frontend) architecture.

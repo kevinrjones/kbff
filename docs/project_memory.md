@@ -1,3 +1,12 @@
+### Credential Diagnostic Redaction
+
+- **Date completed:** 2026-12-27 07:33 GMT
+- **What shipped:** Session and principal string representations omit tokens, identifiers, and claims.
+- **Key decisions:** Retain only timestamps and claim counts for diagnostics.
+- **Gotchas:** Individual `KbffClaim` values are not redacted.
+- **Test coverage:** Sentinel, empty-value, serialization, authentication, and session tests.
+- **Complexity:** `lizard` found no threshold violations; no additional refactor was needed.
+
 ### Login Coordinator Follow-up (Open)
 
 - **Date:** 2026-12-27 07:29 GMT

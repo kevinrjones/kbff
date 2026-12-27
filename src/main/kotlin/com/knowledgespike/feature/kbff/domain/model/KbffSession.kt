@@ -26,6 +26,10 @@ data class KbffSession(
     val claims: List<KbffClaim> = emptyList(),
     val userInfoClaims: List<KbffClaim> = emptyList()
 ) {
+    override fun toString(): String =
+        "KbffSession(expiresAt=$expiresAt, createdAt=$createdAt, lastAccessedAt=$lastAccessedAt, " +
+            "claimsCount=${claims.size}, userInfoClaimsCount=${userInfoClaims.size})"
+
     companion object {
         const val IDLE_TIMEOUT_MILLIS = 30 * 60 * 1000L
         const val ABSOLUTE_TIMEOUT_MILLIS = 8 * 60 * 60 * 1000L

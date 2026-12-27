@@ -16,9 +16,30 @@ import io.ktor.server.sessions.*
 import io.ktor.server.testing.*
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class KbffOidcAuthenticationProviderTest {
+    @Test
+    fun `principal diagnostic redacts sensitive values`() {
+        val sensitive = listOf(
+            "sentinel-principal-session-id", "sentinel-principal-name", "sentinel-principal-claim-type",
+            "sentinel-principal-claim-value", "sentinel-principal-claim-value-type",
+            "sentinel-principal-access-token", "sentinel-principal-id-token"
+        )
+        val principal = KbffUserPrincipal(
+            sessionId = sensitive[0], name = sensitive[1],
+            claims = listOf(KbffClaim(sensitive[2], sensitive[3], sensitive[4])),
+            accessToken = sensitive[5], idToken = sensitive[6]
+        )
+        val diagnostic = principal.toString()
+        sensitive.forEach { assertFalse(diagnostic.contains(it), "Diagnostic exposed $it") }
+        assertEquals("KbffUserPrincipal(claimsCount=1)", diagnostic)
+        assertEquals(
+            "KbffUserPrincipal(claimsCount=0)",
+            KbffUserPrincipal("sentinel-session-id", "sentinel-name", emptyList(), null, null).toString()
+        )
+    }
 
     @Test
     fun `returns unauthorized when session is missing`() = testApplication {

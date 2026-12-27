@@ -145,6 +145,8 @@ Open integration issue: `installKbffCsrfProtection` is not automatic and covers 
 
 ### Workstream 6: Shared Refresh Coordination (Medium)
 
+Open design issue: `KbffSessionStorage` has no shared refresh transaction or versioned conditional update. Ktor can persist a stale call-local session after a route returns, so adding a distributed refresh lock alone would not satisfy this workstream. A production storage adapter and its atomic update/revocation contract are required before shared-store support can be claimed.
+
 #### Objective
 - [ ] Prevent concurrent instances from reusing rotating refresh tokens or overwriting newer session state.
 
@@ -164,6 +166,8 @@ Open integration issue: `installKbffCsrfProtection` is not automatic and covers 
 - [ ] Supported shared-store deployments coordinate refresh and preserve revocation and newer session state.
 
 ### Workstream 7: Login and Revocation Capacity (Medium)
+
+Open design issue: the current in-memory store deliberately fails closed on revocation overflow to prevent delayed writes from recreating revoked IDs. Removing that blackout without a replacement bounded revocation design would weaken security. Login admission also needs a trusted client-identity or ingress rate-limit policy; the built-in store remains development/test only.
 
 #### Objective
 - [ ] Limit denial of service from anonymous login transactions and revocation churn.
@@ -186,21 +190,23 @@ Open integration issue: `installKbffCsrfProtection` is not automatic and covers 
 ### Workstream 8: Credential Redaction (Medium)
 
 #### Objective
-- [ ] Prevent diagnostic string representations from exposing credentials or sensitive claims.
+- [x] Prevent diagnostic string representations from exposing credentials or sensitive claims.
 
 #### Affected files
-- [ ] `domain/model/KbffSession.kt`, `presentation/auth/KbffOidcAuthenticationProvider.kt`, and their tests.
+- [x] `domain/model/KbffSession.kt`, `presentation/auth/KbffOidcAuthenticationProvider.kt`, and their tests.
 
 #### Implementation steps
-- [ ] Redact session and principal string representations, including tokens, CSRF values, transaction secrets, identifiers, and claims.
-- [ ] Review related diagnostic paths without assuming that secret logging has already occurred.
+- [x] Redact session and principal string representations, including tokens, CSRF values, transaction secrets, identifiers, and claims.
+- [x] Review related diagnostic paths without assuming that secret logging has already occurred.
 
 #### Test updates
-- [ ] Use sentinel secrets and claims to verify that neither representation includes sensitive values.
-- [ ] Confirm useful non-sensitive diagnostics remain available where needed.
+- [x] Use sentinel secrets and claims to verify that neither representation includes sensitive values.
+- [x] Confirm useful non-sensitive diagnostics remain available where needed.
 
 #### Done criteria
-- [ ] Tested session and principal diagnostics do not disclose the sentinel credentials or claims.
+- [x] Tested session and principal diagnostics do not disclose the sentinel credentials or claims.
+
+Standalone `KbffClaim` values are not redacted and should not be logged.
 
 ### Workstream 9: OIDC Configuration Consistency (Medium, Conditional)
 
