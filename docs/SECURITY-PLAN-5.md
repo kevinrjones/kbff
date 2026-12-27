@@ -167,7 +167,7 @@ Open design issue: `KbffSessionStorage` has no shared refresh transaction or ver
 
 ### Workstream 7: Login and Revocation Capacity (Medium)
 
-Open design issue: the current in-memory store deliberately fails closed on revocation overflow to prevent delayed writes from recreating revoked IDs. Removing that blackout without a replacement bounded revocation design would weaken security. Login admission also needs a trusted client-identity or ingress rate-limit policy; the built-in store remains development/test only.
+Open design issue: the current in-memory store deliberately fails closed on revocation overflow to prevent delayed writes from recreating revoked IDs. Removing that blackout without a replacement bounded revocation design would weaken security. The built-in login admission limit uses the observed remote address; behind a proxy, users may share an address and need a trusted ingress rate-limit policy. The built-in store remains development/test only.
 
 #### Objective
 - [ ] Limit denial of service from anonymous login transactions and revocation churn.
@@ -176,12 +176,12 @@ Open design issue: the current in-memory store deliberately fails closed on revo
 - [ ] `presentation/route/KbffAuthRoutes.kt`, `data/repository/InMemoryKbffSessionStorage.kt`, configuration, and auth and storage tests.
 
 #### Implementation steps
-- [ ] Apply admission controls, quotas, or ingress rate limits before anonymous login transactions consume shared capacity.
+- [x] Apply an address-based, process-local admission limit before anonymous login transactions consume shared capacity. Deployments still need trusted ingress limits.
 - [ ] Avoid a global session-creation blackout under revocation overflow while retaining fail-closed protection against delayed writes.
-- [ ] Document capacity limits, monitoring, recovery, and the development/test scope of the supplied in-memory store.
+- [x] Document capacity limits, monitoring, recovery, and the development/test scope of the supplied in-memory store.
 
 #### Test updates
-- [ ] Exercise abusive and legitimate clients together at capacity, including expiry and recovery.
+- [x] Test abusive and legitimate client addresses at admission capacity, expiry and recovery, plus the login route's `429` response.
 - [ ] Test revocation churn, delayed writes, bounded storage, and the selected overflow behavior.
 
 #### Done criteria

@@ -9,6 +9,7 @@ import com.knowledgespike.feature.kbff.domain.util.constantTimeEquals
 import com.knowledgespike.feature.kbff.presentation.auth.verifyCsrfToken
 import io.ktor.http.*
 import io.ktor.server.application.*
+import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
@@ -32,8 +33,36 @@ private const val BROWSER_GENERATION_COOKIE = "KBFF_BROWSER_GENERATION"
 internal const val LOGIN_TRANSACTION_TTL_MILLIS = 5 * 60 * 1000L
 private const val DEFAULT_MAX_LOGIN_TRANSACTIONS = 1_000
 private const val DEFAULT_MAX_BROWSER_GENERATIONS = 10_000
+private const val DEFAULT_MAX_LOGIN_CLIENTS = 10_000
+private const val DEFAULT_LOGIN_STARTS_PER_WINDOW = 10
+private const val LOGIN_ADMISSION_WINDOW_MILLIS = 60_000L
 private const val BROWSER_GENERATION_TTL_MILLIS =
     KbffSession.ABSOLUTE_TIMEOUT_MILLIS + LOGIN_TRANSACTION_TTL_MILLIS
+
+internal class LoginAdmissionController(
+    private val maxRequests: Int = DEFAULT_LOGIN_STARTS_PER_WINDOW,
+    private val windowMillis: Long = LOGIN_ADMISSION_WINDOW_MILLIS,
+    private val maxClients: Int = DEFAULT_MAX_LOGIN_CLIENTS,
+    private val clockMillis: () -> Long = System::currentTimeMillis
+) {
+    private data class ClientWindow(val startedAt: Long, var count: Int)
+    private val requests = linkedMapOf<String, ClientWindow>()
+
+    fun allow(client: String): Boolean = synchronized(requests) {
+        val now = clockMillis()
+        val iterator = requests.entries.iterator()
+        while (iterator.hasNext()) {
+            val startedAt = iterator.next().value.startedAt
+            if (now >= startedAt && now - startedAt < windowMillis) break
+            iterator.remove()
+        }
+        if (client !in requests && requests.size >= maxClients) return@synchronized false
+        val window = requests.getOrPut(client) { ClientWindow(now, 0) }
+        if (window.count >= maxRequests) return@synchronized false
+        window.count += 1
+        true
+    }
+}
 
 internal class LoginBindingCoordinator(
     private val clockMillis: () -> Long = System::currentTimeMillis
@@ -165,6 +194,7 @@ fun Route.kbffAuthRoutes(
     )
 ) {
     val loginBindingCoordinator = LoginBindingCoordinator()
+    val loginAdmission = LoginAdmissionController()
     configuration.validate()
     application.monitor.subscribe(ApplicationStopped) {
         oidcService.close()
@@ -172,6 +202,11 @@ fun Route.kbffAuthRoutes(
 
     route(loginPath) {
         get {
+            if (!loginAdmission.allow(call.request.local.remoteHost)) {
+                call.response.headers.append(HttpHeaders.RetryAfter, (LOGIN_ADMISSION_WINDOW_MILLIS / 1_000).toString())
+                call.respond(HttpStatusCode.TooManyRequests, KbffErrorResponse("rate_limited", "Too many login requests"))
+                return@get
+            }
             if (sessionStorage == null || !call.hasServerSideKbffSessionProvider()) {
                 logger.error("Refusing login because server-side KBFF session storage is not configured")
                 call.respondSessionConfigurationError()

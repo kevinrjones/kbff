@@ -1,3 +1,12 @@
+### Login Admission (Revocation Capacity Open)
+
+- **Date:** 2026-12-27 07:51 GMT
+- **What shipped:** Login starts are limited per observed remote address before transaction allocation.
+- **Key decisions:** Use a bounded fixed-window table; keep revocation overflow fail-closed.
+- **Gotchas:** Reverse proxies can cause users to share a limit. Ingress rate limiting and a replacement for the revocation blackout remain open.
+- **Test coverage:** Login route admission, multiple client addresses, capacity, expiry, recovery, and in-memory storage tests.
+- **Complexity:** `lizard` found no threshold violations; no additional refactor was needed.
+
 ### JWKS Availability (Deployment Verification Open)
 
 - **Date:** 2026-12-27 07:49 GMT

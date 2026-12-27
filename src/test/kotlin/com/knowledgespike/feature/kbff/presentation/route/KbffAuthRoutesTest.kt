@@ -51,6 +51,42 @@ import kotlin.time.Duration.Companion.milliseconds
 class KbffAuthRoutesTest {
 
     @Test
+    fun `login admission limits one client without blocking another and recovers`() {
+        val now = AtomicLong(1_000)
+        val admission = LoginAdmissionController(maxRequests = 2, windowMillis = 1_000, maxClients = 2, clockMillis = now::get)
+        assertTrue(admission.allow("client-a"))
+        assertTrue(admission.allow("client-a"))
+        assertFalse(admission.allow("client-a"))
+        assertTrue(admission.allow("client-b"))
+        assertFalse(admission.allow("client-c"))
+        now.addAndGet(1_001)
+        assertTrue(admission.allow("client-a"))
+        assertTrue(admission.allow("client-c"))
+    }
+
+    @Test
+    fun `login rate limit rejects excess starts before provider allocation`() = testApplication {
+        val oidcService = mockk<OidcService>()
+        every { oidcService.generateState() } answers { java.util.UUID.randomUUID().toString() }
+        every { oidcService.generateNonce() } returns "nonce"
+        every { oidcService.generateCodeVerifier() } returns "verifier"
+        every { oidcService.generateCodeChallenge(any()) } returns "challenge"
+        coEvery { oidcService.getAuthorizationUrl(any(), any(), any()) } returns "https://auth.example.com/authorize".right()
+        val storage = InMemoryKbffSessionStorage()
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            routing { kbffAuthRoutes(oidcService, testAuthConfiguration(), sessionStorage = storage) }
+        }
+        val client = createClient { followRedirects = false }
+        repeat(10) { assertEquals(HttpStatusCode.Found, client.get("/bff/login").status) }
+        val limited = client.get("/bff/login")
+        assertEquals(HttpStatusCode.TooManyRequests, limited.status)
+        assertEquals("60", limited.headers[HttpHeaders.RetryAfter])
+        coVerify(exactly = 10) { oidcService.getAuthorizationUrl(any(), any(), any()) }
+    }
+
+    @Test
     fun `logout revocation blocks a pending callback commit`() = runBlocking {
         val coordinator = LoginBindingCoordinator()
         assertTrue(coordinator.register("binding-one"))

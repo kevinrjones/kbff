@@ -200,7 +200,7 @@ Login transaction and browser-generation state is held in memory by each `kbffAu
 
 A login that begins before the browser receives its first browser-generation cookie is not yet linked to that cookie. A concurrent logout may not revoke that login. This race remains open; do not treat the current coordinator as a complete logout guarantee.
 
-The built-in login transaction store holds up to 1,000 transactions for up to five minutes. It returns `503` when full. Apply a rate limit to login starts at the host or ingress, and monitor capacity errors. The library does not enforce a per-client rate limit.
+The built-in login transaction store holds up to 1,000 transactions for up to five minutes. It returns `503` when full. Each route installation also allows 10 login starts per remote address in a fixed 60-second window and tracks at most 10,000 addresses; excess starts return `429`. Behind a reverse proxy, this address can represent the proxy rather than an individual client, so users may share a limit. The limit is process-local and does not replace a trusted ingress rate limit. Monitor capacity and rate-limit errors.
 
 Add only exact origins to `allowedEndpointOrigins`, for example `https://keys.example.net` or `https://login.example.net:8443`. Do not add a path or a wildcard. Keep this list as short as possible.
 
