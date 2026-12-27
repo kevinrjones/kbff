@@ -2,6 +2,7 @@ package com.knowledgespike.feature.kbff.presentation.auth
 
 import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import com.knowledgespike.feature.kbff.domain.model.SecurityConfiguration
 import com.knowledgespike.feature.kbff.domain.util.constantTimeEquals
 import io.ktor.http.*
 import io.ktor.server.application.*
@@ -49,11 +50,21 @@ fun Application.installKbffSecurityHeaders(configuration: KbffConfiguration) {
     }
 }
 
+fun Application.installKbffCsrfProtection(configuration: KbffConfiguration) {
+    intercept(ApplicationCallPipeline.Plugins) {
+        if (call.sessions.get<KbffSession>() != null && !call.verifyCsrfToken(configuration)) {
+            call.respond(HttpStatusCode.Forbidden, "CSRF verification failed")
+            finish()
+        }
+    }
+}
+
 /**
  * Verifies the presence of a custom CSRF header for non-GET requests.
  */
-fun ApplicationCall.verifyCsrfToken(configuration: KbffConfiguration): Boolean {
-    val security = configuration.security
+fun ApplicationCall.verifyCsrfToken(configuration: KbffConfiguration): Boolean = verifyCsrfToken(configuration.security)
+
+internal fun ApplicationCall.verifyCsrfToken(security: SecurityConfiguration): Boolean {
 
     if (!security.enableCsrf) {
         return true

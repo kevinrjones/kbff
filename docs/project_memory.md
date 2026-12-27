@@ -1,3 +1,12 @@
+### Host CSRF Guard (Integration In Progress)
+
+- **Date:** 2026-12-27 07:28 GMT
+- **What shipped:** Added an application-level CSRF guard and a default check in the KBFF authentication provider.
+- **Key decisions:** The guard uses the configured session-bound header; safe methods remain exempt.
+- **Gotchas:** Hosts must install the guard and protect other session types. Another authentication provider can run first, so provider checks alone are not global.
+- **Test coverage:** Host mutations, wrong and correct tokens, direct session routes, provider ordering, proxy, and logout tests.
+- **Complexity:** `lizard` found no threshold violations; no additional refactor was needed.
+
 ### Proxy Content Isolation (Verification In Progress)
 
 - **Date:** 2026-12-27 07:25 GMT

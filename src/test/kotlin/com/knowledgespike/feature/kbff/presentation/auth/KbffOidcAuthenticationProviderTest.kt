@@ -2,7 +2,9 @@ package com.knowledgespike.feature.kbff.presentation.auth
 
 import com.knowledgespike.feature.kbff.data.repository.InMemoryKbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.model.KbffClaim
+import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import com.knowledgespike.feature.kbff.domain.model.SecurityConfiguration
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
@@ -227,6 +229,119 @@ class KbffOidcAuthenticationProviderTest {
 
         assertEquals(HttpStatusCode.OK, response.status)
         assertTrue(response.bodyAsText().contains("Jane Doe:jane@example.com"))
+    }
+
+    @Test
+    fun `authenticated host mutation requires session bound csrf token`() = testApplication {
+        val now = System.currentTimeMillis()
+        val session = KbffSession(
+            sessionId = "csrf-session",
+            accessToken = "access-token",
+            csrfToken = "expected-csrf",
+            expiresAt = now + 60_000,
+            createdAt = now,
+            lastAccessedAt = now
+        )
+        val storage = InMemoryKbffSessionStorage()
+        var mutations = 0
+        application {
+            install(Authentication) { kbffOidc("kbff") }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(session)
+                    call.respond("ok")
+                }
+                authenticate("kbff") {
+                    post("/host-mutation") {
+                        mutations += 1
+                        call.respond("changed")
+                    }
+                }
+            }
+        }
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(';')
+        listOf(null, "wrong-csrf").forEach { token ->
+            val response = client.post("/host-mutation") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                if (token != null) header("X-CSRF", token)
+            }
+            assertEquals(HttpStatusCode.Forbidden, response.status)
+        }
+        val accepted = client.post("/host-mutation") {
+            header(HttpHeaders.Cookie, sessionCookie)
+            header("X-CSRF", "expected-csrf")
+        }
+        assertEquals(HttpStatusCode.OK, accepted.status)
+        assertEquals(1, mutations)
+    }
+
+    @Test
+    fun `csrf failure cannot be bypassed by another authentication provider`() = testApplication {
+        val now = System.currentTimeMillis()
+        val session = KbffSession(
+            sessionId = "csrf-session", accessToken = "access-token", csrfToken = "csrf",
+            expiresAt = now + 60_000, createdAt = now, lastAccessedAt = now
+        )
+        val storage = InMemoryKbffSessionStorage()
+        var mutations = 0
+        val config = KbffConfiguration().apply {
+            security { csrfHeaderName = "X-Custom-CSRF" }
+        }
+        application {
+            install(Authentication) {
+                kbffOidc("kbff") { security = SecurityConfiguration(csrfHeaderName = "X-Custom-CSRF") }
+                basic("other") { validate { UserIdPrincipal(it.name) } }
+            }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            installKbffCsrfProtection(config)
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(session)
+                    call.respond("ok")
+                }
+                post("/host-direct") {
+                    mutations += 1
+                    call.respond("changed")
+                }
+                authenticate("kbff", "other") {
+                    post("/host-mutation") {
+                        mutations += 1
+                        call.respond("changed")
+                    }
+                }
+                authenticate("other", "kbff") {
+                    post("/host-mutation-reversed") {
+                        mutations += 1
+                        call.respond("changed")
+                    }
+                }
+            }
+        }
+        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(';')
+        val response = client.post("/host-mutation") {
+            header(HttpHeaders.Cookie, sessionCookie)
+            basicAuth("user", "password")
+        }
+        assertEquals(HttpStatusCode.Forbidden, response.status)
+        assertEquals(0, mutations)
+        val reversed = client.post("/host-mutation-reversed") {
+            header(HttpHeaders.Cookie, sessionCookie)
+            basicAuth("user", "password")
+        }
+        assertEquals(HttpStatusCode.Forbidden, reversed.status)
+        assertEquals(0, mutations)
+        val direct = client.post("/host-direct") {
+            header(HttpHeaders.Cookie, sessionCookie)
+        }
+        assertEquals(HttpStatusCode.Forbidden, direct.status)
+        val accepted = client.post("/host-mutation-reversed") {
+            header(HttpHeaders.Cookie, sessionCookie)
+            header("X-Custom-CSRF", "csrf")
+            basicAuth("user", "password")
+        }
+        assertEquals(HttpStatusCode.OK, accepted.status)
+        assertEquals(1, mutations)
     }
 
     @Test

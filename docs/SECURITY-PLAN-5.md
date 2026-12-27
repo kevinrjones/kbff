@@ -125,18 +125,21 @@ Browser verification remains open: the browser inspection service was unavailabl
 - [ ] Make CSRF protection explicit and effective for every cookie-authenticated mutation.
 
 #### Affected files
-- [ ] `presentation/auth/KbffSecurity.kt`, host route integration, `README.md`, and security tests.
+- [x] `presentation/auth/KbffSecurity.kt`, `presentation/auth/KbffOidcAuthenticationProvider.kt`, `README.md`, and security tests.
 
 #### Implementation steps
-- [ ] Enforce CSRF for cookie-authenticated unsafe methods through a global mechanism, or provide an equally safe integration that cannot be missed silently.
-- [ ] Clarify the host contract, exemptions, and safe-method assumptions; correct any documentation that implies automatic enforcement where none exists.
+- [ ] Enforce CSRF for cookie-authenticated unsafe methods through a global mechanism, or provide an equally safe integration that cannot be missed silently. An application-level guard is available but hosts must install it explicitly.
+- [x] Clarify the host contract, exemptions, and safe-method assumptions; correct the claim of automatic global enforcement.
 
 #### Test updates
-- [ ] Add a host-defined authenticated mutation and test missing, incorrect, and correct session-bound CSRF tokens.
-- [ ] Verify built-in proxy and logout behavior and confirm that exempt methods do not perform mutations.
+- [x] Add a host-defined authenticated mutation and test missing, incorrect, and correct session-bound CSRF tokens.
+- [x] Verify built-in proxy and logout tests; test the global guard with direct session use and multiple provider orders.
+- [ ] Verify that each host and downstream operation using an exempt method is read-only.
 
 #### Done criteria
 - [ ] Every supported cookie-authenticated mutation is protected under the documented integration.
+
+Open integration issue: `installKbffCsrfProtection` is not automatic and covers only `KbffSession`. Host applications must install it and protect other session types; deployments must verify all unsafe routes and safe-method behavior.
 
 ### Workstream 6: Shared Refresh Coordination (Medium)
 

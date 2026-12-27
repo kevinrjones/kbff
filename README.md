@@ -98,12 +98,13 @@ fun Application.module() {
         }
     }
 
-    // 3. Apply Security Headers
+    // 3. Apply Security Headers and CSRF protection
     installKbffSecurityHeaders(kbffConfig)
+    installKbffCsrfProtection(kbffConfig)
 
     // 4. Configure Authentication Provider
     install(Authentication) {
-        kbffOidc("kbff-auth")
+        kbffOidc("kbff-auth") { security = kbffConfig.security }
     }
 
     // 5. Register BFF and Proxy Routes
@@ -145,7 +146,9 @@ KBFF expires an authenticated session after 30 minutes without activity or 8 hou
 ## Security
 
 ### CSRF Protection
-When enabled, all `POST`, `PUT`, `DELETE`, and `PATCH` requests must include a CSRF header. By default, this header is `X-CSRF`.
+Install `installKbffCsrfProtection(kbffConfig)` after `Sessions` to check unsafe requests that carry a `KbffSession`. Set `security = kbffConfig.security` on `kbffOidc` so the provider uses the same policy. This application-level guard is not installed automatically. It does not protect sessions from other authentication systems. Hosts must protect those routes separately. Do not rely on provider ordering when multiple authentication providers are enabled.
+
+When CSRF protection is enabled, unsafe requests covered by the guard, the KBFF authentication provider, the proxy, or logout must include the session's CSRF header. By default, this header is `X-CSRF`. `GET`, `HEAD`, and `OPTIONS` are exempt and must not change state.
 Send the current `csrfToken` from `/bff/user` in the configured header when calling `POST /bff/logout`. Do not put this token in a URL. GET logout is not supported.
 
 For a browser app that must control navigation after the POST, request JSON and navigate to the returned URL:

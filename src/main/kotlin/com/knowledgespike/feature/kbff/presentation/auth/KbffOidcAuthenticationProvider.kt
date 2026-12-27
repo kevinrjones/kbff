@@ -2,6 +2,7 @@ package com.knowledgespike.feature.kbff.presentation.auth
 
 import com.knowledgespike.feature.kbff.domain.model.KbffClaim
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import com.knowledgespike.feature.kbff.domain.model.SecurityConfiguration
 import com.knowledgespike.feature.kbff.domain.model.isExpired
 import com.knowledgespike.feature.kbff.presentation.route.normalizeReturnUrl
 import io.ktor.http.*
@@ -69,6 +70,7 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
      * The implementation of this function is provided by the `config.validate` property.
      */
     private val validate = config.validate
+    private val security = config.security
 
     /**
      * Configuration class for the `KbffOidcAuthenticationProvider`.
@@ -85,6 +87,7 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
      * @param name The name of the authentication provider.
      */
     class Config internal constructor(name: String?) : AuthenticationProvider.Config(name) {
+        var security: SecurityConfiguration = SecurityConfiguration()
         /**
          * Specifies the path used for login redirection.
          *
@@ -324,6 +327,11 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
                 challengeFunction(context.call)
                 challenge.complete()
             }
+            return
+        }
+
+        if (!context.call.verifyCsrfToken(security)) {
+            context.call.respond(HttpStatusCode.Forbidden, "CSRF verification failed")
             return
         }
 
