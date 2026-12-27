@@ -1,3 +1,12 @@
+### Refresh Authentication Time
+
+- **Date completed:** 2026-12-27 07:42 GMT
+- **What shipped:** Refresh binds `auth_time` to the original session and preserves it when omitted.
+- **Key decisions:** Reject changed, malformed, or unproven replacement times.
+- **Gotchas:** Hosts must define a recent-authentication policy and reject missing times when needed.
+- **Test coverage:** Signed refresh tokens with unchanged, changed, missing, and previously absent authentication times.
+- **Complexity:** `lizard` found no threshold violations; no additional refactor was needed.
+
 ### Refresh Token and Session Binding
 
 - **Date completed:** 2026-12-27 07:40 GMT

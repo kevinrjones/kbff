@@ -287,7 +287,26 @@ class OidcService(
         if (session != null && !sameIdentity(session.claims, claims)) {
             return ValidationError("Refreshed ID token identity did not match the existing session").left()
         }
-        return claims.right()
+        return if (session != null) preserveAuthenticationTime(session.claims, claims) else claims.right()
+    }
+
+    private fun preserveAuthenticationTime(
+        existingClaims: List<KbffClaim>,
+        replacementClaims: List<KbffClaim>
+    ): Either<OidcFlowError, List<KbffClaim>> {
+        val original = existingClaims.filter { it.type == "auth_time" }
+        val replacement = replacementClaims.filter { it.type == "auth_time" }
+        if (original.size > 1 || replacement.size > 1) {
+            return ValidationError("Invalid authentication time claims").left()
+        }
+        val originalTime = original.singleOrNull()?.value?.toLongOrNull()
+        val replacementTime = replacement.singleOrNull()?.value?.toLongOrNull()
+        if ((original.isNotEmpty() && (originalTime == null || originalTime < 0)) ||
+            (replacement.isNotEmpty() && (replacementTime == null || replacementTime != originalTime))
+        ) {
+            return ValidationError("Refreshed ID token authentication time did not match the original session").left()
+        }
+        return (if (original.isNotEmpty() && replacement.isEmpty()) replacementClaims + original else replacementClaims).right()
     }
 
     private suspend fun refreshedUserInfoClaims(

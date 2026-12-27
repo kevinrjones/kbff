@@ -404,6 +404,41 @@ class OidcServiceIdTokenValidationTest {
     }
 
     @Test
+    fun `refresh preserves original authentication time and rejects changed or unproven values`() =
+        withJwksServer { jwksUri, signingKey ->
+            val original = 1_700_000_000L
+            data class Case(val originalTime: Long?, val replacementTime: Long?, val accepted: Boolean)
+            val cases = listOf(
+                Case(original, original, true),
+                Case(original, original + 60, false),
+                Case(original, null, true),
+                Case(null, original, false),
+                Case(null, null, true)
+            )
+            cases.forEach { case ->
+                val replacement = signedIdToken(
+                    signingKey, nonce = null,
+                    authenticationTime = case.replacementTime?.let { Date(it * 1_000) }
+                )
+                val (service, client) = createService(jwksUri, tokenResponse(replacement))
+                val session = loginSession().let { existing ->
+                    existing.copy(claims = existing.claims + listOfNotNull(case.originalTime?.let { KbffClaim("auth_time", it.toString()) }))
+                }
+                try {
+                    val result = runBlocking { service.refreshTokens("previous-refresh-token", session) }
+                    if (case.accepted) {
+                        assertTrue(result is Either.Right, "Expected acceptance for $case")
+                        assertEquals(case.originalTime?.toString(), result.value.claims.singleOrNull { it.type == "auth_time" }?.value)
+                    } else {
+                        assertTrue(result is Either.Left<*>, "Expected rejection for $case")
+                    }
+                } finally {
+                    client.close()
+                }
+            }
+        }
+
+    @Test
     fun `refresh validates replacement ID token and accepts refresh nonce rules`() = withJwksServer { jwksUri, signingKey ->
         val replacement = signedIdToken(signingKey, nonce = null)
         val (service, client) = createService(
@@ -589,7 +624,8 @@ class OidcServiceIdTokenValidationTest {
         nonce: String? = expectedNonce,
         subject: String = "user-123",
         additionalAudiences: List<String> = emptyList(),
-        expiration: Date = Date.from(Instant.now().plusSeconds(3600))
+        expiration: Date = Date.from(Instant.now().plusSeconds(3600)),
+        authenticationTime: Date? = null
     ): String {
         val claims = JWTClaimsSet.Builder()
             .issuer(tokenIssuer)
@@ -599,6 +635,7 @@ class OidcServiceIdTokenValidationTest {
             .expirationTime(expiration)
             .apply {
                 nonce?.let { claim("nonce", it) }
+                authenticationTime?.let { claim("auth_time", it.time / 1_000) }
                 if (additionalAudiences.isNotEmpty()) claim("azp", audience)
             }
             .build()

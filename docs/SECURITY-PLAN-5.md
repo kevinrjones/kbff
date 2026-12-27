@@ -311,20 +311,20 @@ Open implementation issue: JWKS retrieval still blocks on bounded worker complet
 ### Workstream 14: Refresh Authentication Time (Medium, Conditional)
 
 #### Objective
-- [ ] Preserve the original authentication time when refresh responses contain a replacement ID token.
+- [x] Preserve the original authentication time when refresh responses contain a replacement ID token.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt` and signed ID-token validation tests.
+- [x] `domain/service/OidcService.kt`, signed ID-token validation tests, and `README.md`.
 
 #### Implementation steps
-- [ ] Define and enforce the original `auth_time` binding and the policy for missing values, consistent with OIDC Core §12.2.
-- [ ] Document the limits of using ID-token claims for recent-authentication decisions.
+- [x] Reject changed or unproven replacement `auth_time` values; retain the original value when a replacement omits it.
+- [x] Document that hosts must reject missing `auth_time` for recent-authentication decisions and apply their own freshness policy.
 
 #### Test updates
-- [ ] Test signed refresh responses with unchanged, changed, and omitted `auth_time`, including an original token without the claim.
+- [x] Test signed refresh responses with unchanged, changed, and omitted `auth_time`, including an original token without the claim.
 
 #### Done criteria
-- [ ] Refresh cannot silently make an old authentication appear newer under the documented policy.
+- [x] Refresh cannot silently make an old authentication appear newer under the documented policy.
 
 ### Workstream 15: Lower-Priority Hardening and Deployment Checks
 

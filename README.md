@@ -206,6 +206,8 @@ For an existing session, a refresh response must contain a replacement ID token.
 
 For session refresh, `refreshTokens` rejects a token that does not match the stored session token and requires identity claims for the configured issuer and client. These claims must come from the earlier validated login and trusted server-side session storage. Calling `refreshTokens` without a session is a separate token operation; its result must not be attached to a session without identity validation.
 
+When a refreshed ID token omits `auth_time`, KBFF retains the original session value. It rejects a changed value or a new value when the original session had none. Hosts that require recent authentication must reject a missing `auth_time` and apply their own freshness policy.
+
 ### Authenticated Response Caching
 Successful `/bff/user` and proxy responses include `Cache-Control: no-store`. The proxy does not forward upstream cache directives. Configure shared caches to respect this policy; deployment-specific cache behavior still requires verification.
 
