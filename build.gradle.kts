@@ -34,6 +34,7 @@ repositories {
 
 dependencies {
     implementation(platform(libs.netty.bom))
+    implementation(platform(libs.ktor.bom))
 
     implementation(libs.arrow.core)
     implementation(libs.arrow.functions)

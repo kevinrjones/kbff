@@ -20,6 +20,8 @@ For a complete setup and integration walkthrough, see the [KBFF user guide](docs
 
 ## Prerequisites
 
+The build imports the Ktor BOM to align transitive Ktor modules with the version in `gradle/libs.versions.toml`. Scan the consuming application's resolved dependency graph separately before deployment.
+
 - **Java 21** or higher.
 - **Ktor 3.x** or higher.
 - A compatible OpenID Connect (OIDC) Identity Provider (e.g., Keycloak, Auth0, Entra ID).

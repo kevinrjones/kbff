@@ -10,6 +10,13 @@ import kotlin.test.assertTrue
 
 class BuildSecurityPolicyTest {
     @Test
+    fun `ktor modules use the version catalog bom`() {
+        val catalog = Files.readString(Path.of("gradle/libs.versions.toml"))
+        val build = Files.readString(Path.of("build.gradle.kts"))
+        assertTrue(catalog.contains("ktor-bom = { module = \"io.ktor:ktor-bom\", version.ref = \"ktor\" }"))
+        assertTrue(build.contains("implementation(platform(libs.ktor.bom))"))
+    }
+    @Test
     fun `workflow actions are pinned and write permissions are release-only`() {
         val workflow = Files.readString(Path.of(".github/workflows/build.yml"))
 

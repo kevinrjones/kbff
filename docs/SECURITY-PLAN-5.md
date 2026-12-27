@@ -334,6 +334,8 @@ Remaining limitation: cancellation stops the coroutine from waiting, but the blo
 
 Open deployment checks: production header ownership, shared-store delayed writes, deployed cookie attributes, concurrent upload memory, dependency advisories, provider logout revocation, and sensitive query propagation require host-specific evidence. They were not verified in this repository session.
 
+Repository dependency evidence: the Ktor BOM aligns `ktor-server-di-jvm` with Ktor `3.6.3` instead of Koin's requested `3.4.0`. An OSV batch query on `2026-12-27` returned no advisory matches for 128 Maven coordinates extracted from this library's resolved runtime report. This is not a scan of the consuming application's graph or a guarantee that dependencies are vulnerability-free.
+
 #### Objective
 - [ ] Close test gaps and verify deployment-specific security assumptions.
 

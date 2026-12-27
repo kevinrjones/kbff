@@ -1,3 +1,12 @@
+### Runtime Dependency Alignment (Host Scan Open)
+
+- **Date:** 2026-12-27 08:07 GMT
+- **What shipped:** The Ktor BOM aligns transitive modules with the catalog version.
+- **Key decisions:** Keep Ktor and Netty BOM versions in the version catalog.
+- **Gotchas:** The consuming application's dependency graph still requires a separate scan.
+- **Test coverage:** Full Gradle suite and `dependencyInsight`; OSV returned no matches for 128 extracted runtime coordinates.
+- **Complexity:** No application logic changed; no new complexity refactor was needed.
+
 ### Automatic CSRF Guard (Host Integration Open)
 
 - **Date:** 2026-12-27 08:03 GMT
