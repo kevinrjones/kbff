@@ -230,7 +230,7 @@ Standalone `KbffClaim` values are not redacted and should not be logged.
 
 ### Workstream 10: OIDC Transport Trust (Medium, Conditional)
 
-Open integration issue: the injected Ktor engine's certificate and hostname verification policy is not inspectable or enforced by the current service API. `sslCertificatePath` applies to JWKS only. Real private-CA, untrusted-CA, and hostname-mismatch handshake tests remain required for both transports.
+Open integration issue: the injected Ktor engine's certificate and hostname policy is not inspectable or enforced by the service API. `sslCertificatePath` applies to JWKS only. A custom chain-only CIO trust manager accepted a hostname mismatch in a real test; the default CIO policy was not established. Hosts must configure and test their actual engine.
 
 #### Objective
 - [ ] Apply a trusted and consistent TLS policy to all OIDC endpoints.
@@ -239,12 +239,13 @@ Open integration issue: the injected Ktor engine's certificate and hostname veri
 - [ ] `domain/service/OidcService.kt`, `domain/util/SslTrustUtils.kt`, client configuration, and TLS integration tests.
 
 #### Implementation steps
-- [ ] Enforce one trusted TLS policy for discovery, token, PAR, UserInfo, and JWKS requests, or explicitly define and enforce a trusted injected-engine contract.
-- [ ] Document how private CAs, certificate validation, and hostname verification are configured for each transport.
+- [ ] Enforce one trusted TLS policy for discovery, token, PAR, UserInfo, and JWKS requests, or enforce a trusted injected-engine contract. JWKS now enforces certificate and hostname checks, but the injected engine remains host-controlled.
+- [x] Document how private CAs, certificate validation, and hostname verification are configured for each transport.
 
 #### Test updates
-- [ ] Perform real TLS handshakes for trusted private CA, untrusted CA, and hostname mismatch cases on both OIDC client and JWKS paths.
-- [ ] Verify that a custom certificate configuration does not silently leave another transport unprotected.
+- [x] Perform real TLS handshakes for trusted private CA, untrusted CA, and hostname mismatch cases on JWKS and injected CIO discovery paths.
+- [x] Verify that the JWKS certificate configuration does not configure or guarantee the injected engine's hostname policy.
+- [ ] Verify the actual host engine and all deployed endpoint transports.
 
 #### Done criteria
 - [ ] All supported OIDC requests reject untrusted certificates and hostname mismatches under the documented policy.

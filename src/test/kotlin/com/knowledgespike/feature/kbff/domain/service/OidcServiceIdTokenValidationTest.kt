@@ -13,6 +13,8 @@ import com.nimbusds.jose.jwk.gen.RSAKeyGenerator
 import com.nimbusds.jwt.JWTClaimsSet
 import com.nimbusds.jwt.SignedJWT
 import com.sun.net.httpserver.HttpServer
+import com.sun.net.httpserver.HttpsConfigurator
+import com.sun.net.httpserver.HttpsServer
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -32,9 +34,14 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.parallel.Isolated
 import java.io.IOException
 import java.net.URI
 import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.KeyStore
+import java.security.cert.X509Certificate
 import java.time.Instant
 import java.util.Date
 import java.util.concurrent.CountDownLatch
@@ -42,12 +49,70 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.X509TrustManager
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
+@Isolated("Changes JVM-wide HTTPS defaults in TLS regression tests")
 class OidcServiceIdTokenValidationTest {
     private val issuer = "https://auth.example.com"
     private val expectedNonce = "expected-login-nonce"
+
+    @Test
+    fun `JWKS rejects hostname mismatch even with a permissive JVM default verifier`() = withPrivateCaServer { server, caPath, key ->
+        val previous = HttpsURLConnection.getDefaultHostnameVerifier()
+        HttpsURLConnection.setDefaultHostnameVerifier { _, _ -> true }
+        try {
+            val (service, client) = createService(
+                "https://127.0.0.1:${server.address.port}/jwks",
+                tokenResponse(signedIdToken(key)),
+                certificatePath = caPath.toString()
+            )
+            try {
+                val result = runBlocking { service.exchangeCodeForTokens("code", "verifier", loginSession()) }
+                assertTrue(result is Either.Left, "A trusted certificate for another hostname must be rejected")
+            } finally {
+                service.close()
+                client.close()
+            }
+        } finally {
+            HttpsURLConnection.setDefaultHostnameVerifier(previous)
+        }
+    }
+
+    @Test
+    fun `JWKS trusts configured private CA but not an untrusted CA or permissive JVM socket factory`() =
+        withPrivateCaServer { server, caPath, key ->
+            val previous = HttpsURLConnection.getDefaultSSLSocketFactory()
+            val trustAll = object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            }
+            val permissive = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustAll), null) }
+            HttpsURLConnection.setDefaultSSLSocketFactory(permissive.socketFactory)
+            try {
+                listOf(true, false).forEach { trustCa ->
+                    val (service, client) = createService(
+                        "https://localhost:${server.address.port}/jwks",
+                        tokenResponse(signedIdToken(key)),
+                        certificatePath = caPath.toString().takeIf { trustCa }
+                    )
+                    try {
+                        val result = runBlocking { service.exchangeCodeForTokens("code", "verifier", loginSession()) }
+                        assertEquals(trustCa, result is Either.Right, "JWKS private CA trust=$trustCa: $result")
+                    } finally {
+                        service.close()
+                        client.close()
+                    }
+                }
+            } finally {
+                HttpsURLConnection.setDefaultSSLSocketFactory(previous)
+            }
+        }
 
     @Test
     fun `valid signed ID token and nonce establish session`() = withJwksServer { jwksUri, signingKey ->
@@ -756,7 +821,8 @@ class OidcServiceIdTokenValidationTest {
         userInfoBody: String? = null,
         discoveryRedirect: String? = null,
         requestTimeoutMillis: Long = 10_000,
-        tokenBodyProvider: () -> String = { tokenBody }
+        tokenBodyProvider: () -> String = { tokenBody },
+        certificatePath: String? = null
     ): Pair<OidcService, HttpClient> {
         val metadata = """
             {
@@ -802,6 +868,7 @@ class OidcServiceIdTokenValidationTest {
                 postLogoutRedirectUri = "https://app.example.com/logout-callback"
                 allowedEndpointOrigins = listOf(jwksUri.toOrigin())
                 this.requestTimeoutMillis = requestTimeoutMillis
+                sslCertificatePath = certificatePath
             }
         }
         assertEquals(requestTimeoutMillis, configuration.oidc.requestTimeoutMillis)
@@ -917,5 +984,51 @@ class OidcServiceIdTokenValidationTest {
         } finally {
             server.stop(0)
         }
+    }
+}
+
+internal fun <T> withPrivateCaServer(block: (HttpsServer, Path, RSAKey) -> T): T {
+    val directory = Files.createTempDirectory(Files.createDirectories(Path.of("build")), "oidc-tls-")
+    val caStore = directory.resolve("ca.p12")
+    val serverStore = directory.resolve("server.p12")
+    val caCertificate = directory.resolve("ca.pem")
+    val request = directory.resolve("server.csr")
+    val signedCertificate = directory.resolve("server.pem")
+    val password = "test-password"
+    val keytool = Path.of(System.getProperty("java.home"), "bin", "keytool").toString()
+    fun keytool(vararg args: String) {
+        val process = ProcessBuilder(keytool, *args).redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().readText()
+        check(process.waitFor(30, TimeUnit.SECONDS) && process.exitValue() == 0) { "keytool failed: $output" }
+    }
+    try {
+        keytool("-genkeypair", "-alias", "ca", "-dname", "CN=Test CA", "-keyalg", "RSA", "-keysize", "2048", "-ext", "bc=ca:true", "-validity", "2", "-keystore", caStore.toString(), "-storepass", password)
+        keytool("-exportcert", "-rfc", "-alias", "ca", "-keystore", caStore.toString(), "-storepass", password, "-file", caCertificate.toString())
+        keytool("-genkeypair", "-alias", "server", "-dname", "CN=localhost", "-keyalg", "RSA", "-keysize", "2048", "-keystore", serverStore.toString(), "-storepass", password)
+        keytool("-certreq", "-alias", "server", "-keystore", serverStore.toString(), "-storepass", password, "-file", request.toString())
+        keytool("-gencert", "-rfc", "-alias", "ca", "-keystore", caStore.toString(), "-storepass", password, "-infile", request.toString(), "-outfile", signedCertificate.toString(), "-validity", "2", "-ext", "SAN=dns:localhost", "-ext", "EKU=serverAuth")
+        keytool("-importcert", "-noprompt", "-alias", "ca", "-file", caCertificate.toString(), "-keystore", serverStore.toString(), "-storepass", password)
+        keytool("-importcert", "-noprompt", "-alias", "server", "-file", signedCertificate.toString(), "-keystore", serverStore.toString(), "-storepass", password)
+        val keyStore = KeyStore.getInstance("PKCS12").apply {
+            Files.newInputStream(serverStore).use { load(it, password.toCharArray()) }
+        }
+        val keyManagers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
+            init(keyStore, password.toCharArray())
+        }
+        val sslContext = SSLContext.getInstance("TLS").apply { init(keyManagers.keyManagers, null, null) }
+        val key = RSAKeyGenerator(2048).keyID("tls-test-key").generate()
+        val server = HttpsServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            httpsConfigurator = HttpsConfigurator(sslContext)
+            createContext("/jwks") { exchange ->
+                val body = JWKSet(key.toPublicJWK()).toString().toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        return try { block(server, caCertificate, key) } finally { server.stop(0) }
+    } finally {
+        Files.walk(directory).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) }
     }
 }

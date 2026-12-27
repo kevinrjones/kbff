@@ -62,6 +62,20 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.resume
 
+/**
+ * Uses the supplied client's engine for discovery, token, PAR and UserInfo requests. The host
+ * must configure that engine to validate certificate chains and HTTPS hostnames, including any
+ * private CA required by the provider. This service cannot inspect or enforce its TLS settings.
+ * A trust manager that validates only the chain is not sufficient: for example, CIO 3.6.3 with
+ * such a manager accepted an IP-literal hostname mismatch in the local TLS integration test.
+ * Hosts must test their actual engine and every configured endpoint, including IP literals.
+ *
+ * JWKS uses a separate HTTPS transport with JVM default trust anchors plus the certificates in
+ * `oidc.sslCertificatePath`, if set, and requires hostname verification. That path does not
+ * configure the supplied engine; the host must configure the same private CA there separately.
+ * `oidc.sslTrustAll` does not configure either transport. HTTP is allowed only for development
+ * loopback endpoints; production endpoints must use HTTPS.
+ */
 class OidcService(
     httpClient: HttpClient,
     configuration: KbffConfiguration
@@ -75,15 +89,16 @@ class OidcService(
         val body: String
     )
 
-    private val customSslSocketFactory: SSLSocketFactory?
+    private val jwksSslSocketFactory: SSLSocketFactory
 
     init {
         this.configuration.validate()
-        customSslSocketFactory = this.configuration.oidc.sslCertificatePath
+        val customTrustManager = this.configuration.oidc.sslCertificatePath
             ?.takeIf { it.isNotBlank() }
-            ?.let { certPath -> createSslSocketFactory(loadCombinedTrustManager(certPath)) }
+            ?.let(::loadCombinedTrustManager)
+        jwksSslSocketFactory = createSslSocketFactory(customTrustManager)
         if (this.configuration.oidc.sslTrustAll) {
-            logger.warn("sslTrustAll=true is enabled. This should only be used in development/test environments.")
+            logger.warn("sslTrustAll=true does not configure TLS; the injected engine must be configured separately.")
         }
     }
 
@@ -876,8 +891,10 @@ class OidcService(
         val oidc = configuration.oidc
         val connection = url.openConnection() as? HttpURLConnection
             ?: throw IOException("Unsupported JWKS connection type")
-        if (connection is HttpsURLConnection && customSslSocketFactory != null) {
-            connection.sslSocketFactory = customSslSocketFactory
+        if (connection is HttpsURLConnection) {
+            connection.sslSocketFactory = jwksSslSocketFactory
+            // Do not allow a JVM-wide permissive verifier to override a failed hostname check.
+            connection.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> false }
         }
         connection.instanceFollowRedirects = false
         connection.connectTimeout = clampTimeoutMillis(oidc.connectTimeoutMillis)

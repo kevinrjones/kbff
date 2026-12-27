@@ -1,12 +1,15 @@
 package com.knowledgespike.feature.kbff.domain.util
 
 import java.io.File
+import java.net.InetAddress
+import java.net.Socket
 import java.security.KeyStore
 import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
@@ -71,11 +74,32 @@ internal fun loadCombinedTrustManager(certPath: String): X509TrustManager {
     }
 }
 
-internal fun createSslSocketFactory(trustManager: X509TrustManager): SSLSocketFactory {
+internal fun createSslSocketFactory(trustManager: X509TrustManager? = null): SSLSocketFactory {
     val sslContext = SSLContext.getInstance("TLS").apply {
-        init(null, arrayOf(trustManager), null)
+        init(null, trustManager?.let { arrayOf(it) }, null)
     }
-    return sslContext.socketFactory
+    val delegate = sslContext.socketFactory
+    return object : SSLSocketFactory() {
+        override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
+        override fun getSupportedCipherSuites(): Array<String> = delegate.supportedCipherSuites
+
+        private fun Socket.requireHostnameVerification(): Socket = apply {
+            check(this is SSLSocket) { "TLS socket required" }
+            sslParameters = sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+        }
+
+        override fun createSocket(): Socket = delegate.createSocket().requireHostnameVerification()
+        override fun createSocket(host: String, port: Int): Socket =
+            delegate.createSocket(host, port).requireHostnameVerification()
+        override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+            delegate.createSocket(host, port, localHost, localPort).requireHostnameVerification()
+        override fun createSocket(host: InetAddress, port: Int): Socket =
+            delegate.createSocket(host, port).requireHostnameVerification()
+        override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+            delegate.createSocket(address, port, localAddress, localPort).requireHostnameVerification()
+        override fun createSocket(socket: Socket, host: String, port: Int, autoClose: Boolean): Socket =
+            delegate.createSocket(socket, host, port, autoClose).requireHostnameVerification()
+    }
 }
 
 private fun defaultX509TrustManager(): X509TrustManager {

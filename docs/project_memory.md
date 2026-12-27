@@ -1,3 +1,12 @@
+### OIDC Transport Trust (Injected Engine Open)
+
+- **Date:** 2026-12-27 07:59 GMT
+- **What shipped:** JWKS uses explicit certificate and hostname verification that does not inherit permissive JVM-wide HTTPS defaults.
+- **Key decisions:** The host remains responsible for the injected engine's certificate and hostname policy.
+- **Gotchas:** A custom chain-only CIO trust manager accepted a hostname mismatch. Default CIO behavior and the deployed engine remain unverified.
+- **Test coverage:** Real private-CA, untrusted-CA, and hostname-mismatch handshakes for JWKS and injected CIO discovery; full Gradle suite.
+- **Complexity:** `lizard` found no threshold violations; no additional refactor was needed.
+
 ### Shared Refresh Coordination (Open)
 
 - **Date:** 2026-12-27 07:55 GMT

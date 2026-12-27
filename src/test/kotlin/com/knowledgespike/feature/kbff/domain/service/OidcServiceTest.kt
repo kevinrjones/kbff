@@ -6,6 +6,7 @@ import com.knowledgespike.feature.kbff.domain.model.KbffSession
 import com.knowledgespike.feature.kbff.domain.model.OidcClientAuthenticationMethod
 import com.knowledgespike.feature.kbff.domain.model.OidcConfigurationBuilder
 import com.knowledgespike.feature.kbff.domain.model.MetadataUnavailableError
+import com.knowledgespike.feature.kbff.domain.util.loadCombinedTrustManager
 import arrow.core.Either
 import io.ktor.client.*
 import io.ktor.client.engine.cio.CIO
@@ -26,12 +27,105 @@ import strikt.assertions.hasLength
 import com.sun.net.httpserver.HttpServer
 import java.io.IOException
 import java.net.InetSocketAddress
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.X509TrustManager
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class OidcServiceTest {
+
+    @Test
+    fun `injected CIO engine requires explicit hostname checks as well as CA trust`() =
+        withPrivateCaServer { server, caPath, _ ->
+            server.createContext("/.well-known/openid-configuration") { exchange ->
+                val authority = "https://${exchange.requestHeaders.getFirst("Host")}"
+                val body = """
+                    {
+                      "issuer": "$authority",
+                      "authorization_endpoint": "$authority/authorize",
+                      "token_endpoint": "$authority/token",
+                      "jwks_uri": "$authority/jwks",
+                      "response_types_supported": ["code"],
+                      "subject_types_supported": ["public"],
+                      "id_token_signing_alg_values_supported": ["RS256"]
+                    }
+                """.trimIndent().toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+            listOf(
+                Triple("localhost", true, true),
+                Triple("localhost", false, false),
+                Triple("127.0.0.1", true, false)
+            ).forEach { (host, trustCa, expectedSuccess) ->
+                val client = HttpClient(CIO) {
+                    engine {
+                        https {
+                            if (trustCa) {
+                                val delegate = loadCombinedTrustManager(caPath.toString())
+                                // This exact-SAN check is limited to the fixed hosts in this test fixture.
+                                trustManager = object : X509TrustManager {
+                                    override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) =
+                                        delegate.checkClientTrusted(chain, authType)
+                                    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                                        delegate.checkServerTrusted(chain, authType)
+                                        val expectedType = if (host == "127.0.0.1") 7 else 2
+                                        if (chain?.firstOrNull()?.subjectAlternativeNames?.none {
+                                                it[0] == expectedType && it[1] == host
+                                            } != false
+                                        ) throw CertificateException("Certificate does not match $host")
+                                    }
+                                    override fun getAcceptedIssuers(): Array<X509Certificate> = delegate.acceptedIssuers
+                                }
+                            }
+                        }
+                    }
+                }
+                val configuration = KbffConfiguration().apply {
+                    oidc {
+                        authority = "https://$host:${server.address.port}"
+                        clientId = "test-client"
+                        clientSecret = "test-secret"
+                        redirectUri = "https://app.example.com/callback"
+                        sslCertificatePath = caPath.toString()
+                        requestTimeoutMillis = 1_500
+                    }
+                }
+                val service = OidcService(client, configuration)
+                try {
+                    val result = runBlocking { service.getAuthorizationUrl("state", "nonce", "challenge") }
+                    assertEquals(expectedSuccess, result is Either.Right, "host=$host engine trusts CA=$trustCa: $result")
+                } finally {
+                    service.close()
+                    client.close()
+                }
+            }
+
+            val chainOnlyClient = HttpClient(CIO) {
+                engine { https { trustManager = loadCombinedTrustManager(caPath.toString()) } }
+            }
+            val configuration = KbffConfiguration().apply {
+                oidc {
+                    authority = "https://127.0.0.1:${server.address.port}"
+                    clientId = "test-client"
+                    clientSecret = "test-secret"
+                    redirectUri = "https://app.example.com/callback"
+                    sslCertificatePath = caPath.toString()
+                }
+            }
+            val service = OidcService(chainOnlyClient, configuration)
+            try {
+                val result = runBlocking { service.getAuthorizationUrl("state", "nonce", "challenge") }
+                assertTrue(result is Either.Right, "CIO chain-only configuration unexpectedly rejected the IP mismatch")
+            } finally {
+                service.close()
+                chainOnlyClient.close()
+            }
+        }
 
     private val metadataResponse = """
         {
