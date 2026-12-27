@@ -381,17 +381,17 @@ Repository dependency evidence: the Ktor BOM aligns `ktor-server-di-jvm` with Kt
 ### Traceability Matrix
 
 - [ ] Review findings 1–2 → Workstream 1 → pending and delayed callbacks cannot survive logout.
-- [ ] Review finding 3 → Workstream 2 → authorization claim freshness after refresh.
-- [ ] Review finding 4 → Workstream 3 → redirect confinement and unsafe-method behavior.
+- [x] Review finding 3 → Workstream 2 → reauthentication when a refresh omits the replacement ID token, subject to provider claim freshness.
+- [x] Review finding 4 → Workstream 3 → redirect confinement and unsafe-method behavior.
 - [ ] Review finding 5 → Workstream 4 → untrusted content isolation and browser verification.
 - [ ] Review finding 6 → Workstream 5 → CSRF protection for host-defined mutations.
 - [ ] Review finding 7 → Workstream 6 → shared refresh coordination and conditional writes.
 - [ ] Review finding 8 → Workstream 7 → login and revocation capacity under load.
-- [ ] Review finding 9 → Workstream 8 → redacted credential-bearing objects.
-- [ ] Review finding 10 → Workstream 9 → provider configuration and metadata consistency.
+- [x] Review finding 9 → Workstream 8 → redacted credential-bearing objects.
+- [x] Review finding 10 → Workstream 9 → provider configuration and metadata consistency.
 - [ ] Review finding 11 → Workstream 10 → consistent OIDC TLS trust.
 - [ ] Review finding 12 → Workstream 11 → bounded, cancellable JWKS retrieval.
-- [ ] Review finding 13 → Workstream 12 → configured query collision rejection.
-- [ ] Review finding 14 → Workstream 13 → refresh token and session identity binding.
-- [ ] Review finding 15 → Workstream 14 → original authentication-time validation.
+- [x] Review finding 13 → Workstream 12 → configured query collision rejection, subject to upstream normalization.
+- [x] Review finding 14 → Workstream 13 → refresh token and session identity binding.
+- [x] Review finding 15 → Workstream 14 → original authentication-time validation.
 - [ ] Lower-priority and deployment checks → Workstream 15 → headers, store, cookies, resource budgets, test fixture, and dependencies.

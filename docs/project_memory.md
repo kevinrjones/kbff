@@ -1,3 +1,10 @@
+### Security Plan Verification (Incomplete)
+
+- **Date:** 2026-12-27 08:34 GMT
+- **Result:** The full Gradle suite ran 225 tests; two new logout-during-refresh tests failed.
+- **Open work:** Shared refresh integration, revocation capacity, deployment TLS and browser checks, host CSRF and headers, and production-store verification remain incomplete.
+- **Decision:** Keep the failing regressions visible and do not claim the release gate is complete.
+
 ### JWKS Same-Key-ID Rotation (Deployment Verification Open)
 
 - **Date:** 2026-12-27 08:31 GMT

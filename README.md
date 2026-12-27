@@ -179,7 +179,7 @@ Proxy endpoints allow `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and `OPTI
 
 The proxy checks the HTTP method. It does not check the user's role or permission for each downstream resource. The downstream service must enforce resource authorization.
 
-Proxy request bodies are limited to 1 MiB by default with `proxy { maxRequestBytes = ... }`. Oversized fixed-length and streamed bodies are rejected with `413`; accepted bodies are buffered up to this limit before they are forwarded. Account for the configured limit multiplied by `maxConcurrentRequests` when sizing memory.
+Proxy request bodies are limited to 1 MiB by default with `proxy { maxRequestBytes = ... }`. Oversized fixed-length and streamed bodies are rejected with `413`; accepted bodies are buffered before forwarding. Budget for at least two full body copies per concurrent upload, plus buffer growth and other heap use. At the defaults, two copies alone can use about 200 MiB. Set both limits from the host's heap budget and load-test them.
 
 Refresh result coordination is local to one route installation. A shared session store or session affinity alone does not provide atomic refresh and conditional session writes across instances or rebalancing. The library does not supply a distributed refresh coordinator. Do not rely on it for rotating refresh tokens in a multi-instance deployment until the host provides and verifies shared atomic refresh, revocation, and stale-write protection for all session mutations.
 
