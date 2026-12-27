@@ -7,6 +7,7 @@ import com.knowledgespike.feature.kbff.domain.repository.KbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.service.OidcService
 import com.knowledgespike.feature.kbff.domain.util.constantTimeEquals
 import com.knowledgespike.feature.kbff.presentation.auth.verifyCsrfToken
+import com.knowledgespike.feature.kbff.presentation.auth.installKbffCsrfProtection
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.request.*
@@ -237,6 +238,7 @@ fun Route.kbffAuthRoutes(
     val loginBindingCoordinator = LoginBindingCoordinator()
     val loginAdmission = LoginAdmissionController()
     configuration.validate()
+    application.installKbffCsrfProtection(configuration)
     application.monitor.subscribe(ApplicationStopped) {
         oidcService.close()
     }

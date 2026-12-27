@@ -1,3 +1,12 @@
+### Automatic CSRF Guard (Host Integration Open)
+
+- **Date:** 2026-12-27 08:03 GMT
+- **What shipped:** `kbffAuthRoutes` installs the application-level session CSRF guard and rejects conflicting guard configuration.
+- **Key decisions:** Explicit repeated installation with the same settings is idempotent; rejected responses retain `no-store`.
+- **Gotchas:** Provider-only integrations and other session types still require host protection. Hosts must verify safe methods are read-only.
+- **Test coverage:** Automatic installation, missing and valid tokens, conflicting settings, logout, authentication, and proxy tests.
+- **Complexity:** `lizard` found no threshold violations; no additional refactor was needed.
+
 ### OIDC Transport Trust (Injected Engine Open)
 
 - **Date:** 2026-12-27 07:59 GMT

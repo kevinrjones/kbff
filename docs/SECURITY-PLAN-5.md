@@ -131,22 +131,23 @@ Browser verification remains open: the browser inspection service was unavailabl
 - [x] `presentation/auth/KbffSecurity.kt`, `presentation/auth/KbffOidcAuthenticationProvider.kt`, `README.md`, and security tests.
 
 #### Implementation steps
-- [ ] Enforce CSRF for cookie-authenticated unsafe methods through a global mechanism, or provide an equally safe integration that cannot be missed silently. An application-level guard is available but hosts must install it explicitly.
+- [ ] Enforce CSRF for every supported cookie-authenticated unsafe method. `kbffAuthRoutes` now installs the guard automatically, but provider-only and other session integrations still need explicit host configuration.
 - [x] Clarify the host contract, exemptions, and safe-method assumptions; correct the claim of automatic global enforcement.
 
 #### Test updates
 - [x] Add a host-defined authenticated mutation and test missing, incorrect, and correct session-bound CSRF tokens.
 - [x] Verify built-in proxy and logout tests; test the global guard with direct session use and multiple provider orders.
+- [x] Test automatic guard installation, repeated installation, and rejection of conflicting settings.
 - [ ] Verify that each host and downstream operation using an exempt method is read-only.
 
 #### Done criteria
 - [ ] Every supported cookie-authenticated mutation is protected under the documented integration.
 
-Open integration issue: `installKbffCsrfProtection` is not automatic and covers only `KbffSession`. Host applications must install it and protect other session types; deployments must verify all unsafe routes and safe-method behavior.
+Open integration issue: the guard covers only `KbffSession` and is automatic only when `kbffAuthRoutes` is installed. Provider-only hosts must install it, protect other session types, and verify all unsafe routes and safe-method behavior.
 
 ### Workstream 6: Shared Refresh Coordination (Medium)
 
-Open design issue: `kbffProxyRoutes` does not receive a session-storage adapter, and `KbffSessionStorage` has no shared refresh transaction or versioned conditional update. Ktor can persist a stale call-local session after a route returns, so adding a distributed refresh lock alone would not satisfy this workstream. A production storage adapter and atomic update/revocation contract across all session writes are required before shared-store support can be claimed. Affinity alone is not sufficient across rebalancing or restart.
+Open design issue: `kbffProxyRoutes` does not receive a session-storage adapter, and `KbffSessionStorage` has no shared refresh transaction or versioned conditional update. Ktor persists call-local session snapshots without an expected version. A production adapter must enforce linearizable refresh claims, conditional writes and revocation across every Ktor and host session mutation. An uncertain refresh outcome must not retry the same rotating token. Affinity alone is not sufficient across rebalancing or restart. The in-memory store's finite tombstones do not block arbitrarily delayed writes after expiry.
 
 #### Objective
 - [ ] Prevent concurrent instances from reusing rotating refresh tokens or overwriting newer session state.

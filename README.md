@@ -130,7 +130,7 @@ In production, use the `__Host-BFF_SESSION` cookie name with `Secure`, `Path=/`,
 
 Login state, nonce, and PKCE verifier are stored separately from the user's session. The login flow uses an opaque, HTTP-only `KBFF_LOGIN_BINDING` cookie and an HTTP-only browser-generation cookie (the production names have the `__Host-` prefix). A production `KbffSessionStorage` must implement `consume` as an atomic read-and-delete operation across application instances. Stores without atomic consumption reject login callbacks.
 
-The in-memory store holds up to 2,000 sessions, with a 32 KiB limit for each serialized session. It removes idle sessions after 30 minutes and all sessions after 8 hours. When it reaches capacity, it rejects new sessions until expired records are removed.
+The in-memory store holds up to 2,000 sessions, with a 32 KiB limit for each serialized session. It removes idle sessions after 30 minutes and all sessions after 8 hours. When it reaches capacity, it rejects new sessions until expired records are removed. Revocation tombstones have finite retention and do not prevent an arbitrarily delayed write from recreating an ID after expiry.
 
 KBFF expires an authenticated session after 30 minutes without activity or 8 hours from login. It rejects missing or expired access-token expiry values. The proxy refreshes a token when it expires within 10 seconds; if refresh fails, the local session is cleared and the request is not sent upstream. Logout and refresh failure invalidate the local KBFF session, but do not call an OIDC provider's token-revocation endpoint. An already-issued access token may remain usable at an upstream until it expires or the provider revokes it.
 
@@ -146,7 +146,7 @@ KBFF expires an authenticated session after 30 minutes without activity or 8 hou
 ## Security
 
 ### CSRF Protection
-Install `installKbffCsrfProtection(kbffConfig)` after `Sessions` to check unsafe requests that carry a `KbffSession`. Set `security = kbffConfig.security` on `kbffOidc` so the provider uses the same policy. This application-level guard is not installed automatically. It does not protect sessions from other authentication systems. Hosts must protect those routes separately. Do not rely on provider ordering when multiple authentication providers are enabled.
+`kbffAuthRoutes` installs the application-level CSRF guard for unsafe requests that carry a `KbffSession`. If you use the authentication provider without those routes, install `installKbffCsrfProtection(kbffConfig)` after `Sessions`. Explicit installation is also safe with `kbffAuthRoutes`; conflicting security settings are rejected. Set `security = kbffConfig.security` on `kbffOidc` so the provider uses the same policy. The guard does not protect sessions from other authentication systems. Hosts must protect those routes separately. Do not rely on provider ordering when multiple authentication providers are enabled.
 
 When CSRF protection is enabled, unsafe requests covered by the guard, the KBFF authentication provider, the proxy, or logout must include the session's CSRF header. By default, this header is `X-CSRF`. `GET`, `HEAD`, and `OPTIONS` are exempt and must not change state.
 Send the current `csrfToken` from `/bff/user` in the configured header when calling `POST /bff/logout`. Do not put this token in a URL. GET logout is not supported.

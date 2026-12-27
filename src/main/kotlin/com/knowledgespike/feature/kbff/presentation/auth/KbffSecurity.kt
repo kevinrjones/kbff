@@ -10,9 +10,11 @@ import io.ktor.server.plugins.hsts.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.sessions.*
+import io.ktor.util.AttributeKey
 import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("com.knowledgespike.feature.kbff.presentation.auth.KbffSecurity")
+private val CSRF_CONFIGURATION = AttributeKey<SecurityConfiguration>("KbffCsrfConfiguration")
 
 /**
  * Installs recommended security headers based on the provided configuration.
@@ -51,8 +53,27 @@ fun Application.installKbffSecurityHeaders(configuration: KbffConfiguration) {
 }
 
 fun Application.installKbffCsrfProtection(configuration: KbffConfiguration) {
+    val security = configuration.security
+    synchronized(attributes) {
+        val existing = attributes.getOrNull(CSRF_CONFIGURATION)
+        require(existing == null || existing == security) { "Conflicting KBFF CSRF configurations" }
+        if (existing != null) return
+        attributes.put(CSRF_CONFIGURATION, security)
+    }
     intercept(ApplicationCallPipeline.Plugins) {
-        if (call.sessions.get<KbffSession>() != null && !call.verifyCsrfToken(configuration)) {
+        if (this@installKbffCsrfProtection.pluginOrNull(Sessions) == null) return@intercept
+        val session = try {
+            call.sessions.get<KbffSession>()
+        } catch (_: IllegalStateException) {
+            if (security.enableCsrf && call.request.httpMethod !in setOf(HttpMethod.Get, HttpMethod.Head, HttpMethod.Options)) {
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                call.respond(HttpStatusCode.Forbidden, "CSRF verification failed")
+                finish()
+            }
+            return@intercept
+        }
+        if (session != null && !call.verifyCsrfToken(security)) {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
             call.respond(HttpStatusCode.Forbidden, "CSRF verification failed")
             finish()
         }

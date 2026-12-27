@@ -9,6 +9,7 @@ import com.knowledgespike.feature.kbff.domain.model.KbffSession
 import com.knowledgespike.feature.kbff.domain.model.MetadataUnavailableError
 import com.knowledgespike.feature.kbff.domain.model.ValidationError
 import com.knowledgespike.feature.kbff.domain.service.OidcService
+import com.knowledgespike.feature.kbff.presentation.auth.installKbffCsrfProtection
 import io.ktor.client.call.*
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
@@ -44,6 +45,7 @@ import strikt.assertions.isNotNull
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
@@ -84,6 +86,54 @@ class KbffAuthRoutesTest {
         assertEquals(HttpStatusCode.TooManyRequests, limited.status)
         assertEquals("60", limited.headers[HttpHeaders.RetryAfter])
         coVerify(exactly = 10) { oidcService.getAuthorizationUrl(any(), any(), any()) }
+    }
+
+    @Test
+    fun `auth route installation protects host mutations without an extra csrf installation`() = testApplication {
+        val now = System.currentTimeMillis()
+        val session = KbffSession(
+            sessionId = "csrf-session", accessToken = "access", csrfToken = "csrf",
+            expiresAt = now + 60_000, createdAt = now, lastAccessedAt = now
+        )
+        val storage = InMemoryKbffSessionStorage()
+        var mutations = 0
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(session)
+                    call.respond("ok")
+                }
+                post("/host-mutation") {
+                    mutations += 1
+                    call.respond("changed")
+                }
+                kbffAuthRoutes(mockk<OidcService>(), testAuthConfiguration(), sessionStorage = storage)
+            }
+        }
+        val cookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(';')
+        val missing = client.post("/host-mutation") { header(HttpHeaders.Cookie, cookie) }
+        assertEquals(HttpStatusCode.Forbidden, missing.status)
+        val valid = client.post("/host-mutation") {
+            header(HttpHeaders.Cookie, cookie)
+            header("X-CSRF", "csrf")
+        }
+        assertEquals(HttpStatusCode.OK, valid.status)
+        assertEquals(1, mutations)
+    }
+
+    @Test
+    fun `csrf guard installation is idempotent and rejects conflicting settings`() = testApplication {
+        val config = testAuthConfiguration()
+        val conflicting = testAuthConfiguration().apply { security { csrfHeaderName = "X-Other-CSRF" } }
+        application {
+            installKbffCsrfProtection(config)
+            installKbffCsrfProtection(config)
+            assertFailsWith<IllegalArgumentException> { installKbffCsrfProtection(conflicting) }
+            routing { get("/health") { call.respond("ok") } }
+        }
+        assertEquals(HttpStatusCode.OK, client.get("/health").status)
     }
 
     @Test
