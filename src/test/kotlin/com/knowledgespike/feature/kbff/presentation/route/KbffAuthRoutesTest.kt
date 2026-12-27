@@ -178,6 +178,26 @@ class KbffAuthRoutesTest {
     }
 
     @Test
+    fun `parent revocation rejects late registrations and revokes committed sessions`() = runBlocking {
+        val coordinator = LoginBindingCoordinator()
+        assertTrue(coordinator.register("binding", "browser", "parent"))
+        assertTrue(coordinator.commit("binding", "new-session") {})
+        assertEquals(setOf("new-session"), coordinator.revokeParent("parent"))
+        assertFalse(coordinator.register("late-binding", "late-browser", "parent"))
+    }
+
+    @Test
+    fun `parent revocation capacity overflow rejects new parent registrations until expiry`() = runBlocking {
+        val now = AtomicLong(1_000)
+        val coordinator = LoginBindingCoordinator(now::get, maxBrowserGenerations = 1)
+        assertTrue(coordinator.register("binding", "browser", "parent"))
+        assertEquals(emptySet(), coordinator.revokeParent("untracked-parent"))
+        assertFalse(coordinator.register("late-binding", "browser", "parent"))
+        now.addAndGet(KbffSession.ABSOLUTE_TIMEOUT_MILLIS + LOGIN_TRANSACTION_TTL_MILLIS + 1)
+        assertTrue(coordinator.register("new-binding", "new-browser", "new-parent"))
+    }
+
+    @Test
     fun `logout after a second login blocks an older callback still exchanging tokens`() = testApplication {
         val oidcService = mockk<OidcService>()
         val states = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -262,6 +282,70 @@ class KbffAuthRoutesTest {
                 header(HttpHeaders.Cookie, sessionCookie)
             }
             assertEquals(HttpStatusCode.Unauthorized, userAfterLogout.status)
+        }
+    }
+
+    @Test
+    fun `logout revokes a pending first browser generation before its cookie arrives`() = testApplication {
+        val now = System.currentTimeMillis()
+        val existing = KbffSession(
+            sessionId = "existing", accessToken = "existing-access", csrfToken = "existing-csrf",
+            expiresAt = now + 60_000, createdAt = now, lastAccessedAt = now
+        )
+        val exchangeStarted = CompletableDeferred<Unit>()
+        val releaseExchange = CompletableDeferred<Unit>()
+        val state = java.util.concurrent.atomic.AtomicReference<String>()
+        val oidcService = mockk<OidcService>()
+        every { oidcService.generateState() } answers { java.util.UUID.randomUUID().toString() }
+        every { oidcService.generateNonce() } returns "nonce"
+        every { oidcService.generateCodeVerifier() } returns "verifier"
+        every { oidcService.generateCodeChallenge(any()) } returns "challenge"
+        coEvery { oidcService.getAuthorizationUrl(any(), any(), any()) } answers {
+            state.set(firstArg())
+            "https://auth.example.com/authorize".right()
+        }
+        coEvery { oidcService.exchangeCodeForTokens(any(), any(), any()) } coAnswers {
+            exchangeStarted.complete(Unit)
+            releaseExchange.await()
+            KbffSession(
+                sessionId = "new", accessToken = "new-access", expiresAt = System.currentTimeMillis() + 60_000,
+                claims = listOf(KbffClaim("sub", "user-123"))
+            ).right()
+        }
+        coEvery { oidcService.getUserInfoClaims(any(), any()) } returns emptyList<KbffClaim>().right()
+        coEvery { oidcService.getLogoutUrl(any()) } returns null.right()
+        every { oidcService.close() } returns Unit
+        val storage = InMemoryKbffSessionStorage()
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(existing)
+                    call.respond("ok")
+                }
+                kbffAuthRoutes(oidcService, testAuthConfiguration(), sessionStorage = storage)
+            }
+        }
+        val client = createClient { followRedirects = false }
+        val originalCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(';')
+        val login = client.get("/bff/login") { header(HttpHeaders.Cookie, originalCookie) }
+        assertEquals(HttpStatusCode.Found, login.status)
+        val newCookies = cookieHeader(login)
+        coroutineScope {
+            val callback = async {
+                client.get("/signin-oidc?code=code-a&state=${state.get()}") {
+                    header(HttpHeaders.Cookie, "$originalCookie; $newCookies")
+                }
+            }
+            exchangeStarted.await()
+            val logout = client.post("/bff/logout") {
+                header(HttpHeaders.Cookie, originalCookie)
+                header("X-CSRF", "existing-csrf")
+            }
+            assertEquals(HttpStatusCode.Found, logout.status)
+            releaseExchange.complete(Unit)
+            assertEquals(HttpStatusCode.BadRequest, callback.await().status)
         }
     }
 

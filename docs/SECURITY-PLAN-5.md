@@ -39,14 +39,15 @@ Dependencies:
 - [x] `presentation/route/KbffAuthRoutes.kt`, session and login transaction storage, auth route tests, and `README.md`.
 
 #### Implementation steps
-- [ ] Associate all outstanding login transactions with a revocable browser generation; validate it when a callback commits. A first login response may not yet have delivered the browser-generation cookie when logout occurs.
-- [ ] Make logout invalidate earlier pending transactions and sessions created by callbacks whose responses are still in flight, including that first-cookie race.
+- [x] Associate login transactions with a browser generation and, when present, the existing transport session; validate revocation when a callback commits.
+- [x] Make logout invalidate earlier pending transactions and sessions created by callbacks whose responses are still in flight, including the tested first-cookie race.
 - [x] Replace the 30-second callback-to-session association with a browser-generation association retained through the maximum session lifetime.
 - [x] Document the supported single-installation/session-affinity behavior and the lack of cross-instance or restart-safe coordination.
 
 #### Test updates
 - [x] Pause callback A during token exchange, start login B, log out, then release A; confirm no new session can authenticate.
 - [x] Advance beyond the previous 30-second retention period and verify the committed session remains included in browser-generation revocation; verify concurrent commit/revocation ordering.
+- [x] Pause a callback, log out with the existing session but without the new browser cookie, and verify that the callback is rejected. Test parent-capacity overflow and expiry.
 - [ ] Test a real delayed HTTP response, revocation failures, and cross-instance behavior; cross-instance and restart-safe deployments are not supported by this in-memory coordinator.
 
 #### Done criteria
@@ -54,7 +55,7 @@ Dependencies:
 
 Open deployment issue: production deployments that route one browser across multiple application instances, or require revocation state to survive a process restart, need a durable shared coordinator before this workstream is considered release-ready.
 
-Open race: logout cannot identify a first pending login if its browser-generation cookie has not yet reached the browser. The existing regression covers the case where that cookie has already been received, not this ordering.
+The first-cookie ordering is covered for logins carrying the existing transport session. Real delayed HTTP response delivery, revocation failures, and durable cross-instance coordination remain unverified.
 
 ### Workstream 2: Authorization Claim Freshness (High, Conditional)
 

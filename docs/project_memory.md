@@ -1,3 +1,12 @@
+### Login Parent-Session Revocation (Shared Coordination Open)
+
+- **Date:** 2026-12-27 07:55 GMT
+- **What shipped:** Pending login generations link to the existing transport session and are revoked by logout even without the new browser cookie.
+- **Key decisions:** Parent tracking is bounded and fails closed on overflow.
+- **Gotchas:** Coordination remains process-local and does not survive restart; revocation failures and real delayed response delivery need verification.
+- **Test coverage:** Delayed-cookie logout race, committed session revocation, late registration, parent overflow, expiry, and auth routes.
+- **Complexity:** `lizard` found no threshold violations; no additional refactor was needed.
+
 ### Login Admission (Revocation Capacity Open)
 
 - **Date:** 2026-12-27 07:51 GMT
