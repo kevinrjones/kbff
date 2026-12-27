@@ -339,7 +339,7 @@ class OidcServiceIdTokenValidationTest {
     }
 
     @Test
-    fun `refresh without replacement ID or refresh token preserves stored identity`() = withJwksServer { jwksUri, _ ->
+    fun `refresh without replacement ID token rejects stale identity claims`() = withJwksServer { jwksUri, _ ->
         val (service, client) = createService(
             jwksUri,
             tokenResponse(idToken = null, refreshToken = null),
@@ -349,19 +349,17 @@ class OidcServiceIdTokenValidationTest {
             accessToken = "old-access-token",
             idToken = "previous-id-token",
             refreshToken = "previous-refresh-token",
-            claims = listOf(KbffClaim("sub", "user-123"))
+            claims = listOf(
+                KbffClaim("sub", "user-123"),
+                KbffClaim("roles", "admin")
+            )
         )
         try {
             val result = runBlocking {
                 service.refreshTokens("previous-refresh-token", previousSession)
             }
 
-            assertTrue(result is Either.Right)
-            val refreshedSession = result.value
-            assertEquals("access-token", refreshedSession.accessToken)
-            assertEquals("previous-id-token", refreshedSession.idToken)
-            assertEquals("previous-refresh-token", refreshedSession.refreshToken)
-            assertEquals(previousSession.claims, refreshedSession.claims)
+            assertTrue(result is Either.Left<*>, "A response without a replacement ID token must require reauthentication")
         } finally {
             client.close()
         }
@@ -375,17 +373,49 @@ class OidcServiceIdTokenValidationTest {
             tokenResponse(replacement),
             userInfoBody = """{"sub":"user-123","roles":["user"]}"""
         )
+        val previousSession = loginSession().copy(
+            userInfoClaims = listOf(
+                KbffClaim("sub", "user-123"),
+                KbffClaim("roles", "admin")
+            )
+        )
         try {
             val result = runBlocking {
-                service.refreshTokens("previous-refresh-token", loginSession())
+                service.refreshTokens("previous-refresh-token", previousSession)
             }
 
             assertTrue(result is Either.Right)
             assertEquals(replacement, result.value.idToken)
+            assertEquals(
+                listOf(KbffClaim("sub", "user-123"), KbffClaim("roles", "user")),
+                result.value.userInfoClaims
+            )
         } finally {
             client.close()
         }
     }
+
+    @Test
+    fun `refresh rejects unavailable UserInfo instead of retaining old authorization claims`() =
+        withJwksServer { jwksUri, signingKey ->
+            val replacement = signedIdToken(signingKey, nonce = null)
+            val (service, client) = createService(jwksUri, tokenResponse(replacement))
+            val previousSession = loginSession().copy(
+                userInfoClaims = listOf(
+                    KbffClaim("sub", "user-123"),
+                    KbffClaim("roles", "admin")
+                )
+            )
+            try {
+                val result = runBlocking {
+                    service.refreshTokens("previous-refresh-token", previousSession)
+                }
+
+                assertTrue(result is Either.Left<*>)
+            } finally {
+                client.close()
+            }
+        }
 
     @Test
     fun `refresh rejects invalid replacement ID token`() = withJwksServer { jwksUri, signingKey ->

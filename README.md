@@ -195,7 +195,7 @@ Add only exact origins to `allowedEndpointOrigins`, for example `https://keys.ex
 
 The default client authentication method is `CLIENT_SECRET_BASIC`. Set `clientAuthenticationMethod` to `CLIENT_SECRET_POST` if the provider requires a form secret. Set it to `NONE` only for a public client with no client secret. KBFF does not change the configured method after an authentication error.
 
-An ID token is optional in a refresh response. If the provider returns one, KBFF validates it and requires the same issuer, subject, and audience set as the existing session. If the provider omits it, KBFF keeps the session's current ID token and claims. KBFF also keeps the current refresh token when the provider does not return a replacement. UserInfo claims are accepted only when their `sub` matches the validated ID token.
+For an existing session, a refresh response must contain a replacement ID token. KBFF validates it and requires the same issuer, subject, and audience set as the existing session. A missing ID token makes refresh fail and requires reauthentication; KBFF does not reuse possibly stale identity or authorization claims. The current refresh token is retained when the provider does not return a replacement. UserInfo claims are accepted only when their `sub` matches the validated ID token.
 
 ### Authenticated Response Caching
 Successful `/bff/user` and proxy responses include `Cache-Control: no-store`. The proxy does not forward upstream cache directives. Configure shared caches to respect this policy; deployment-specific cache behavior still requires verification.

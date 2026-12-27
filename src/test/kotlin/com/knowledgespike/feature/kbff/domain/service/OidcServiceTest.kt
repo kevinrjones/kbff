@@ -227,7 +227,7 @@ class OidcServiceTest {
     }
 
     @Test
-    fun `refresh replaces stale UserInfo roles after validating the subject`() = runBlocking {
+    fun `refresh without replacement ID token rejects stale UserInfo roles`() = runBlocking {
         val mockEngine = MockEngine { request ->
             when (request.url.encodedPath) {
                 "/.well-known/openid-configuration" -> respond(
@@ -263,16 +263,11 @@ class OidcServiceTest {
             userInfoClaims = listOf(KbffClaim("sub", "user123"), KbffClaim("roles", "admin"))
         )
         val result = createService(mockEngine).refreshTokens("old-refresh", previousSession)
-
-        val refreshedSession = when (result) {
-            is Either.Left -> error("Expected refreshed session, got ${result.value.message}")
-            is Either.Right -> result.value
-        }
-        assertEquals(listOf(KbffClaim("sub", "user123"), KbffClaim("roles", "user")), refreshedSession.userInfoClaims)
+        assertTrue(result is Either.Left<*>)
     }
 
     @Test
-    fun `refresh rejects mismatched UserInfo subject instead of retaining old claims`() = runBlocking {
+    fun `refresh without replacement ID token rejects before checking UserInfo subject`() = runBlocking {
         val mockEngine = MockEngine { request ->
             when (request.url.encodedPath) {
                 "/.well-known/openid-configuration" -> respond(
@@ -309,7 +304,7 @@ class OidcServiceTest {
     }
 
     @Test
-    fun `refresh rejects unavailable UserInfo instead of retaining authorization claims`() = runBlocking {
+    fun `refresh without replacement ID token rejects before relying on unavailable UserInfo`() = runBlocking {
         val mockEngine = MockEngine { request ->
             when (request.url.encodedPath) {
                 "/.well-known/openid-configuration" -> respond(

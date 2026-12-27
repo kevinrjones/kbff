@@ -57,22 +57,25 @@ Open deployment issue: production deployments that route one browser across mult
 ### Workstream 2: Authorization Claim Freshness (High, Conditional)
 
 #### Objective
-- [ ] Prevent stale ID-token claims from silently authorizing local routes after a refresh.
+- [x] Prevent stale ID-token claims from silently authorizing local routes after a refresh.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt`, session and authentication integration, host documentation, and OIDC tests.
+- [x] `domain/service/OidcService.kt`, proxy refresh integration, `README.md`, and OIDC tests.
 
 #### Implementation steps
-- [ ] Define which claims are suitable for authorization and their required freshness.
-- [ ] Use an authoritative, freshness-controlled authorization source, clear claims that cannot be kept current, or require reauthentication under an explicit policy.
-- [ ] Document that retained identity claims are not proof that roles or permissions remain current.
+- [x] Choose reauthentication when an existing session's refresh response omits a replacement ID token, because the service cannot establish freshness for arbitrary identity claims.
+- [x] Reject that refresh response; the proxy denies the request rather than forwarding an expired access token.
+- [x] Document the replacement-ID-token requirement and reauthentication behavior.
 
 #### Test updates
-- [ ] Remove a role, refresh without a replacement ID token, and verify that a protected host route does not retain access under the selected policy.
-- [ ] Test valid refreshed claims, unavailable authorization data, and reauthentication or rejection paths.
+- [x] Use a session with an old `roles=admin` claim and verify refresh without an ID token fails.
+- [x] Verify the proxy denies the request when refresh fails because the provider omitted the replacement ID token.
+- [x] Verify a signed replacement ID token plus current UserInfo replaces old roles, and unavailable UserInfo rejects refresh.
 
 #### Done criteria
-- [ ] Local authorization cannot silently rely on stale role claims under the documented policy.
+- [x] Local proxy authorization cannot silently rely on stale role claims under the documented refresh policy.
+
+Provider compatibility note: existing sessions require an ID token in refresh responses. Providers that do not return one require another supported, authoritative claim-freshness integration before this policy can be relaxed.
 
 ### Workstream 3: Proxy Redirect Boundaries (High, Conditional)
 

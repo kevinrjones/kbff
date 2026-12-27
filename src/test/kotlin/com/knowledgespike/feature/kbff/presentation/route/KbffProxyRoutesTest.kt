@@ -3,8 +3,8 @@ package com.knowledgespike.feature.kbff.presentation.route
 import arrow.core.left
 import arrow.core.right
 import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
-import com.knowledgespike.feature.kbff.domain.model.MetadataUnavailableError
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import com.knowledgespike.feature.kbff.domain.model.ValidationError
 import com.knowledgespike.feature.kbff.domain.service.OidcService
 import com.knowledgespike.feature.kbff.presentation.auth.installKbffSecurityHeaders
 import io.ktor.client.*
@@ -937,7 +937,7 @@ class KbffProxyRoutesTest {
     }
 
     @Test
-    fun `expired access token is not forwarded when refresh fails`() = testApplication {
+    fun `expired access token is not forwarded when refresh omits replacement ID token`() = testApplication {
         val now = System.currentTimeMillis()
         val session = KbffSession(
             sessionId = "expired-session",
@@ -949,7 +949,7 @@ class KbffProxyRoutesTest {
         )
         val oidcService = mockk<OidcService>()
         coEvery { oidcService.refreshTokens("refresh-token", any()) } returns
-            MetadataUnavailableError("provider unavailable").left()
+            ValidationError("Token refresh response did not contain an ID token; reauthentication is required").left()
         val config = testProxyConfiguration().apply {
             proxy {
                 endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD", "OPTIONS"))

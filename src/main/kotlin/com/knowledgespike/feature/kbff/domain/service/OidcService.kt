@@ -261,7 +261,13 @@ class OidcService(
         session: KbffSession?,
         replacementIdToken: String?
     ): Either<OidcFlowError, List<KbffClaim>> {
-        if (replacementIdToken == null) return session?.claims.orEmpty().right()
+        if (replacementIdToken == null) {
+            return if (session == null) {
+                emptyList<KbffClaim>().right()
+            } else {
+                ValidationError("Token refresh response did not contain an ID token; reauthentication is required").left()
+            }
+        }
         val claims = when (
             val result = parseAndValidateIdToken(replacementIdToken, session?.nonce, requireNonce = false)
         ) {
