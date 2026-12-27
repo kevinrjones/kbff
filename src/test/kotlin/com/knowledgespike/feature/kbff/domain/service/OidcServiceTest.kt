@@ -682,7 +682,7 @@ class OidcServiceTest {
         }
 
         val service = createService(mockEngine)
-        val result = service.getUserInfoClaims("access-token")
+        val result = service.getUserInfoClaims("access-token", "user123")
         
         val claims = when (result) {
             is Either.Left -> error("Expected claims, got ${result.value.message}")
@@ -693,6 +693,24 @@ class OidcServiceTest {
         expectThat(claims.find { it.type == "given_name" }?.value).isEqualTo("John")
         expectThat(claims.find { it.type == "family_name" }?.value).isEqualTo("Doe")
         expectThat(claims.filter { it.type == "roles" }).hasSize(2)
+    }
+
+    @Test
+    fun `userinfo requires a nonblank validated expected subject`() = runBlocking {
+        var requests = 0
+        val service = createService(MockEngine { request ->
+            requests += 1
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" ->
+                    respond(metadataResponse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                "/connect/userinfo" ->
+                    respond("""{"sub":"user123"}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        })
+        assertTrue(service.getUserInfoClaims("access-token") is Either.Left<*>)
+        assertTrue(service.getUserInfoClaims("access-token", " ") is Either.Left<*>)
+        assertEquals(0, requests)
     }
 
     @Test
@@ -1071,7 +1089,7 @@ class OidcServiceTest {
             }
         })
 
-        val result = service.getUserInfoClaims("access-token")
+        val result = service.getUserInfoClaims("access-token", "user123")
         assertTrue(result is Either.Left<*>)
     }
 
@@ -1121,7 +1139,7 @@ class OidcServiceTest {
             }
         })
 
-        val result = service.getUserInfoClaims("access-token")
+        val result = service.getUserInfoClaims("access-token", "user123")
         assertTrue(result is Either.Left<*>)
     }
 

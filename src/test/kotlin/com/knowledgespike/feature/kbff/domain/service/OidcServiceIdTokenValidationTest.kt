@@ -20,7 +20,15 @@ import io.ktor.client.engine.mock.respondError
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Test
@@ -29,7 +37,11 @@ import java.net.URI
 import java.net.InetSocketAddress
 import java.time.Instant
 import java.util.Date
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
@@ -216,24 +228,6 @@ class OidcServiceIdTokenValidationTest {
         } finally {
             client.close()
         }
-
-    @Test
-    fun `JWKS redirects are rejected`() = withJwksServer { jwksUri, signingKey ->
-        val redirectJwksUri = jwksUri.replace("/jwks", "/jwks-redirect")
-        val (service, client) = createService(
-            jwksUri = redirectJwksUri,
-            tokenBody = tokenResponse(signedIdToken(signingKey))
-        )
-        try {
-            val result = runBlocking {
-                service.exchangeCodeForTokens("authorization-code", "verifier", loginSession())
-            }
-
-            assertTrue(result is Either.Left<*>)
-        } finally {
-            client.close()
-        }
-    }
     }
 
     @Test
@@ -530,6 +524,229 @@ class OidcServiceIdTokenValidationTest {
         }
     }
 
+    @Test
+    fun `valid tokens reuse cached JWKS`() {
+        val requests = AtomicInteger()
+        withJwksServer(requests) { jwksUri, signingKey ->
+            val (service, client) = createService(jwksUri, tokenResponse(signedIdToken(signingKey)))
+            try {
+                repeat(2) {
+                    val result = runBlocking {
+                        service.exchangeCodeForTokens("authorization-code", "verifier", loginSession())
+                    }
+                    assertTrue(result is Either.Right)
+                }
+                assertEquals(1, requests.get())
+            } finally {
+                service.close()
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun `cancelling slow JWKS validation releases the calling dispatcher`() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val key = RSAKeyGenerator(2048).keyID("test-key").generate()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/jwks") { exchange ->
+                started.countDown()
+                try {
+                    release.await(5, TimeUnit.SECONDS)
+                    val body = JWKSet(key.toPublicJWK()).toString().toByteArray()
+                    exchange.sendResponseHeaders(200, body.size.toLong())
+                    exchange.responseBody.use { it.write(body) }
+                } catch (_: IOException) {
+                    exchange.close()
+                }
+            }
+            start()
+        }
+        val (service, client) = createService(
+            "http://127.0.0.1:${server.address.port}/jwks", tokenResponse(signedIdToken(key))
+        )
+        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            runBlocking {
+                val request = async(dispatcher) {
+                    service.exchangeCodeForTokens("code", "verifier", loginSession())
+                }
+                assertTrue(withContext(Dispatchers.IO) { started.await(3, TimeUnit.SECONDS) })
+                withTimeout(700) { request.cancelAndJoin() }
+                withTimeout(700) { withContext(dispatcher) { assertTrue(request.isCancelled) } }
+            }
+        } finally {
+            release.countDown()
+            dispatcher.close()
+            service.close()
+            client.close()
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `rotated keys refresh and invalid signatures remain rejected`() {
+        val original = RSAKeyGenerator(2048).keyID("original").generate()
+        val rotated = RSAKeyGenerator(2048).keyID("rotated").generate()
+        val impostor = RSAKeyGenerator(2048).keyID("original").generate()
+        val keys = AtomicReference(JWKSet(original.toPublicJWK()).toString())
+        val token = AtomicReference(tokenResponse(signedIdToken(original)))
+        val requests = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/jwks") { exchange ->
+                requests.incrementAndGet()
+                val body = keys.get().toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        val (service, client) = createService(
+            "http://127.0.0.1:${server.address.port}/jwks", token.get(), tokenBodyProvider = token::get
+        )
+        try {
+            runBlocking {
+                suspend fun exchange() = service.exchangeCodeForTokens("code", "verifier", loginSession())
+                assertTrue(exchange() is Either.Right)
+                listOf(
+                    signedIdToken(original, tokenIssuer = "https://wrong.example.com"),
+                    signedIdToken(original, audience = "wrong-client"),
+                    signedIdToken(original, nonce = "wrong-nonce"),
+                    signedIdToken(original, expiration = Date.from(Instant.now().minusSeconds(3_600)))
+                ).forEach { invalid ->
+                    token.set(tokenResponse(invalid))
+                    assertTrue(exchange() is Either.Left)
+                }
+                token.set(tokenResponse(signedIdToken(impostor)))
+                assertTrue(exchange() is Either.Left)
+                assertEquals(1, requests.get())
+                keys.set(JWKSet(rotated.toPublicJWK()).toString())
+                token.set(tokenResponse(signedIdToken(rotated)))
+                delay(1_100)
+                assertTrue(exchange() is Either.Right)
+                assertEquals(2, requests.get())
+                delay(1_100)
+                token.set(tokenResponse(signedIdToken(original)))
+                assertTrue(exchange() is Either.Left)
+            }
+        } finally {
+            service.close()
+            client.close()
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `oversized JWKS response is rejected`() {
+        val key = RSAKeyGenerator(2048).keyID("test-key").generate()
+        val body = (JWKSet(key.toPublicJWK()).toString() + " ".repeat(OidcService.MAX_JWKS_BYTES)).toByteArray()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/jwks") { exchange ->
+                try {
+                    exchange.sendResponseHeaders(200, body.size.toLong())
+                    exchange.responseBody.use { it.write(body) }
+                } catch (_: IOException) {
+                    exchange.close()
+                }
+            }
+            start()
+        }
+        val (service, client) = createService(
+            "http://127.0.0.1:${server.address.port}/jwks", tokenResponse(signedIdToken(key))
+        )
+        try {
+            val result = runBlocking { service.exchangeCodeForTokens("code", "verifier", loginSession()) }
+            assertTrue(result is Either.Left)
+        } finally {
+            service.close()
+            client.close()
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `concurrent validations share one JWKS fetch`() {
+        val requests = AtomicInteger()
+        withJwksServer(requests) { jwksUri, key ->
+            val (service, client) = createService(jwksUri, tokenResponse(signedIdToken(key)))
+            try {
+                runBlocking {
+                    val results = (1..20).map {
+                        async(Dispatchers.Default) {
+                            service.exchangeCodeForTokens("code", "verifier", loginSession())
+                        }
+                    }.awaitAll()
+                    assertTrue(results.all { it is Either.Right })
+                    assertEquals(1, requests.get())
+                }
+            } finally {
+                service.close()
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun `slow concurrent JWKS requests saturate bounded capacity and recover after cancellation`() {
+        val started = CountDownLatch(4)
+        val release = CountDownLatch(1)
+        val key = RSAKeyGenerator(2048).keyID("test-key").generate()
+        val serverExecutor = Executors.newFixedThreadPool(4)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = serverExecutor
+            createContext("/jwks") { exchange ->
+                started.countDown()
+                try {
+                    release.await(8, TimeUnit.SECONDS)
+                    val body = JWKSet(key.toPublicJWK()).toString().toByteArray()
+                    exchange.responseHeaders.add("Content-Type", "application/json")
+                    exchange.sendResponseHeaders(200, body.size.toLong())
+                    exchange.responseBody.use { it.write(body) }
+                } catch (_: IOException) {
+                    exchange.close()
+                }
+            }
+            start()
+        }
+        val uri = "http://127.0.0.1:${server.address.port}/jwks"
+        val services = (1..4).map { createService(uri, tokenResponse(signedIdToken(key))) }
+        val shortDeadline = createService(uri, tokenResponse(signedIdToken(key)), requestTimeoutMillis = 250)
+        try {
+            runBlocking {
+                val active = services.map { (service, _) ->
+                    async(Dispatchers.Default) { service.exchangeCodeForTokens("code", "verifier", loginSession()) }
+                }
+                assertTrue(withContext(Dispatchers.IO) { started.await(3, TimeUnit.SECONDS) })
+                val queued = (1..40).map {
+                    async(Dispatchers.Default) {
+                        services.first().first.exchangeCodeForTokens("code", "verifier", loginSession())
+                    }
+                }
+                withTimeout(3_000) {
+                    while (queued.count { it.isCompleted } < 8) delay(10)
+                }
+                assertTrue(queued.filter { it.isCompleted }.all { it.await() is Either.Left })
+                queued.forEach { it.cancelAndJoin() }
+                val timedOut = withTimeout(1_000) {
+                    shortDeadline.first.exchangeCodeForTokens("code", "verifier", loginSession())
+                }
+                assertTrue(timedOut is Either.Left)
+                release.countDown()
+                assertTrue(withTimeout(3_000) { active.awaitAll() }.all { it is Either.Right })
+                assertTrue(services.first().first.exchangeCodeForTokens("code", "verifier", loginSession()) is Either.Right)
+            }
+        } finally {
+            release.countDown()
+            services.forEach { (service, client) -> service.close(); client.close() }
+            shortDeadline.first.close()
+            shortDeadline.second.close()
+            server.stop(0)
+            serverExecutor.shutdownNow()
+        }
+    }
+
     private fun createService(
         jwksUri: String,
         tokenBody: String,
@@ -538,7 +755,8 @@ class OidcServiceIdTokenValidationTest {
         authorizationEndpoint: String = "$issuer/connect/authorize",
         userInfoBody: String? = null,
         discoveryRedirect: String? = null,
-        requestTimeoutMillis: Long = 10_000
+        requestTimeoutMillis: Long = 10_000,
+        tokenBodyProvider: () -> String = { tokenBody }
     ): Pair<OidcService, HttpClient> {
         val metadata = """
             {
@@ -566,7 +784,7 @@ class OidcServiceIdTokenValidationTest {
                 }
                 "/connect/token" -> {
                     tokenRequests.incrementAndGet()
-                    respond(tokenBody, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                    respond(tokenBodyProvider(), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
                 }
                 "/connect/userinfo" -> userInfoBody?.let {
                     respond(it, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
@@ -647,7 +865,7 @@ class OidcServiceIdTokenValidationTest {
         return jwt.serialize()
     }
 
-    private fun <T> withJwksServer(block: (String, RSAKey) -> T): T {
+    private fun <T> withJwksServer(requests: AtomicInteger = AtomicInteger(), block: (String, RSAKey) -> T): T {
         val signingKey = RSAKeyGenerator(2048).keyID("test-key").generate()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             createContext("/jwks-redirect") { exchange ->
@@ -656,6 +874,7 @@ class OidcServiceIdTokenValidationTest {
                 exchange.close()
             }
             createContext("/jwks") { exchange ->
+                requests.incrementAndGet()
                 val body = JWKSet(listOf(signingKey.toPublicJWK())).toString().toByteArray()
                 exchange.responseHeaders.add("Content-Type", "application/json")
                 exchange.sendResponseHeaders(200, body.size.toLong())

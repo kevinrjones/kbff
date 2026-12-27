@@ -470,9 +470,13 @@ class KbffOidcAuthenticationProviderTest {
 
     @Test
     fun `rejects valid-looking value-based session`() = testApplication {
+        val now = System.currentTimeMillis()
         val session = KbffSession(
             sessionId = "forged-session",
-            accessToken = "forged-access-token"
+            accessToken = "forged-access-token",
+            expiresAt = now + 60_000,
+            createdAt = now,
+            lastAccessedAt = now
         )
 
         application {

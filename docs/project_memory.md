@@ -1,3 +1,21 @@
+### JWKS Availability (Deployment Verification Open)
+
+- **Date:** 2026-12-27 07:49 GMT
+- **What shipped:** Bounded, cancellable validation workers and a reusable JWKS cache.
+- **Key decisions:** Cache keys for up to five minutes and rate-limit new-key refreshes.
+- **Gotchas:** Blocking connections may outlive cancellation; same-key-ID rotation and key removal can be delayed by cache expiry.
+- **Test coverage:** Concurrent slow responses, queue saturation, timeouts, cancellation, new-key rotation, and invalid signatures. The full Gradle suite passed.
+- **Complexity:** `lizard` found no threshold violations; no additional refactor was needed.
+
+### UserInfo and Session-Test Hardening (Deployment Checks Open)
+
+- **Date completed:** 2026-12-27 07:46 GMT
+- **What shipped:** UserInfo requests require a validated expected subject. The value-based-session test uses a valid lifetime.
+- **Key decisions:** Reject missing or blank UserInfo subjects before provider requests.
+- **Gotchas:** Production headers, stores, cookies, upload budgets, dependencies, and provider logout behavior still need deployment verification.
+- **Test coverage:** Full Gradle suite; the session fixture fails when its storage guard is temporarily removed.
+- **Complexity:** `lizard` found no threshold violations; no additional refactor was needed.
+
 ### Refresh Authentication Time
 
 - **Date completed:** 2026-12-27 07:42 GMT

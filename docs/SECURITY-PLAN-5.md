@@ -250,7 +250,7 @@ Open integration issue: the injected Ktor engine's certificate and hostname veri
 
 ### Workstream 11: JWKS Availability and Cancellation (Medium)
 
-Open implementation issue: JWKS retrieval still blocks on bounded worker completion and has no shared rotation-aware key cache. Concurrency, cancellation, saturation, and key-rotation tests remain required; existing deadlines do not establish cancellability.
+Remaining limitation: cancellation stops the coroutine from waiting, but the blocking connection may take longer to close. Cached keys can remain usable for up to five minutes after removal; same-key-ID rotation may fail until refresh. Verify these limits with the deployed provider.
 
 #### Objective
 - [ ] Prevent slow JWKS retrieval from unnecessarily blocking request threads or exhausting bounded workers.
@@ -259,13 +259,14 @@ Open implementation issue: JWKS retrieval still blocks on bounded worker complet
 - [ ] `domain/service/OidcService.kt` and OIDC validation tests.
 
 #### Implementation steps
-- [ ] Use cancellable asynchronous retrieval or an appropriately bounded IO dispatcher for blocking validation work.
-- [ ] Reuse a bounded, rotation-aware JWKS cache without weakening issuer, key, or signature validation.
-- [ ] Preserve deadlines and bounded resource use when the provider is unavailable.
+- [x] Run validation on a bounded worker pool with cancellable waiting.
+- [x] Reuse a bounded JWKS cache with rate-limited refresh for new key IDs; retain issuer, key, and signature validation.
+- [x] Preserve deadlines and bounded resource use when the provider is unavailable.
 
 #### Test updates
-- [ ] Test concurrent slow JWKS responses, worker or queue saturation, timeouts, and cancellation.
-- [ ] Test key rotation and ensure valid keys refresh without accepting invalid signatures.
+- [x] Test concurrent slow JWKS responses, worker or queue saturation, timeouts, and cancellation.
+- [x] Test new-key-ID rotation and ensure valid keys refresh without accepting invalid signatures.
+- [ ] Verify prompt connection closure and same-key-ID rotation with the deployed provider.
 
 #### Done criteria
 - [ ] Slow JWKS responses remain bounded and cancellable while token validation remains fail-closed.
@@ -328,6 +329,8 @@ Open implementation issue: JWKS retrieval still blocks on bounded worker complet
 
 ### Workstream 15: Lower-Priority Hardening and Deployment Checks
 
+Open deployment checks: production header ownership, shared-store delayed writes, deployed cookie attributes, concurrent upload memory, dependency advisories, provider logout revocation, and sensitive query propagation require host-specific evidence. They were not verified in this repository session.
+
 #### Objective
 - [ ] Close test gaps and verify deployment-specific security assumptions.
 
@@ -340,12 +343,14 @@ Open implementation issue: JWKS retrieval still blocks on bounded worker complet
 - [ ] Verify that the deployed `__Host-BFF_SESSION` cookie has `Secure`, `Path=/`, and no `Domain`, and that old cookies are rejected.
 - [ ] Set aggregate proxy upload and concurrency limits from the deployment memory budget; consider bounded streaming or spooling.
 - [ ] Inspect and scan the consuming application's resolved dependency graph; record advisory dispositions and deployment configuration.
-- [ ] Review the optional UserInfo subject API, logout token revocation, and sensitive query propagation where the host uses those features; record applicable risks and decisions.
+- [ ] Review logout token revocation and sensitive query propagation where the host uses those features; record applicable risks and decisions.
+- [x] Require a nonblank validated subject for UserInfo requests and reject a different returned subject.
 
 #### Test updates
 - [ ] Test weak, missing, and stricter pre-existing security headers.
 - [ ] Test delayed writes against the actual production store and load-test concurrent near-limit uploads with the deployment heap.
-- [ ] Give the value-based-session rejection fixture valid expiry timestamps and token expiry; confirm it fails if the server-side-session guard is removed.
+- [x] Give the value-based-session rejection fixture valid expiry timestamps and token expiry; confirm it fails if the server-side-session guard is removed.
+- [x] Test UserInfo with missing, blank, matching, and mismatched subjects.
 - [ ] Test deployed cookie attributes and old-cookie rejection.
 
 #### Done criteria

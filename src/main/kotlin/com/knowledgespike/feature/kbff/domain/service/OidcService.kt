@@ -8,6 +8,9 @@ import com.knowledgespike.feature.kbff.domain.util.constantTimeEquals
 import com.knowledgespike.feature.kbff.domain.util.createSslSocketFactory
 import com.knowledgespike.feature.kbff.domain.util.loadCombinedTrustManager
 import com.nimbusds.jose.JWSAlgorithm
+import com.nimbusds.jose.jwk.source.JWKSourceBuilder
+import com.nimbusds.jose.proc.JWSVerificationKeySelector
+import com.nimbusds.jose.proc.SecurityContext
 import com.nimbusds.jose.util.Resource
 import com.nimbusds.jose.util.ResourceRetriever
 import com.nimbusds.jwt.SignedJWT
@@ -34,6 +37,7 @@ import io.ktor.http.*
 import io.ktor.utils.io.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
 import org.slf4j.LoggerFactory
@@ -47,6 +51,7 @@ import java.security.SecureRandom
 import java.util.*
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeoutException
@@ -54,6 +59,8 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSocketFactory
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.resume
 
 class OidcService(
     httpClient: HttpClient,
@@ -94,6 +101,14 @@ class OidcService(
     @Volatile
     private var metadataCache: CachedMetadata? = null
     private val metadataTtlMillis = 300_000L
+    private data class CachedValidator(
+        val issuer: String,
+        val jwksUri: URI,
+        val validator: IDTokenValidator
+    )
+
+    @Volatile
+    private var validatorCache: CachedValidator? = null
 
     fun close() {
         oidcHttpClient.close()
@@ -387,6 +402,9 @@ class OidcService(
         expectedSubject: String? = null,
         requireEndpoint: Boolean = false
     ): Either<OidcFlowError, List<KbffClaim>> {
+        if (expectedSubject.isNullOrBlank()) {
+            return ValidationError("A validated subject is required for UserInfo").left()
+        }
         val metadata = when (val metadataResult = getProviderMetadata()) {
             is Either.Left -> return metadataResult.value.left()
             is Either.Right -> metadataResult.value
@@ -423,7 +441,7 @@ class OidcService(
             }
             val userInfoSubject = json["sub"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
                 ?: return ValidationError("UserInfo response did not contain a subject").left()
-            if (expectedSubject != null && userInfoSubject != expectedSubject) {
+            if (userInfoSubject != expectedSubject) {
                 return ValidationError("UserInfo subject did not match the validated ID token").left()
             }
 
@@ -464,18 +482,10 @@ class OidcService(
 
             val jwkSetUri = metadata.jwkSetURI
                 ?: return ValidationError("OIDC metadata did not declare a JWKS URI").left()
-            val validator = IDTokenValidator(
-                metadata.issuer,
-                ClientID(configuration.oidc.clientId),
-                JWSAlgorithm.RS256,
-                jwkSetUri.toURL(),
-                createJwksResourceRetriever()
-            )
-            val signedJwt = SignedJWT.parse(idToken)
-            val validationNonce = nonce?.takeIf(String::isNotBlank)
-                ?.takeIf { requireNonce }
-                ?.let(::Nonce)
-            val claims = validator.validate(signedJwt, validationNonce)
+            val validator = validatorFor(metadata, jwkSetUri)
+            val claims = withTimeoutOrNull(configuration.oidc.requestTimeoutMillis) {
+                validateIdTokenOffThread(validator, idToken, nonce, requireNonce)
+            } ?: return ValidationError("Failed to validate ID token").left()
             if (!requireNonce && claims.getStringClaim("nonce")?.let { !constantTimeEquals(nonce, it) } == true) {
                 return ValidationError("Refreshed ID token nonce did not match the original nonce").left()
             }
@@ -490,6 +500,49 @@ class OidcService(
         } catch (e: Exception) {
             logger.warn("Failed to validate ID token: {}", e::class.simpleName)
             ValidationError("Failed to validate ID token").left()
+        }
+    }
+
+    private fun validatorFor(metadata: OIDCProviderMetadata, jwkSetUri: URI): IDTokenValidator = synchronized(this) {
+        val issuer = metadata.issuer.toString()
+        validatorCache?.takeIf { it.issuer == issuer && it.jwksUri == jwkSetUri }?.validator ?: run {
+            val source = JWKSourceBuilder.create<SecurityContext>(jwkSetUri.toURL(), createJwksResourceRetriever())
+                .cache(JWKS_CACHE_TTL_MILLIS, configuration.oidc.requestTimeoutMillis)
+                .refreshAheadCache(false)
+                .rateLimited(JWKS_REFRESH_INTERVAL_MILLIS)
+                .retrying(false)
+                .outageTolerant(false)
+                .build()
+            val selector = JWSVerificationKeySelector(JWSAlgorithm.RS256, source)
+            val validator = IDTokenValidator(metadata.issuer, ClientID(configuration.oidc.clientId), selector, null)
+            validatorCache = CachedValidator(issuer, jwkSetUri, validator)
+            validator
+        }
+    }
+
+    private suspend fun validateIdTokenOffThread(
+        validator: IDTokenValidator,
+        idToken: String,
+        nonce: String?,
+        requireNonce: Boolean
+    ) = suspendCancellableCoroutine { continuation ->
+        val task = FutureTask {
+            try {
+                val validationNonce = nonce?.takeIf(String::isNotBlank)?.takeIf { requireNonce }?.let(::Nonce)
+                continuation.resume(validator.validate(SignedJWT.parse(idToken), validationNonce))
+            } catch (error: Exception) {
+                continuation.resumeWithException(error)
+            }
+        }
+        continuation.invokeOnCancellation {
+            task.cancel(true)
+            JWKS_VALIDATION_EXECUTOR.remove(task)
+        }
+        try {
+            JWKS_VALIDATION_EXECUTOR.execute(task)
+            if (task.isCancelled) JWKS_VALIDATION_EXECUTOR.remove(task)
+        } catch (error: RejectedExecutionException) {
+            continuation.resumeWithException(error)
         }
     }
 
@@ -829,21 +882,22 @@ class OidcService(
         connection.instanceFollowRedirects = false
         connection.connectTimeout = clampTimeoutMillis(oidc.connectTimeoutMillis)
         connection.readTimeout = clampTimeoutMillis(oidc.socketTimeoutMillis)
-        val request = try {
-            JWKS_REQUEST_EXECUTOR.submit<Resource> {
-                try {
-                    if (connection.responseCode !in 200..299) {
-                        throw IOException("JWKS endpoint returned a non-success status")
-                    }
-                    val content = connection.inputStream.use { it.readNBytes(MAX_JWKS_BYTES + 1) }
-                    if (content.size > MAX_JWKS_BYTES) {
-                        throw IOException("JWKS response exceeds the configured size limit")
-                    }
-                    Resource(String(content, StandardCharsets.UTF_8), connection.contentType)
-                } finally {
-                    connection.disconnect()
+        val request = FutureTask {
+            try {
+                if (connection.responseCode !in 200..299) {
+                    throw IOException("JWKS endpoint returned a non-success status")
                 }
+                val content = connection.inputStream.use { it.readNBytes(MAX_JWKS_BYTES + 1) }
+                if (content.size > MAX_JWKS_BYTES) {
+                    throw IOException("JWKS response exceeds the configured size limit")
+                }
+                Resource(String(content, StandardCharsets.UTF_8), connection.contentType)
+            } finally {
+                connection.disconnect()
             }
+        }
+        try {
+            JWKS_REQUEST_EXECUTOR.execute(request)
         } catch (_: RejectedExecutionException) {
             connection.disconnect()
             throw IOException("JWKS retrieval capacity is full")
@@ -852,10 +906,12 @@ class OidcService(
             request.get(oidc.requestTimeoutMillis, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
             request.cancel(true)
+            JWKS_REQUEST_EXECUTOR.remove(request)
             disconnectJwksConnection(connection)
             throw IOException("JWKS request exceeded its total deadline")
         } catch (interrupted: InterruptedException) {
             request.cancel(true)
+            JWKS_REQUEST_EXECUTOR.remove(request)
             disconnectJwksConnection(connection)
             Thread.currentThread().interrupt()
             throw IOException("JWKS request was interrupted", interrupted)
@@ -938,7 +994,18 @@ class OidcService(
     internal companion object {
         const val MAX_JWKS_BYTES = 1024 * 1024
         const val MAX_OIDC_RESPONSE_BYTES = 1024 * 1024
+        private const val JWKS_CACHE_TTL_MILLIS = 300_000L
+        private const val JWKS_REFRESH_INTERVAL_MILLIS = 1_000L
         private const val DEFAULT_READ_BUFFER_SIZE = 8192
+        private val JWKS_VALIDATION_EXECUTOR = ThreadPoolExecutor(
+            4,
+            4,
+            0L,
+            TimeUnit.MILLISECONDS,
+            ArrayBlockingQueue(32),
+            { runnable -> Thread(runnable, "kbff-jwks-validation").apply { isDaemon = true } },
+            ThreadPoolExecutor.AbortPolicy()
+        )
         private val JWKS_REQUEST_EXECUTOR = ThreadPoolExecutor(
             4,
             4,
