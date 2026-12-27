@@ -1,0 +1,359 @@
+### Security Remediation Plan 5
+
+Derived from: the security review completed in this session  
+Last updated: `2026-12-27`
+
+Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src/main/kotlin/com/knowledgespike/feature/kbff/`. Other paths are relative to the project root. Test file names refer to matching packages under `src/test/kotlin`.
+
+### Purpose & Inputs
+
+- [ ] Use this plan to address the findings from the latest security review.
+- [ ] Work in the order below: High, Medium, then lower-priority hardening. Reassess the order when dependencies or new evidence require it.
+- [ ] Add a failing regression test before each fix where practical. Check off a task only when its work and verification are complete.
+- [ ] Keep the existing security controls and test them as changes are made.
+- [ ] Record deployment assumptions, open decisions, and verification evidence. Do not treat a conditional finding as an established exploit.
+- [ ] Create a commit for each completed workstream, subject to the agreed Git workflow.
+
+The review was static. It did not run tests or establish an unconditional remote authentication bypass. Several findings depend on the host application, identity provider, upstream API, session store, or browser.
+
+### Execution Order & Milestones
+
+- [ ] Milestone 1 (High): Workstreams 1–5 are complete and verified.
+- [ ] Milestone 2 (Medium): Workstreams 6–14 are complete and verified.
+- [ ] Milestone 3 (Hardening): Workstream 15 is complete and verified.
+- [ ] Milestone 4 (Release Gate): all findings have evidence, and remaining deployment risks are recorded.
+
+Dependencies:
+
+- [ ] Define shared session and login coordination semantics before relying on them across instances.
+- [ ] Coordinate proxy redirect, response-content, header, and CSRF changes so their combined behavior is tested.
+- [ ] Agree on claim freshness and identity binding before changing refresh behavior.
+- [ ] Verify the production session store, identity provider, browser, upstream services, and resolved dependency graph before release.
+
+### Workstream 1: Login and Logout Races (High)
+
+#### Objective
+- [x] Prevent pending or delayed login callbacks from restoring a session after logout in the documented single-installation deployment.
+
+#### Affected files
+- [x] `presentation/route/KbffAuthRoutes.kt`, session and login transaction storage, auth route tests, and `README.md`.
+
+#### Implementation steps
+- [x] Associate all outstanding login transactions with a revocable browser generation; validate it when a callback commits.
+- [x] Make logout invalidate earlier pending transactions and sessions created by callbacks whose responses are still in flight.
+- [x] Replace the 30-second callback-to-session association with a browser-generation association retained through the maximum session lifetime.
+- [x] Document the supported single-installation/session-affinity behavior and the lack of cross-instance or restart-safe coordination.
+
+#### Test updates
+- [x] Pause callback A during token exchange, start login B, log out, then release A; confirm no new session can authenticate.
+- [x] Advance beyond the previous 30-second retention period and verify the committed session remains included in browser-generation revocation; verify concurrent commit/revocation ordering.
+- [ ] Test a real delayed HTTP response, revocation failures, and cross-instance behavior; cross-instance and restart-safe deployments are not supported by this in-memory coordinator.
+
+#### Done criteria
+- [x] No tested pending or delayed callback can create a usable session after its login generation is revoked in the documented single-installation configuration.
+
+Open deployment issue: production deployments that route one browser across multiple application instances, or require revocation state to survive a process restart, need a durable shared coordinator before this workstream is considered release-ready.
+
+### Workstream 2: Authorization Claim Freshness (High, Conditional)
+
+#### Objective
+- [ ] Prevent stale ID-token claims from silently authorizing local routes after a refresh.
+
+#### Affected files
+- [ ] `domain/service/OidcService.kt`, session and authentication integration, host documentation, and OIDC tests.
+
+#### Implementation steps
+- [ ] Define which claims are suitable for authorization and their required freshness.
+- [ ] Use an authoritative, freshness-controlled authorization source, clear claims that cannot be kept current, or require reauthentication under an explicit policy.
+- [ ] Document that retained identity claims are not proof that roles or permissions remain current.
+
+#### Test updates
+- [ ] Remove a role, refresh without a replacement ID token, and verify that a protected host route does not retain access under the selected policy.
+- [ ] Test valid refreshed claims, unavailable authorization data, and reauthentication or rejection paths.
+
+#### Done criteria
+- [ ] Local authorization cannot silently rely on stale role claims under the documented policy.
+
+### Workstream 3: Proxy Redirect Boundaries (High, Conditional)
+
+#### Objective
+- [ ] Prevent upstream redirects from sending browser requests outside the configured proxy route boundary.
+
+#### Affected files
+- [ ] `presentation/route/KbffProxyRoutes.kt`, proxy route tests, and proxy integration tests.
+
+#### Implementation steps
+- [ ] Resolve and normalize redirect locations; reject traversal, ambiguous encodings, and destinations outside the mapped upstream base and BFF proxy prefix.
+- [ ] Define and enforce a policy for redirects after unsafe methods, including `307` and `308`.
+- [ ] Keep automatic upstream redirect following disabled unless every hop has an explicit, tested trust policy.
+
+#### Test updates
+- [ ] Test root-relative cross-prefix redirects, dot segments, encoded traversal, allowed redirects, and redirects to other origins.
+- [ ] Use a redirect-following browser or real client to test `307` and `308` with method, body, and CSRF header preservation.
+
+#### Done criteria
+- [ ] An upstream redirect cannot move a proxied browser request to an unauthorized BFF route under the supported policy.
+
+### Workstream 4: Proxy Content Isolation (High, Conditional)
+
+#### Objective
+- [ ] Prevent untrusted upstream content from executing with BFF-origin privileges.
+
+#### Affected files
+- [ ] `presentation/route/KbffProxyRoutes.kt`, host security-header guidance, and proxy tests.
+
+#### Implementation steps
+- [ ] Prefer a separate untrusted-content origin where the deployment supports it; otherwise define a safe response-type allowlist and force other types to a non-executable download.
+- [ ] Do not rely on an active-content denylist or `nosniff` alone. Define how multipart responses and their parts are handled.
+- [ ] Preserve effective sandbox, download, and content-type protections even when another component supplies response headers.
+
+#### Test updates
+- [ ] Test HTML, SVG, XML, XSL, `multipart/x-mixed-replace`, unknown types, and permitted safe types.
+- [ ] Verify actual deployed headers and browser behavior, including multipart content, in supported browsers.
+
+#### Done criteria
+- [ ] The chosen isolation policy blocks execution of tested untrusted content; browser and deployment limits are documented.
+
+### Workstream 5: CSRF on Host-Defined Routes (High, Conditional)
+
+#### Objective
+- [ ] Make CSRF protection explicit and effective for every cookie-authenticated mutation.
+
+#### Affected files
+- [ ] `presentation/auth/KbffSecurity.kt`, host route integration, `README.md`, and security tests.
+
+#### Implementation steps
+- [ ] Enforce CSRF for cookie-authenticated unsafe methods through a global mechanism, or provide an equally safe integration that cannot be missed silently.
+- [ ] Clarify the host contract, exemptions, and safe-method assumptions; correct any documentation that implies automatic enforcement where none exists.
+
+#### Test updates
+- [ ] Add a host-defined authenticated mutation and test missing, incorrect, and correct session-bound CSRF tokens.
+- [ ] Verify built-in proxy and logout behavior and confirm that exempt methods do not perform mutations.
+
+#### Done criteria
+- [ ] Every supported cookie-authenticated mutation is protected under the documented integration.
+
+### Workstream 6: Shared Refresh Coordination (Medium)
+
+#### Objective
+- [ ] Prevent concurrent instances from reusing rotating refresh tokens or overwriting newer session state.
+
+#### Affected files
+- [ ] `presentation/route/KbffProxyRoutes.kt`, session storage interfaces and implementations, and proxy integration tests.
+
+#### Implementation steps
+- [ ] Define shared atomic coordination for refresh, re-read the session under that coordination, and use conditional writes or equivalent version checks.
+- [ ] Define failure and recovery behavior when a provider rotates a token but later refresh processing fails.
+- [ ] Document single-instance limitations for stores that do not provide the required guarantees.
+
+#### Test updates
+- [ ] Exercise two instances with shared storage and single-use refresh tokens; verify that only one refresh uses a given token.
+- [ ] Test concurrent logout, stale writes, refresh failure, rotation, and recovery without overwriting newer state.
+
+#### Done criteria
+- [ ] Supported shared-store deployments coordinate refresh and preserve revocation and newer session state.
+
+### Workstream 7: Login and Revocation Capacity (Medium)
+
+#### Objective
+- [ ] Limit denial of service from anonymous login transactions and revocation churn.
+
+#### Affected files
+- [ ] `presentation/route/KbffAuthRoutes.kt`, `data/repository/InMemoryKbffSessionStorage.kt`, configuration, and auth and storage tests.
+
+#### Implementation steps
+- [ ] Apply admission controls, quotas, or ingress rate limits before anonymous login transactions consume shared capacity.
+- [ ] Avoid a global session-creation blackout under revocation overflow while retaining fail-closed protection against delayed writes.
+- [ ] Document capacity limits, monitoring, recovery, and the development/test scope of the supplied in-memory store.
+
+#### Test updates
+- [ ] Exercise abusive and legitimate clients together at capacity, including expiry and recovery.
+- [ ] Test revocation churn, delayed writes, bounded storage, and the selected overflow behavior.
+
+#### Done criteria
+- [ ] Tested capacity pressure does not silently remove revocation guarantees or indefinitely block unrelated legitimate logins.
+
+### Workstream 8: Credential Redaction (Medium)
+
+#### Objective
+- [ ] Prevent diagnostic string representations from exposing credentials or sensitive claims.
+
+#### Affected files
+- [ ] `domain/model/KbffSession.kt`, `presentation/auth/KbffOidcAuthenticationProvider.kt`, and their tests.
+
+#### Implementation steps
+- [ ] Redact session and principal string representations, including tokens, CSRF values, transaction secrets, identifiers, and claims.
+- [ ] Review related diagnostic paths without assuming that secret logging has already occurred.
+
+#### Test updates
+- [ ] Use sentinel secrets and claims to verify that neither representation includes sensitive values.
+- [ ] Confirm useful non-sensitive diagnostics remain available where needed.
+
+#### Done criteria
+- [ ] Tested session and principal diagnostics do not disclose the sentinel credentials or claims.
+
+### Workstream 9: OIDC Configuration Consistency (Medium, Conditional)
+
+#### Objective
+- [ ] Prevent cached metadata from one provider being used with another provider's credentials or configuration.
+
+#### Affected files
+- [ ] `domain/service/OidcService.kt`, `domain/model/KbffConfiguration.kt`, and OIDC configuration and service tests.
+
+#### Implementation steps
+- [ ] Make provider configuration immutable for the service lifetime, or atomically replace the service and its metadata cache when configuration changes.
+- [ ] Document the supported reconfiguration lifecycle.
+
+#### Test updates
+- [ ] Warm provider A's metadata cache, change to provider B, and verify that B's credentials never reach A.
+- [ ] Test concurrent requests during any supported configuration replacement.
+
+#### Done criteria
+- [ ] Metadata, endpoints, credentials, and issuer validation always come from the same configuration generation.
+
+### Workstream 10: OIDC Transport Trust (Medium, Conditional)
+
+#### Objective
+- [ ] Apply a trusted and consistent TLS policy to all OIDC endpoints.
+
+#### Affected files
+- [ ] `domain/service/OidcService.kt`, `domain/util/SslTrustUtils.kt`, client configuration, and TLS integration tests.
+
+#### Implementation steps
+- [ ] Enforce one trusted TLS policy for discovery, token, PAR, UserInfo, and JWKS requests, or explicitly define and enforce a trusted injected-engine contract.
+- [ ] Document how private CAs, certificate validation, and hostname verification are configured for each transport.
+
+#### Test updates
+- [ ] Perform real TLS handshakes for trusted private CA, untrusted CA, and hostname mismatch cases on both OIDC client and JWKS paths.
+- [ ] Verify that a custom certificate configuration does not silently leave another transport unprotected.
+
+#### Done criteria
+- [ ] All supported OIDC requests reject untrusted certificates and hostname mismatches under the documented policy.
+
+### Workstream 11: JWKS Availability and Cancellation (Medium)
+
+#### Objective
+- [ ] Prevent slow JWKS retrieval from unnecessarily blocking request threads or exhausting bounded workers.
+
+#### Affected files
+- [ ] `domain/service/OidcService.kt` and OIDC validation tests.
+
+#### Implementation steps
+- [ ] Use cancellable asynchronous retrieval or an appropriately bounded IO dispatcher for blocking validation work.
+- [ ] Reuse a bounded, rotation-aware JWKS cache without weakening issuer, key, or signature validation.
+- [ ] Preserve deadlines and bounded resource use when the provider is unavailable.
+
+#### Test updates
+- [ ] Test concurrent slow JWKS responses, worker or queue saturation, timeouts, and cancellation.
+- [ ] Test key rotation and ensure valid keys refresh without accepting invalid signatures.
+
+#### Done criteria
+- [ ] Slow JWKS responses remain bounded and cancellable while token validation remains fail-closed.
+
+### Workstream 12: Configured Proxy Query Parameters (Medium)
+
+#### Objective
+- [ ] Prevent caller-supplied query parameters from overriding security-significant configured values.
+
+#### Affected files
+- [ ] `presentation/route/KbffProxyRoutes.kt`, proxy configuration guidance, and proxy integration tests.
+
+#### Implementation steps
+- [ ] Reject collisions with configured target query keys or define a separate, unambiguous required-parameter policy.
+- [ ] Document that downstream services must enforce tenant and resource authorization.
+
+#### Test updates
+- [ ] Test a configured key and a caller-supplied duplicate against an upstream that selects the last value.
+- [ ] Confirm non-colliding and repeated caller parameters retain their intended semantics.
+
+#### Done criteria
+- [ ] Caller input cannot override a configured query value under the supported policy.
+
+### Workstream 13: Refresh Token and Session Binding (Medium, Conditional)
+
+#### Objective
+- [ ] Prevent a refresh token from being paired with a different session identity.
+
+#### Affected files
+- [ ] `domain/service/OidcService.kt`, refresh callers, and OIDC service tests.
+
+#### Implementation steps
+- [ ] Derive the refresh token from the authenticated session or reject mismatched inputs.
+- [ ] Require an existing validated identity for session refresh and define any separate non-session API explicitly.
+
+#### Test updates
+- [ ] Supply a token from another session and omit the replacement ID token; confirm rejection.
+- [ ] Test valid refresh, missing identity, missing token, and rotated token paths.
+
+#### Done criteria
+- [ ] A refreshed session cannot combine one identity with another session's access credentials.
+
+### Workstream 14: Refresh Authentication Time (Medium, Conditional)
+
+#### Objective
+- [ ] Preserve the original authentication time when refresh responses contain a replacement ID token.
+
+#### Affected files
+- [ ] `domain/service/OidcService.kt` and signed ID-token validation tests.
+
+#### Implementation steps
+- [ ] Define and enforce the original `auth_time` binding and the policy for missing values, consistent with OIDC Core §12.2.
+- [ ] Document the limits of using ID-token claims for recent-authentication decisions.
+
+#### Test updates
+- [ ] Test signed refresh responses with unchanged, changed, and omitted `auth_time`, including an original token without the claim.
+
+#### Done criteria
+- [ ] Refresh cannot silently make an old authentication appear newer under the documented policy.
+
+### Workstream 15: Lower-Priority Hardening and Deployment Checks
+
+#### Objective
+- [ ] Close test gaps and verify deployment-specific security assumptions.
+
+#### Affected files
+- [ ] `presentation/auth/KbffSecurity.kt`, `presentation/auth/KbffOidcAuthenticationProvider.kt`, session storage integration, proxy configuration, `README.md`, and relevant tests.
+
+#### Implementation steps
+- [ ] Define security-header ownership and enforce the required minimum policy without weakening stricter protections.
+- [ ] Document and verify production session-store guarantees for revocation, rotation, and delayed writes across instances.
+- [ ] Verify that the deployed `__Host-BFF_SESSION` cookie has `Secure`, `Path=/`, and no `Domain`, and that old cookies are rejected.
+- [ ] Set aggregate proxy upload and concurrency limits from the deployment memory budget; consider bounded streaming or spooling.
+- [ ] Inspect and scan the consuming application's resolved dependency graph; record advisory dispositions and deployment configuration.
+- [ ] Review the optional UserInfo subject API, logout token revocation, and sensitive query propagation where the host uses those features; record applicable risks and decisions.
+
+#### Test updates
+- [ ] Test weak, missing, and stricter pre-existing security headers.
+- [ ] Test delayed writes against the actual production store and load-test concurrent near-limit uploads with the deployment heap.
+- [ ] Give the value-based-session rejection fixture valid expiry timestamps and token expiry; confirm it fails if the server-side-session guard is removed.
+- [ ] Test deployed cookie attributes and old-cookie rejection.
+
+#### Done criteria
+- [ ] Header, storage, cookie, resource, and dependency assumptions have evidence or an explicitly approved exception.
+
+### Release Gate Checklist
+
+- [ ] Workstreams 1–15 are complete, with implementation and verification evidence for each finding.
+- [ ] Targeted session, authentication, OIDC, proxy, configuration, and dependency checks pass.
+- [ ] Deployment tests cover a real HTTP engine, supported session store, provider configuration, upstream services, and supported browsers.
+- [ ] Existing controls remain effective: one-time transactions, state, nonce, PKCE, ID-token validation, session rotation, built-in CSRF checks, proxy destination and header restrictions, response limits, and `no-store` responses.
+- [ ] The host verifies security headers, cookie attributes, safe methods, authorization checks, and any shared-cache behavior.
+- [ ] Exceptions, remaining risks, and deployment-specific assumptions are documented and approved.
+
+### Traceability Matrix
+
+- [ ] Review findings 1–2 → Workstream 1 → pending and delayed callbacks cannot survive logout.
+- [ ] Review finding 3 → Workstream 2 → authorization claim freshness after refresh.
+- [ ] Review finding 4 → Workstream 3 → redirect confinement and unsafe-method behavior.
+- [ ] Review finding 5 → Workstream 4 → untrusted content isolation and browser verification.
+- [ ] Review finding 6 → Workstream 5 → CSRF protection for host-defined mutations.
+- [ ] Review finding 7 → Workstream 6 → shared refresh coordination and conditional writes.
+- [ ] Review finding 8 → Workstream 7 → login and revocation capacity under load.
+- [ ] Review finding 9 → Workstream 8 → redacted credential-bearing objects.
+- [ ] Review finding 10 → Workstream 9 → provider configuration and metadata consistency.
+- [ ] Review finding 11 → Workstream 10 → consistent OIDC TLS trust.
+- [ ] Review finding 12 → Workstream 11 → bounded, cancellable JWKS retrieval.
+- [ ] Review finding 13 → Workstream 12 → configured query collision rejection.
+- [ ] Review finding 14 → Workstream 13 → refresh token and session identity binding.
+- [ ] Review finding 15 → Workstream 14 → original authentication-time validation.
+- [ ] Lower-priority and deployment checks → Workstream 15 → headers, store, cookies, resource budgets, test fixture, and dependencies.

@@ -68,7 +68,7 @@ class KbffAuthRoutesTest {
     @Test
     fun `logout can invalidate a callback session that committed first`() = runBlocking {
         val coordinator = LoginBindingCoordinator()
-        assertTrue(coordinator.register("binding-two"))
+        assertTrue(coordinator.register("binding-two", "browser-two"))
         var committed = false
 
         val accepted = coordinator.commit("binding-two", "transport-session") {
@@ -77,14 +77,153 @@ class KbffAuthRoutesTest {
 
         assertTrue(accepted)
         assertTrue(committed)
-        assertEquals("transport-session", coordinator.revoke("binding-two"))
+        assertEquals(setOf("transport-session"), coordinator.revokeBrowser("browser-two"))
+    }
+
+    @Test
+    fun `callback commit releases one-time binding but retains browser session tracking`() = runBlocking {
+        val coordinator = LoginBindingCoordinator()
+        assertTrue(coordinator.register("binding", "browser"))
+        assertTrue(coordinator.commit("binding", "transport-session") {})
+
+        assertTrue(coordinator.register("binding", "browser"))
+        assertEquals(setOf("transport-session"), coordinator.revokeBrowser("browser"))
+    }
+
+    @Test
+    fun `logout revokes every login binding and committed session for the browser`() = runBlocking {
+        val coordinator = LoginBindingCoordinator()
+        assertTrue(coordinator.register("binding-old", "browser-generation"))
+        assertTrue(coordinator.register("binding-new", "browser-generation"))
+        assertTrue(coordinator.commit("binding-old", "old-session") {})
+        assertTrue(coordinator.commit("binding-new", "new-session") {})
+
+        assertEquals(
+            setOf("old-session", "new-session"),
+            coordinator.revokeBrowser("browser-generation")
+        )
+        assertFalse(coordinator.commit("binding-old", "late-old-session") {})
+        assertFalse(coordinator.commit("binding-new", "late-new-session") {})
+    }
+
+    @Test
+    fun `committed browser session remains revocable beyond the former short retention`() = runBlocking {
+        val now = AtomicLong(1_000)
+        val coordinator = LoginBindingCoordinator(now::get)
+        assertTrue(coordinator.register("binding", "browser"))
+        assertTrue(coordinator.commit("binding", "transport-session") {})
+
+        now.addAndGet(31_000)
+
+        assertEquals(setOf("transport-session"), coordinator.revokeBrowser("browser"))
+    }
+
+    @Test
+    fun `login binding expiry uses the injected clock`() {
+        val now = AtomicLong(1_000)
+        val coordinator = LoginBindingCoordinator(now::get)
+        assertTrue(coordinator.register("binding"))
+
+        now.addAndGet(LOGIN_TRANSACTION_TTL_MILLIS - 1)
+        assertFalse(coordinator.register("binding"))
+
+        now.addAndGet(2)
+        assertTrue(coordinator.register("binding"))
+    }
+
+    @Test
+    fun `logout after a second login blocks an older callback still exchanging tokens`() = testApplication {
+        val oidcService = mockk<OidcService>()
+        val states = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val exchangeStarted = CompletableDeferred<Unit>()
+        val releaseExchange = CompletableDeferred<Unit>()
+        val expiry = System.currentTimeMillis() + 60_000
+        val tokenSession = KbffSession(
+            sessionId = "provider-session",
+            accessToken = "access-token",
+            expiresAt = expiry,
+            claims = listOf(KbffClaim("sub", "user-123"))
+        )
+        every { oidcService.generateState() } answers { java.util.UUID.randomUUID().toString() }
+        every { oidcService.generateNonce() } returns "nonce"
+        every { oidcService.generateCodeVerifier() } returns "verifier"
+        every { oidcService.generateCodeChallenge(any()) } returns "challenge"
+        coEvery { oidcService.getAuthorizationUrl(any(), any(), any()) } answers {
+            states += firstArg<String>()
+            "https://auth.example.com/authorize".right()
+        }
+        coEvery { oidcService.exchangeCodeForTokens("code-a", any(), any()) } coAnswers {
+            exchangeStarted.complete(Unit)
+            releaseExchange.await()
+            tokenSession.right()
+        }
+        coEvery { oidcService.exchangeCodeForTokens("code-b", any(), any()) } returns tokenSession.right()
+        coEvery { oidcService.getUserInfoClaims(any(), any()) } returns emptyList<KbffClaim>().right()
+        coEvery { oidcService.getLogoutUrl(any()) } returns null.right()
+        every { oidcService.close() } returns Unit
+        val storage = InMemoryKbffSessionStorage()
+
+        application {
+            install(ContentNegotiation) { json() }
+            val config = testAuthConfiguration()
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            routing {
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
+            }
+        }
+
+        val client = createClient { followRedirects = false }
+        coroutineScope {
+            val loginA = client.get("/bff/login")
+            val cookiesA = cookieHeader(loginA)
+            val loginB = client.get("/bff/login") {
+                header(HttpHeaders.Cookie, cookiesA)
+            }
+            val cookiesB = cookieHeader(loginB)
+            val callbackA = async {
+                client.get("/signin-oidc?code=code-a&state=${states[0]}") {
+                    header(HttpHeaders.Cookie, cookiesA)
+                }
+            }
+            exchangeStarted.await()
+
+            val callbackB = client.get("/signin-oidc?code=code-b&state=${states[1]}") {
+                header(HttpHeaders.Cookie, cookiesB)
+            }
+            assertEquals(HttpStatusCode.Found, callbackB.status)
+            val sessionCookie = callbackB.headers.getAll(HttpHeaders.SetCookie).orEmpty()
+                .first { it.startsWith("KBFF_SESSION=") }
+                .substringBefore(";")
+            val userResponse = client.get("/bff/user") {
+                header(HttpHeaders.Cookie, sessionCookie)
+            }
+            val csrfToken = Json.parseToJsonElement(userResponse.bodyAsText())
+                .jsonObject["csrfToken"]!!.jsonPrimitive.content
+            val logout = client.post("/bff/logout") {
+                header(HttpHeaders.Cookie, "$sessionCookie; $cookiesB")
+                header("X-CSRF", csrfToken)
+            }
+            assertEquals(HttpStatusCode.Found, logout.status)
+
+            releaseExchange.complete(Unit)
+            val delayedCallback = callbackA.await()
+            assertEquals(HttpStatusCode.BadRequest, delayedCallback.status)
+            assertEquals(
+                null,
+                delayedCallback.headers.getAll(HttpHeaders.SetCookie)?.firstOrNull { it.startsWith("KBFF_SESSION=") }
+            )
+            val userAfterLogout = client.get("/bff/user") {
+                header(HttpHeaders.Cookie, sessionCookie)
+            }
+            assertEquals(HttpStatusCode.Unauthorized, userAfterLogout.status)
+        }
     }
 
     @Test
     fun `callback binding remains revocable while its commit is active`() = runBlocking {
         val now = AtomicLong(1_000)
         val coordinator = LoginBindingCoordinator(now::get)
-        assertTrue(coordinator.register("binding-active"))
+        assertTrue(coordinator.register("binding-active", "browser-active"))
         val commitStarted = CompletableDeferred<Unit>()
         val completeCommit = CompletableDeferred<Unit>()
         val commit = async {
@@ -96,11 +235,11 @@ class KbffAuthRoutesTest {
         commitStarted.await()
         now.addAndGet(31_000)
 
-        val revocation = async { coordinator.revoke("binding-active") }
+        val revocation = async { coordinator.revokeBrowser("browser-active") }
         completeCommit.complete(Unit)
 
         assertTrue(commit.await())
-        assertEquals("transport-session", revocation.await())
+        assertEquals(setOf("transport-session"), revocation.await())
     }
 
     @Test
@@ -177,8 +316,9 @@ class KbffAuthRoutesTest {
         expectThat(response.status).isEqualTo(HttpStatusCode.Found)
         expectThat(response.headers[HttpHeaders.Location]).isEqualTo("https://auth.com/login")
         
-        val loginBindingCookie = response.headers[HttpHeaders.SetCookie]
-        expectThat(loginBindingCookie).isNotNull().contains("KBFF_LOGIN_BINDING")
+        val loginBindingCookie = response.headers.getAll(HttpHeaders.SetCookie).orEmpty().joinToString("; ")
+        expectThat(loginBindingCookie).contains("KBFF_LOGIN_BINDING")
+        expectThat(loginBindingCookie).contains("KBFF_BROWSER_GENERATION")
         assertFalse(loginBindingCookie.orEmpty().contains("KBFF_SESSION"))
     }
 
@@ -219,7 +359,7 @@ class KbffAuthRoutesTest {
 
         val client = createClient { followRedirects = false }
         val firstLogin = client.get("/bff/login")
-        val oldSessionCookie = firstLogin.headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val oldSessionCookie = cookieHeader(firstLogin)
         now.addAndGet(11)
         val secondLogin = client.get("/bff/login")
         val oldSessionProbe = client.get("/bff/user") {
@@ -1185,7 +1325,7 @@ class KbffAuthRoutesTest {
 
         val client = createClient { followRedirects = false }
         val loginResponse = client.get("/bff/login")
-        val bindingCookie = loginResponse.headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val bindingCookie = cookieHeader(loginResponse)
 
         now.addAndGet(LOGIN_TRANSACTION_TTL_MILLIS + 1L)
         val callbackResponse = client.get("/signin-oidc?code=abc&state=expiring-state") {
@@ -1216,12 +1356,20 @@ class KbffAuthRoutesTest {
         }
 
         val client = createClient { followRedirects = false }
-        val firstBinding = client.get("/bff/login").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
-        val secondBinding = client.get("/bff/login") {
-            header(HttpHeaders.Cookie, firstBinding)
-        }.headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val firstResponse = client.get("/bff/login")
+        val firstCookies = cookieHeader(firstResponse)
+        val secondResponse = client.get("/bff/login") {
+            header(HttpHeaders.Cookie, firstCookies)
+        }
 
-        assertNotEquals(firstBinding, secondBinding)
+        assertNotEquals(
+            cookieValue(firstResponse, "__Host-KBFF_LOGIN_BINDING"),
+            cookieValue(secondResponse, "__Host-KBFF_LOGIN_BINDING")
+        )
+        assertEquals(
+            cookieValue(firstResponse, "__Host-KBFF_BROWSER_GENERATION"),
+            cookieValue(secondResponse, "__Host-KBFF_BROWSER_GENERATION")
+        )
     }
 
     @Test
@@ -1332,5 +1480,15 @@ private suspend fun io.ktor.client.HttpClient.startLogin(
     val response = get(path) {
         existingSessionCookie?.let { header(HttpHeaders.Cookie, it) }
     }
-    return response.headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+    return cookieHeader(response)
 }
+
+private fun cookieHeader(response: HttpResponse): String =
+    response.headers.getAll(HttpHeaders.SetCookie).orEmpty()
+        .joinToString("; ") { it.substringBefore(";") }
+
+private fun cookieValue(response: HttpResponse, name: String): String? =
+    response.headers.getAll(HttpHeaders.SetCookie).orEmpty()
+        .firstOrNull { it.substringBefore('=') == name }
+        ?.substringAfter('=')
+        ?.substringBefore(';')

@@ -28,82 +28,120 @@ private val logger = LoggerFactory.getLogger("com.knowledgespike.feature.kbff.pr
 private val KTOR_SESSION_ID_ATTRIBUTE = AttributeKey<String>("SessionId")
 private const val LOGIN_TRANSACTION_PREFIX = "kbff-login-transaction-"
 private const val LOGIN_BINDING_COOKIE = "KBFF_LOGIN_BINDING"
+private const val BROWSER_GENERATION_COOKIE = "KBFF_BROWSER_GENERATION"
 internal const val LOGIN_TRANSACTION_TTL_MILLIS = 5 * 60 * 1000L
 private const val DEFAULT_MAX_LOGIN_TRANSACTIONS = 1_000
-private const val LOGIN_BINDING_COMMIT_TTL_MILLIS = 30_000L
+private const val DEFAULT_MAX_BROWSER_GENERATIONS = 10_000
+private const val BROWSER_GENERATION_TTL_MILLIS =
+    KbffSession.ABSOLUTE_TIMEOUT_MILLIS + LOGIN_TRANSACTION_TTL_MILLIS
 
 internal class LoginBindingCoordinator(
     private val clockMillis: () -> Long = System::currentTimeMillis
 ) {
-    private class Entry(
+    private class BrowserEntry(
         val mutex: Mutex = Mutex(),
         var revoked: Boolean = false,
-        var sessionId: String? = null,
         var users: Int = 0,
-        @Volatile var expiresAt: Long = 0
+        var expiresAt: Long = 0,
+        val sessionIds: MutableSet<String> = mutableSetOf()
     )
 
-    private val entries = HashMap<String, Entry>()
+    private val bindings = HashMap<String, BrowserEntry>()
+    private val browsers = HashMap<String, BrowserEntry>()
 
-    fun register(bindingId: String): Boolean = synchronized(entries) {
+    fun register(bindingId: String): Boolean = register(bindingId, bindingId)
+
+    fun register(bindingId: String, browserId: String): Boolean = synchronized(bindings) {
         pruneExpired()
-        if (entries.size >= DEFAULT_MAX_LOGIN_TRANSACTIONS) return@synchronized false
-        entries[bindingId] = Entry(expiresAt = clockMillis() + LOGIN_TRANSACTION_TTL_MILLIS)
+        if (bindingId in bindings || bindings.size >= DEFAULT_MAX_LOGIN_TRANSACTIONS) return@synchronized false
+        val existingBrowser = browsers[browserId]
+        if (existingBrowser?.revoked == true) return@synchronized false
+        val entry = existingBrowser ?: run {
+            if (browsers.size >= DEFAULT_MAX_BROWSER_GENERATIONS) return@synchronized false
+            BrowserEntry().also { browsers[browserId] = it }
+        }
+        entry.expiresAt = maxOf(entry.expiresAt, clockMillis() + LOGIN_TRANSACTION_TTL_MILLIS)
+        bindings[bindingId] = entry
         true
     }
 
-    fun remove(bindingId: String): Unit = synchronized(entries) {
-        entries.remove(bindingId)
+    fun isRevoked(browserId: String): Boolean = synchronized(bindings) {
+        pruneExpired()
+        browsers[browserId]?.revoked == true
+    }
+
+    fun remove(bindingId: String): Unit = synchronized(bindings) {
+        bindings.remove(bindingId)
         Unit
     }
 
     suspend fun revoke(bindingId: String): String? {
-        val entry = synchronized(entries) {
+        val browserId = synchronized(bindings) {
             pruneExpired()
-            (entries[bindingId] ?: if (entries.size < DEFAULT_MAX_LOGIN_TRANSACTIONS) {
-                Entry(revoked = true).also { entries[bindingId] = it }
+            bindings[bindingId]
+        } ?: return null
+        return revokeEntry(browserId).lastOrNull()
+    }
+
+    suspend fun revokeBrowser(browserId: String): Set<String> {
+        val entry = synchronized(bindings) {
+            pruneExpired()
+            (browsers[browserId] ?: if (browsers.size < DEFAULT_MAX_BROWSER_GENERATIONS) {
+                BrowserEntry().also { browsers[browserId] = it }
             } else {
                 null
             })?.also { it.users += 1 }
-        } ?: return null
+        } ?: return emptySet()
+        return revokeEntry(entry)
+    }
+
+    private suspend fun revokeEntry(entry: BrowserEntry): Set<String> {
         return try {
             entry.mutex.withLock {
                 entry.revoked = true
-                entry.expiresAt = clockMillis() + LOGIN_TRANSACTION_TTL_MILLIS
-                entry.sessionId
+                entry.expiresAt = clockMillis() + BROWSER_GENERATION_TTL_MILLIS
+                entry.sessionIds.toSet()
             }
         } finally {
-            synchronized(entries) { entry.users -= 1 }
+            synchronized(bindings) { entry.users -= 1 }
         }
     }
 
     suspend fun commit(bindingId: String, sessionId: String, action: suspend () -> Unit): Boolean {
-        val entry = synchronized(entries) { entries[bindingId]?.also { it.users += 1 } } ?: return false
+        val entry = synchronized(bindings) { bindings[bindingId]?.also { it.users += 1 } } ?: return false
         return try {
             entry.mutex.withLock {
                 if (entry.revoked) {
                     false
                 } else {
-                    entry.sessionId = sessionId
-                    entry.expiresAt = clockMillis() + LOGIN_BINDING_COMMIT_TTL_MILLIS
-                    action()
-                    true
+                    entry.sessionIds += sessionId
+                    entry.expiresAt = clockMillis() + BROWSER_GENERATION_TTL_MILLIS
+                    try {
+                        action()
+                        true
+                    } finally {
+                        synchronized(bindings) {
+                            if (bindings[bindingId] === entry) bindings.remove(bindingId)
+                        }
+                    }
                 }
             }
         } finally {
-            synchronized(entries) { entry.users -= 1 }
+            synchronized(bindings) { entry.users -= 1 }
         }
     }
 
     private fun pruneExpired() {
-        val now = System.currentTimeMillis()
-        entries.entries.removeIf { (_, entry) -> entry.users == 0 && entry.expiresAt <= now }
+        val now = clockMillis()
+        bindings.entries.removeIf { (_, entry) -> entry.users == 0 && entry.expiresAt <= now }
+        browsers.entries.removeIf { (_, entry) -> entry.users == 0 && entry.expiresAt <= now }
     }
 }
 
 @Serializable
 private data class StoredLoginTransaction(
     val bindingId: String,
+    val browserId: String,
     val session: KbffSession
 )
 
@@ -160,8 +198,13 @@ fun Route.kbffAuthRoutes(
                 csrfToken = oidcService.generateState()
             )
             val cookieName = loginBindingCookieName(configuration)
+            val browserCookieName = browserGenerationCookieName(configuration)
+            val existingBrowserId = call.cookieValues(browserCookieName).singleOrNull()
+                ?.takeIf(::isValidLoginBindingId)
+                ?.takeUnless(loginBindingCoordinator::isRevoked)
+            val browserId = existingBrowserId ?: java.util.UUID.randomUUID().toString()
             val bindingId = oidcService.generateState()
-            if (!loginBindingCoordinator.register(bindingId)) {
+            if (!loginBindingCoordinator.register(bindingId, browserId)) {
                 call.respond(
                     HttpStatusCode.ServiceUnavailable,
                     KbffErrorResponse("service_unavailable", "Service temporarily unavailable")
@@ -172,7 +215,7 @@ fun Route.kbffAuthRoutes(
             try {
                 loginTransactionStorage.write(
                     transactionKey,
-                    Json.encodeToString(StoredLoginTransaction(bindingId, initialSession))
+                    Json.encodeToString(StoredLoginTransaction(bindingId, browserId, initialSession))
                 )
             } catch (_: SessionCapacityExceededException) {
                 loginBindingCoordinator.remove(bindingId)
@@ -196,6 +239,7 @@ fun Route.kbffAuthRoutes(
                     is arrow.core.Either.Right -> authorizationResult.value
                 }
             call.setLoginBindingCookie(cookieName, bindingId, configuration)
+            call.setBrowserGenerationCookie(browserCookieName, browserId, configuration)
             call.respondRedirect(authUrl)
         }
     }
@@ -217,9 +261,11 @@ fun Route.kbffAuthRoutes(
             }
 
             val cookieName = loginBindingCookieName(configuration)
+            val browserCookieName = browserGenerationCookieName(configuration)
             val bindingIds = call.cookieValues(cookieName)
             val bindingId = bindingIds.singleOrNull()?.takeIf(::isValidLoginBindingId)
-            if (bindingId == null) {
+            val browserId = call.cookieValues(browserCookieName).singleOrNull()?.takeIf(::isValidLoginBindingId)
+            if (bindingId == null || browserId == null) {
                 call.respondInvalidLoginTransaction()
                 return@get
             }
@@ -243,6 +289,7 @@ fun Route.kbffAuthRoutes(
             val loginSession = loginTransaction.session
             if (
                 !constantTimeEquals(loginTransaction.bindingId, bindingId) ||
+                !constantTimeEquals(loginTransaction.browserId, browserId) ||
                 !constantTimeEquals(loginSession.state, state) || loginSession.nonce.isNullOrBlank() ||
                 loginSession.codeVerifier.isNullOrBlank() || loginSession.isExpired()
             ) {
@@ -351,12 +398,19 @@ fun Route.kbffAuthRoutes(
                 return@post
             }
             val cookieName = loginBindingCookieName(configuration)
+            val browserCookieName = browserGenerationCookieName(configuration)
             val bindingId = call.cookieValues(cookieName).singleOrNull()?.takeIf(::isValidLoginBindingId)
-            val pendingSessionId = if (bindingId != null) loginBindingCoordinator.revoke(bindingId) else null
+            val browserId = call.cookieValues(browserCookieName).singleOrNull()?.takeIf(::isValidLoginBindingId)
+            val pendingSessionIds = when {
+                browserId != null -> loginBindingCoordinator.revokeBrowser(browserId)
+                bindingId != null -> setOfNotNull(loginBindingCoordinator.revoke(bindingId))
+                else -> emptySet()
+            }
             val session = call.sessions.get<KbffSession>()
             val currentSessionId = call.kbffSessionTransportId()
             call.clearLoginBindingCookie(cookieName, configuration)
-            setOfNotNull(currentSessionId, pendingSessionId).forEach { sessionId ->
+            call.clearBrowserGenerationCookie(browserCookieName, configuration)
+            (pendingSessionIds + listOfNotNull(currentSessionId)).forEach { sessionId ->
                 sessionStorage?.invalidate(sessionId)
             }
             val logoutUrl = when (val logoutResult = oidcService.getLogoutUrl(session?.idToken)) {
@@ -451,6 +505,9 @@ private suspend fun ApplicationCall.respondInvalidLoginTransaction() {
 private fun loginBindingCookieName(configuration: KbffConfiguration): String =
     if (configuration.isProduction) "__Host-$LOGIN_BINDING_COOKIE" else LOGIN_BINDING_COOKIE
 
+private fun browserGenerationCookieName(configuration: KbffConfiguration): String =
+    if (configuration.isProduction) "__Host-$BROWSER_GENERATION_COOKIE" else BROWSER_GENERATION_COOKIE
+
 private fun loginTransactionKey(state: String): String = "$LOGIN_TRANSACTION_PREFIX$state"
 
 private fun isValidLoginBindingId(value: String): Boolean =
@@ -484,7 +541,38 @@ private fun ApplicationCall.setLoginBindingCookie(
     response.headers.append(HttpHeaders.SetCookie, attributes.joinToString("; "))
 }
 
+private fun ApplicationCall.setBrowserGenerationCookie(
+    name: String,
+    browserId: String,
+    configuration: KbffConfiguration
+) {
+    val attributes = buildList {
+        add("$name=$browserId")
+        add("Path=/")
+        add("Max-Age=${BROWSER_GENERATION_TTL_MILLIS / 1000}")
+        add("HttpOnly")
+        add("SameSite=Lax")
+        if (configuration.isProduction) add("Secure")
+    }
+    response.headers.append(HttpHeaders.SetCookie, attributes.joinToString("; "))
+}
+
 private fun ApplicationCall.clearLoginBindingCookie(
+    name: String,
+    configuration: KbffConfiguration
+) {
+    val attributes = buildList {
+        add("$name=")
+        add("Path=/")
+        add("Max-Age=0")
+        add("HttpOnly")
+        add("SameSite=Lax")
+        if (configuration.isProduction) add("Secure")
+    }
+    response.headers.append(HttpHeaders.SetCookie, attributes.joinToString("; "))
+}
+
+private fun ApplicationCall.clearBrowserGenerationCookie(
     name: String,
     configuration: KbffConfiguration
 ) {

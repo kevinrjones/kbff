@@ -127,7 +127,7 @@ In production, use the `__Host-BFF_SESSION` cookie name with `Secure`, `Path=/`,
 
 `InMemoryKbffSessionStorage` is for local development and tests. Use a durable, shared `KbffSessionStorage` implementation in production, especially when you run more than one application instance. Pass the same storage instance to the session cookie and `kbffAuthRoutes`.
 
-Login state, nonce, and PKCE verifier are stored separately from the user's session. The login flow uses an opaque, HTTP-only `KBFF_LOGIN_BINDING` cookie (the production name has the `__Host-` prefix). A production `KbffSessionStorage` must implement `consume` as an atomic read-and-delete operation across application instances. Stores without atomic consumption reject login callbacks.
+Login state, nonce, and PKCE verifier are stored separately from the user's session. The login flow uses an opaque, HTTP-only `KBFF_LOGIN_BINDING` cookie and an HTTP-only browser-generation cookie (the production names have the `__Host-` prefix). A production `KbffSessionStorage` must implement `consume` as an atomic read-and-delete operation across application instances. Stores without atomic consumption reject login callbacks.
 
 The in-memory store holds up to 2,000 sessions, with a 32 KiB limit for each serialized session. It removes idle sessions after 30 minutes and all sessions after 8 hours. When it reaches capacity, it rejects new sessions until expired records are removed.
 
@@ -187,7 +187,7 @@ When a session has UserInfo claims, token refresh replaces them with current cla
 
 `sslCertificatePath` adds trust anchors to the separate JWKS HTTPS connection. It does not configure the Ktor `HttpClient` engine supplied by the host. Configure that engine to use the intended trust anchors and keep hostname verification enabled for discovery, token, PAR, and UserInfo requests. A permissive host engine can expose client credentials and tokens even when `sslCertificatePath` is set.
 
-Login transaction and callback/logout binding state is process-local. In a multi-instance deployment, use session affinity for the full login flow. A shared authenticated-session store alone does not share the binding revocation state.
+Login transaction and browser-generation state is held in memory by each `kbffAuthRoutes` installation. In a multi-instance deployment, use session affinity so the same installation receives every login, callback, and logout for a browser. A shared session or transaction store alone does not share this revocation state. One installation tracks up to 10,000 browser generations for up to 8 hours and 5 minutes; new login starts receive `503` while that capacity is full. A process restart clears this state. Do not rely on this design for cross-instance or restart-safe revocation; those deployments need durable, shared, atomic generation coordination.
 
 The built-in login transaction store holds up to 1,000 transactions for up to five minutes. It returns `503` when full. Apply a rate limit to login starts at the host or ingress, and monitor capacity errors. The library does not enforce a per-client rate limit.
 
