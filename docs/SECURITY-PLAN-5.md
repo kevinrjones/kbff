@@ -153,6 +153,8 @@ Open design issue: `kbffProxyRoutes` does not receive a session-storage adapter 
 
 Partial groundwork: the opt-in contract and development-only in-memory implementation provide claims, snapshots, conditional updates and invalidation. Tests cover two coordinators sharing one in-memory store, cancellation, stale writes, logout, rotation and expiry. This is not a two-instance production integration.
 
+Blocking regression: two new route tests show that logout during an active claim does not revoke the claim when CSRF is disabled, and is rejected when CSRF is enabled. The claimed session is hidden from Ktor, which then loses the transport ID. A safe fix needs request-bound access to the verified session ID, the matching storage and serializer, and CSRF validation without exposing the claimed token to another refresh. These tests are currently failing and remain in the working tree.
+
 #### Objective
 - [ ] Prevent concurrent instances from reusing rotating refresh tokens or overwriting newer session state.
 
@@ -257,7 +259,7 @@ Open integration issue: the injected Ktor engine's certificate and hostname poli
 
 ### Workstream 11: JWKS Availability and Cancellation (Medium)
 
-Remaining limitation: cancellation stops the coroutine from waiting, but the blocking connection may take longer to close. Cached keys can remain usable for up to five minutes after removal; same-key-ID rotation may fail until refresh. Verify these limits with the deployed provider.
+Remaining limitation: cancellation stops the coroutine from waiting, but the blocking connection may take longer to close. Cached keys can remain usable for up to five minutes after removal; concurrent or rate-limited rotation attempts can temporarily fail. Verify these limits with the deployed provider.
 
 #### Objective
 - [ ] Prevent slow JWKS retrieval from unnecessarily blocking request threads or exhausting bounded workers.
@@ -273,7 +275,8 @@ Remaining limitation: cancellation stops the coroutine from waiting, but the blo
 #### Test updates
 - [x] Test concurrent slow JWKS responses, worker or queue saturation, timeouts, and cancellation.
 - [x] Test new-key-ID rotation and ensure valid keys refresh without accepting invalid signatures.
-- [ ] Verify prompt connection closure and same-key-ID rotation with the deployed provider.
+- [x] Test same-key-ID rotation, invalid signatures, and bounded concurrent refresh attempts.
+- [ ] Verify prompt connection closure and rotation behavior with the deployed provider.
 
 #### Done criteria
 - [ ] Slow JWKS responses remain bounded and cancellable while token validation remains fail-closed.

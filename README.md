@@ -183,14 +183,14 @@ Proxy request bodies are limited to 1 MiB by default with `proxy { maxRequestByt
 
 Refresh result coordination is local to one route installation. A shared session store or session affinity alone does not provide atomic refresh and conditional session writes across instances or rebalancing. The library does not supply a distributed refresh coordinator. Do not rely on it for rotating refresh tokens in a multi-instance deployment until the host provides and verifies shared atomic refresh, revocation, and stale-write protection for all session mutations.
 
-`KbffRefreshSessionStorage` defines optional refresh-claim and conditional-update primitives. The proxy does not use them yet. The in-memory implementation is for development and tests only; these primitives alone do not make Ktor or host session writes safe.
+`KbffRefreshSessionStorage` defines optional refresh-claim and conditional-update primitives. The proxy does not use them yet. Do not use the claim operations with the current Ktor logout flow: an active claim hides the session from Ktor, so logout cannot reliably revoke it. The in-memory implementation is for development and tests only; these primitives alone do not make Ktor or host session writes safe.
 
 ### OIDC Token Validation
 The first login succeeds only when the token response contains a valid ID token. KBFF checks the token signature, expiry, issuer against the configured `authority`, client audience, and the nonce stored for that login. A missing or invalid ID token, or a missing login nonce, stops the login. KBFF does not store tokens from that failed response in the session.
 
 OIDC discovery and every configured provider endpoint must use HTTPS and the same origin as `authority`, unless the origin is listed in `allowedEndpointOrigins`. In non-production mode, explicitly allowed loopback HTTP origins are accepted for local testing. KBFF does not follow redirects for discovery, token, UserInfo, or JWKS requests. OIDC responses and JWKS responses are limited to 1 MiB. The default total request deadline is 10 seconds; connection and inactivity timeouts are 5 seconds.
 
-ID-token validation runs on a bounded worker pool and reuses a JWKS cache for up to five minutes. New key IDs trigger a rate-limited refresh. Reusing an existing key ID for rotated key material can cause validation failures until the cache refreshes, and a removed key may remain accepted until cache expiry. Cancellation stops waiting promptly, but an underlying blocking connection can take longer to close.
+ID-token validation runs on a bounded worker pool and reuses a JWKS cache for up to five minutes. New key IDs and signature failures can trigger a rate-limited refresh, including when a provider rotates key material under the same key ID. Concurrent or rate-limited rotation attempts can temporarily fail. A removed key may remain accepted until refresh or cache expiry. Cancellation stops waiting promptly, but an underlying blocking connection can take longer to close.
 
 Each `OidcService` takes a configuration snapshot when it is created. Changes to the original configuration do not update that service. To change providers or credentials, create and validate a new service and replace it in the host application; coordinate in-flight requests during the replacement.
 

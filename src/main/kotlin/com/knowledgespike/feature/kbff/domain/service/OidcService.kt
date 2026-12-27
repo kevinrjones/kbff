@@ -8,7 +8,10 @@ import com.knowledgespike.feature.kbff.domain.util.constantTimeEquals
 import com.knowledgespike.feature.kbff.domain.util.createSslSocketFactory
 import com.knowledgespike.feature.kbff.domain.util.loadCombinedTrustManager
 import com.nimbusds.jose.JWSAlgorithm
+import com.nimbusds.jose.jwk.source.JWKSetBasedJWKSource
+import com.nimbusds.jose.jwk.source.JWKSetCacheRefreshEvaluator
 import com.nimbusds.jose.jwk.source.JWKSourceBuilder
+import com.nimbusds.jose.proc.BadJWSException
 import com.nimbusds.jose.proc.JWSVerificationKeySelector
 import com.nimbusds.jose.proc.SecurityContext
 import com.nimbusds.jose.util.Resource
@@ -56,6 +59,7 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSocketFactory
 import kotlin.time.Duration.Companion.milliseconds
@@ -119,11 +123,15 @@ class OidcService(
     private data class CachedValidator(
         val issuer: String,
         val jwksUri: URI,
-        val validator: IDTokenValidator
+        val validator: IDTokenValidator,
+        val source: JWKSetBasedJWKSource<SecurityContext>
     )
 
     @Volatile
     private var validatorCache: CachedValidator? = null
+    private val lastJwksRequestNanos = AtomicLong(
+        System.nanoTime() - TimeUnit.MILLISECONDS.toNanos(JWKS_REFRESH_INTERVAL_MILLIS)
+    )
 
     fun close() {
         oidcHttpClient.close()
@@ -518,25 +526,24 @@ class OidcService(
         }
     }
 
-    private fun validatorFor(metadata: OIDCProviderMetadata, jwkSetUri: URI): IDTokenValidator = synchronized(this) {
+    private fun validatorFor(metadata: OIDCProviderMetadata, jwkSetUri: URI): CachedValidator = synchronized(this) {
         val issuer = metadata.issuer.toString()
-        validatorCache?.takeIf { it.issuer == issuer && it.jwksUri == jwkSetUri }?.validator ?: run {
+        validatorCache?.takeIf { it.issuer == issuer && it.jwksUri == jwkSetUri } ?: run {
             val source = JWKSourceBuilder.create<SecurityContext>(jwkSetUri.toURL(), createJwksResourceRetriever())
                 .cache(JWKS_CACHE_TTL_MILLIS, configuration.oidc.requestTimeoutMillis)
                 .refreshAheadCache(false)
                 .rateLimited(JWKS_REFRESH_INTERVAL_MILLIS)
                 .retrying(false)
                 .outageTolerant(false)
-                .build()
+                .build() as JWKSetBasedJWKSource<SecurityContext>
             val selector = JWSVerificationKeySelector(JWSAlgorithm.RS256, source)
             val validator = IDTokenValidator(metadata.issuer, ClientID(configuration.oidc.clientId), selector, null)
-            validatorCache = CachedValidator(issuer, jwkSetUri, validator)
-            validator
+            CachedValidator(issuer, jwkSetUri, validator, source).also { validatorCache = it }
         }
     }
 
     private suspend fun validateIdTokenOffThread(
-        validator: IDTokenValidator,
+        cached: CachedValidator,
         idToken: String,
         nonce: String?,
         requireNonce: Boolean
@@ -544,7 +551,16 @@ class OidcService(
         val task = FutureTask {
             try {
                 val validationNonce = nonce?.takeIf(String::isNotBlank)?.takeIf { requireNonce }?.let(::Nonce)
-                continuation.resume(validator.validate(SignedJWT.parse(idToken), validationNonce))
+                val token = SignedJWT.parse(idToken)
+                val claims = try {
+                    cached.validator.validate(token, validationNonce)
+                } catch (_: BadJWSException) {
+                    cached.source.jwkSetSource.getJWKSet(
+                        JWKSetCacheRefreshEvaluator.forceRefresh(), System.currentTimeMillis(), null
+                    )
+                    cached.validator.validate(token, validationNonce)
+                }
+                continuation.resume(claims)
             } catch (error: Exception) {
                 continuation.resumeWithException(error)
             }
@@ -887,6 +903,7 @@ class OidcService(
         if (endpoint == null || !isTrustedEndpoint(endpoint)) {
             throw IOException("JWKS endpoint is outside the configured trust policy")
         }
+        reserveJwksRequest()
 
         val oidc = configuration.oidc
         val connection = url.openConnection() as? HttpURLConnection
@@ -934,6 +951,17 @@ class OidcService(
             throw IOException("JWKS request was interrupted", interrupted)
         } catch (failure: ExecutionException) {
             throw (failure.cause as? IOException ?: IOException("JWKS retrieval failed", failure.cause))
+        }
+    }
+
+    private fun reserveJwksRequest() {
+        while (true) {
+            val previous = lastJwksRequestNanos.get()
+            val now = System.nanoTime()
+            if (now - previous < TimeUnit.MILLISECONDS.toNanos(JWKS_REFRESH_INTERVAL_MILLIS)) {
+                throw IOException("JWKS retrieval rate limit reached")
+            }
+            if (lastJwksRequestNanos.compareAndSet(previous, now)) return
         }
     }
 

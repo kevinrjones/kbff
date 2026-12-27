@@ -1,3 +1,19 @@
+### JWKS Same-Key-ID Rotation (Deployment Verification Open)
+
+- **Date:** 2026-12-27 08:31 GMT
+- **What shipped:** Signature failures can trigger a rate-limited JWKS refresh and fully validated retry.
+- **Key decisions:** Limit outbound JWKS requests per service instance; keep validation fail-closed.
+- **Gotchas:** Concurrent rotation attempts can temporarily fail; removed keys can remain cached, and blocking connections can outlive cancellation.
+- **Test coverage:** Same-key-ID rotation, invalid signatures, concurrent failures, and focused OIDC suites. Two unrelated logout regressions remain failing.
+- **Complexity:** `lizard` found no threshold violations; no additional refactor was needed.
+
+### Refresh Claim and Logout Regression (Open)
+
+- **Date:** 2026-12-27 08:28 GMT
+- **Finding:** Logout cannot reliably revoke a session while an opt-in refresh claim hides it from Ktor.
+- **Decision:** Do not use the claim operations with the current Ktor logout flow until verified request-bound session access is designed.
+- **Test coverage:** Two route reproductions remain failing: logout with CSRF disabled leaves the claim committable; logout with CSRF enabled is rejected.
+
 ### Delayed Callback Regression (Network Verification Open)
 
 - **Date:** 2026-12-27 08:24 GMT

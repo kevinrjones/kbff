@@ -610,6 +610,87 @@ class OidcServiceIdTokenValidationTest {
     }
 
     @Test
+    fun `same key ID rotation refreshes the cached signing key`() {
+        val original = RSAKeyGenerator(2048).keyID("shared").generate()
+        val rotated = RSAKeyGenerator(2048).keyID("shared").generate()
+        val rotatedAgain = RSAKeyGenerator(2048).keyID("shared").generate()
+        val keys = AtomicReference(JWKSet(original.toPublicJWK()).toString())
+        val token = AtomicReference(tokenResponse(signedIdToken(original)))
+        val requests = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/jwks") { exchange ->
+                requests.incrementAndGet()
+                val body = keys.get().toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        val (service, client) = createService(
+            "http://127.0.0.1:${server.address.port}/jwks", token.get(), tokenBodyProvider = token::get
+        )
+        try {
+            runBlocking {
+                suspend fun exchange() = service.exchangeCodeForTokens("code", "verifier", loginSession())
+                assertTrue(exchange() is Either.Right)
+                assertEquals(1, requests.get())
+                keys.set(JWKSet(rotated.toPublicJWK()).toString())
+                token.set(tokenResponse(signedIdToken(rotated)))
+                delay(1_100)
+                assertTrue(exchange() is Either.Right, "The new key with the same ID should validate")
+                assertEquals(2, requests.get())
+                token.set(tokenResponse(signedIdToken(original)))
+                assertTrue(exchange() is Either.Left, "The replaced key must not validate")
+                keys.set(JWKSet(rotatedAgain.toPublicJWK()).toString())
+                token.set(tokenResponse(signedIdToken(rotatedAgain, nonce = "wrong-nonce")))
+                delay(1_100)
+                assertTrue(exchange() is Either.Left, "A refreshed signature must not bypass nonce validation")
+                assertEquals(3, requests.get())
+                token.set(tokenResponse(signedIdToken(rotatedAgain)))
+                assertTrue(exchange() is Either.Right)
+                assertEquals(3, requests.get())
+            }
+        } finally {
+            service.close()
+            client.close()
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `concurrent invalid signatures are rejected with rate limited refreshes`() {
+        val requests = AtomicInteger()
+        withJwksServer(requests) { jwksUri, signingKey ->
+            val impostor = RSAKeyGenerator(2048).keyID(signingKey.keyID).generate()
+            val token = AtomicReference(tokenResponse(signedIdToken(signingKey)))
+            val (service, client) = createService(jwksUri, token.get(), tokenBodyProvider = token::get)
+            try {
+                runBlocking {
+                    suspend fun exchange() = service.exchangeCodeForTokens("code", "verifier", loginSession())
+                    assertTrue(exchange() is Either.Right)
+                    token.set(tokenResponse(signedIdToken(impostor)))
+                    delay(1_100)
+                    val results = (1..20).map { async(Dispatchers.Default) { exchange() } }.awaitAll()
+                    assertTrue(results.all { it is Either.Left })
+                    assertEquals(2, requests.get(), "Concurrent failures should trigger only one refresh")
+                    assertTrue(exchange() is Either.Left)
+                    assertEquals(2, requests.get(), "Repeated failures must respect the refresh interval")
+                    token.set(tokenResponse(signedIdToken(signingKey)))
+                    assertTrue(exchange() is Either.Right)
+                    delay(1_100)
+                    token.set(tokenResponse(signedIdToken(impostor)))
+                    assertTrue(exchange() is Either.Left)
+                    assertEquals(3, requests.get(), "A later failure may trigger one more refresh")
+                }
+            } finally {
+                service.close()
+                client.close()
+            }
+        }
+    }
+
+    @Test
     fun `cancelling slow JWKS validation releases the calling dispatcher`() {
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)
