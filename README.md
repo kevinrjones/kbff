@@ -204,6 +204,8 @@ Login transaction and browser-generation state is held in memory by each `kbffAu
 
 Pending logins that carry an existing session are also linked to that session, so logout can revoke them before the browser receives a new generation cookie. This coordination is process-local. Parent-session tracking is bounded; if it overflows during logout, new parent-linked logins fail closed until the retention window expires.
 
+A route-level regression holds a callback response for 31 seconds while logout is in flight, then checks that its session cookie is rejected. The test uses an in-memory transport; network intermediaries and multi-instance deployments need separate verification.
+
 The built-in login transaction store holds up to 1,000 transactions for up to five minutes. It returns `503` when full. Each route installation also allows 10 login starts per remote address in a fixed 60-second window and tracks at most 10,000 addresses; excess starts return `429`. Behind a reverse proxy, this address can represent the proxy rather than an individual client, so users may share a limit. The limit is process-local and does not replace a trusted ingress rate limit. Monitor capacity and rate-limit errors.
 
 Add only exact origins to `allowedEndpointOrigins`, for example `https://keys.example.net` or `https://login.example.net:8443`. Do not add a path or a wildcard. Keep this list as short as possible.

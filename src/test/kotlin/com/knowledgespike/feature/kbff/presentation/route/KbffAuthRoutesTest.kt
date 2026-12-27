@@ -17,6 +17,7 @@ import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
 import io.ktor.server.application.*
 import io.ktor.server.plugins.contentnegotiation.*
+import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
@@ -396,6 +397,77 @@ class KbffAuthRoutesTest {
             assertEquals(HttpStatusCode.Found, logout.status)
             releaseExchange.complete(Unit)
             assertEquals(HttpStatusCode.BadRequest, callback.await().status)
+        }
+    }
+
+    @Test
+    fun `logout invalidates callback cookie delivered after previous retention window`() = testApplication {
+        val now = System.currentTimeMillis()
+        val existing = KbffSession(
+            sessionId = "existing", accessToken = "existing-access", csrfToken = "existing-csrf",
+            expiresAt = now + 120_000, createdAt = now, lastAccessedAt = now
+        )
+        val logoutReadSession = CompletableDeferred<Unit>()
+        val releaseLogout = CompletableDeferred<Unit>()
+        val state = java.util.concurrent.atomic.AtomicReference<String>()
+        val oidcService = mockk<OidcService>()
+        every { oidcService.generateState() } answers { java.util.UUID.randomUUID().toString() }
+        every { oidcService.generateNonce() } returns "nonce"
+        every { oidcService.generateCodeVerifier() } returns "verifier"
+        every { oidcService.generateCodeChallenge(any()) } returns "challenge"
+        coEvery { oidcService.getAuthorizationUrl(any(), any(), any()) } answers {
+            state.set(firstArg())
+            "https://auth.example.com/authorize".right()
+        }
+        coEvery { oidcService.exchangeCodeForTokens(any(), any(), any()) } returns KbffSession(
+            sessionId = "new", accessToken = "new-access", expiresAt = now + 120_000,
+            claims = listOf(KbffClaim("sub", "user-123"))
+        ).right()
+        coEvery { oidcService.getUserInfoClaims(any(), any()) } returns emptyList<KbffClaim>().right()
+        coEvery { oidcService.getLogoutUrl(any()) } returns null.right()
+        every { oidcService.close() } returns Unit
+        val storage = InMemoryKbffSessionStorage()
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            intercept(ApplicationCallPipeline.Plugins) {
+                if (call.request.path() == "/bff/logout") {
+                    assertEquals(existing, call.sessions.get<KbffSession>())
+                    logoutReadSession.complete(Unit)
+                    releaseLogout.await()
+                }
+            }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(existing)
+                    call.respond("ok")
+                }
+                kbffAuthRoutes(oidcService, testAuthConfiguration(), sessionStorage = storage)
+            }
+        }
+        val client = createClient { followRedirects = false }
+        val oldCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(';')
+        val login = client.get("/bff/login") { header(HttpHeaders.Cookie, oldCookie) }
+        val loginCookies = cookieHeader(login)
+        coroutineScope {
+            val logout = async {
+                client.post("/bff/logout") {
+                    header(HttpHeaders.Cookie, "$oldCookie; $loginCookies")
+                    header("X-CSRF", "existing-csrf")
+                }
+            }
+            logoutReadSession.await()
+            val callback = client.get("/signin-oidc?code=code-a&state=${state.get()}") {
+                header(HttpHeaders.Cookie, "$oldCookie; $loginCookies")
+            }
+            assertEquals(HttpStatusCode.Found, callback.status)
+            val delayedCookie = callback.headers.getAll(HttpHeaders.SetCookie).orEmpty()
+                .first { it.startsWith("KBFF_SESSION=") }.substringBefore(';')
+            delay(31_000)
+            releaseLogout.complete(Unit)
+            assertEquals(HttpStatusCode.Found, logout.await().status)
+            val afterLogout = client.get("/bff/user") { header(HttpHeaders.Cookie, delayedCookie) }
+            assertEquals(HttpStatusCode.Unauthorized, afterLogout.status)
         }
     }
 

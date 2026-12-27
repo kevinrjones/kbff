@@ -1,3 +1,12 @@
+### Delayed Callback Regression (Network Verification Open)
+
+- **Date:** 2026-12-27 08:24 GMT
+- **What shipped:** Added an in-flight logout test that holds a committed callback response for 31 seconds before delivering its cookie.
+- **Key decisions:** Verify the old 30-second expiry by temporarily restoring it and confirming the test fails.
+- **Gotchas:** The test uses Ktor's in-memory transport; real intermediaries and shared-instance revocation remain unverified.
+- **Test coverage:** Delayed callback cookie, logout ordering, old retention mutation, and the full Gradle suite.
+- **Complexity:** No production logic changed; no new complexity refactor was needed.
+
 ### Security Header Policy (Host Ownership Open)
 
 - **Date:** 2026-12-27 08:19 GMT

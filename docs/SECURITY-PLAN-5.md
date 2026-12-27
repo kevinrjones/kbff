@@ -48,6 +48,7 @@ Dependencies:
 - [x] Pause callback A during token exchange, start login B, log out, then release A; confirm no new session can authenticate.
 - [x] Advance beyond the previous 30-second retention period and verify the committed session remains included in browser-generation revocation; verify concurrent commit/revocation ordering.
 - [x] Pause a callback, log out with the existing session but without the new browser cookie, and verify that the callback is rejected. Test parent-capacity overflow and expiry.
+- [x] Hold a committed callback response for 31 seconds while logout is in flight, then deliver its cookie and verify rejection. This uses Ktor's in-memory test transport; the test fails when the old 30-second retention is restored.
 - [ ] Test a real delayed HTTP response, revocation failures, and cross-instance behavior; cross-instance and restart-safe deployments are not supported by this in-memory coordinator.
 
 #### Done criteria
