@@ -143,7 +143,8 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
             val returnUrl = buildCurrentRequestUrl()
             val safeReturnUrl = normalizeReturnUrl(
                 returnUrl = returnUrl,
-                callbackPath = callbackPath
+                callbackPath = callbackPath,
+                disallowedPaths = listOf(loginPath)
             )
             val resolvedLoginPath = resolveLoginPath()
             val parsed = runCatching { URI(resolvedLoginPath) }.getOrNull()

@@ -260,13 +260,15 @@ fun Route.kbffAuthRoutes(
                 return@get
             }
 
+            val disallowedReturnPaths = listOf(loginPath, logoutPath)
             val requestedReturnUrl = call.parameters["returnUrl"]
-            if (isUnsafeReturnUrl(requestedReturnUrl, callbackPath)) {
+            if (isUnsafeReturnUrl(requestedReturnUrl, callbackPath, disallowedReturnPaths)) {
                 logger.warn("Rejected unsafe returnUrl during login")
             }
             val returnUrl = normalizeReturnUrl(
                 returnUrl = requestedReturnUrl,
-                callbackPath = callbackPath
+                callbackPath = callbackPath,
+                disallowedPaths = disallowedReturnPaths
             )
             logger.debug("Handling login request")
             val state = oidcService.generateState()
@@ -461,7 +463,8 @@ fun Route.kbffAuthRoutes(
 
             val redirectUrl = normalizeReturnUrl(
                 returnUrl = loginSession.returnUrl,
-                callbackPath = callbackPath
+                callbackPath = callbackPath,
+                disallowedPaths = listOf(loginPath, logoutPath)
             )
             logger.info("Successfully authenticated user")
             val rotatedTransportId = java.util.UUID.randomUUID().toString()

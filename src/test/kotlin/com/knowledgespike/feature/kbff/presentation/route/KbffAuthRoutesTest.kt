@@ -686,6 +686,50 @@ class KbffAuthRoutesTest {
     }
 
     @Test
+    fun `normalizeReturnUrl rejects encoded slashes and backslashes`() {
+        val payloads = listOf(
+            "/%2Fevil.com",
+            "/%2f/evil.com",
+            "/%2F@evil.com",
+            "/%5Cevil.com",
+            "/%5cevil.com",
+            "/\\evil.com",
+            "/app\r\nSet-Cookie: a=b"
+        )
+        payloads.forEach { payload ->
+            expectThat(normalizeReturnUrl(payload, "/signin-oidc")).isEqualTo("/")
+            assertTrue(isUnsafeReturnUrl(payload, "/signin-oidc"), "Expected unsafe: $payload")
+        }
+    }
+
+    @Test
+    fun `normalizeReturnUrl preserves raw query encoding`() {
+        val result = normalizeReturnUrl(
+            returnUrl = "/app?next=a%26admin=true&redirect=%2Fhome",
+            callbackPath = "/signin-oidc"
+        )
+
+        expectThat(result).isEqualTo("/app?next=a%26admin=true&redirect=%2Fhome")
+    }
+
+    @Test
+    fun `normalizeReturnUrl rejects callback variants and auth paths`() {
+        val disallowed = listOf("/bff/login", "/bff/logout")
+        val variants = listOf(
+            "/signin-oidc/",
+            "/foo/../signin-oidc",
+            "/signin-oidc;x=1",
+            "/bff/login",
+            "/bff/login/",
+            "/bff/logout",
+            "/a/../bff/logout;foo=bar"
+        )
+        variants.forEach { variant ->
+            expectThat(normalizeReturnUrl(variant, "/signin-oidc", disallowed)).isEqualTo("/")
+        }
+    }
+
+    @Test
     fun `test login redirect`() = testApplication {
         val oidcService = mockk<OidcService>()
         every { oidcService.generateState() } returns "state123"

@@ -25,7 +25,8 @@ import java.net.URI
  */
 internal fun normalizeReturnUrl(
     returnUrl: String?,
-    callbackPath: String
+    callbackPath: String,
+    disallowedPaths: Collection<String> = emptyList()
 ): String {
     val fallback = "/"
     val candidate = returnUrl?.trim().orEmpty()
@@ -38,41 +39,94 @@ internal fun normalizeReturnUrl(
     }
 
     val uri = runCatching { URI(candidate) }.getOrNull() ?: return fallback
-    if (isCallbackUrl(uri.path.orEmpty(), callbackPath)) {
+    val rawPath = uri.rawPath ?: return fallback
+    val decodedPath = uri.path ?: return fallback
+    if (!isSafeRelativePath(rawPath, decodedPath)) {
         return fallback
     }
 
-    return URI(null, null, uri.path, uri.query, null).toString()
+    val blockedPaths = buildList {
+        add(callbackPath)
+        addAll(disallowedPaths)
+    }
+    if (isDisallowedReturnPath(decodedPath, blockedPaths)) {
+        return fallback
+    }
+
+    val rawQuery = uri.rawQuery
+    if (rawQuery != null && rawQuery.any { it.isISOControl() }) {
+        return fallback
+    }
+
+    val sanitized = if (rawQuery != null) "$rawPath?$rawQuery" else rawPath
+    if (!sanitized.startsWith("/") || sanitized.startsWith("//") || sanitized.startsWith("/\\")) {
+        return fallback
+    }
+    return sanitized
 }
 
-internal fun isUnsafeReturnUrl(returnUrl: String?, callbackPath: String): Boolean {
-    val sanitized = normalizeReturnUrl(returnUrl, callbackPath)
+internal fun isUnsafeReturnUrl(
+    returnUrl: String?,
+    callbackPath: String,
+    disallowedPaths: Collection<String> = emptyList()
+): Boolean {
+    val sanitized = normalizeReturnUrl(returnUrl, callbackPath, disallowedPaths)
     val raw = returnUrl?.trim().orEmpty()
     return raw.isNotEmpty() && sanitized == "/" && raw != "/"
 }
 
 private fun isAllowedRelativeReturnUrl(returnUrl: String): Boolean {
+    if (returnUrl.any { it.isISOControl() } || returnUrl.contains('\\')) {
+        return false
+    }
     if (!returnUrl.startsWith("/") || returnUrl.startsWith("//")) {
         return false
     }
 
     val uri = runCatching { URI(returnUrl) }.getOrNull() ?: return false
-    if (uri.scheme != null || uri.authority != null) {
+    if (uri.scheme != null || uri.authority != null || uri.rawAuthority != null || uri.host != null || uri.userInfo != null) {
         return false
     }
 
     return true
 }
 
-
-private fun isCallbackUrl(returnUrl: String, callbackPath: String): Boolean {
-    if (returnUrl == callbackPath) {
-        return true
+private fun isSafeRelativePath(rawPath: String, decodedPath: String): Boolean {
+    if (!rawPath.startsWith("/") || rawPath.startsWith("//")) {
+        return false
     }
+    val lowerRaw = rawPath.lowercase()
+    if (lowerRaw.contains("%2f") || lowerRaw.contains("%5c") || rawPath.contains('\\')) {
+        return false
+    }
+    if (!decodedPath.startsWith("/") || decodedPath.startsWith("//") || decodedPath.startsWith("/\\")) {
+        return false
+    }
+    if (decodedPath.contains('\\') || decodedPath.any { it.isISOControl() }) {
+        return false
+    }
+    return true
+}
 
-    return runCatching {
-        URI(returnUrl).path == callbackPath
-    }.getOrDefault(false)
+private fun isDisallowedReturnPath(candidatePath: String, disallowedPaths: Collection<String>): Boolean {
+    val normalizedCandidate = normalizePathForComparison(candidatePath)
+    return disallowedPaths.any { disallowed ->
+        val disallowedPath = runCatching { URI(disallowed).path }.getOrNull()?.takeIf { it.isNotBlank() } ?: disallowed
+        normalizedCandidate == normalizePathForComparison(disallowedPath)
+    }
+}
+
+private fun normalizePathForComparison(path: String): String {
+    val segments = mutableListOf<String>()
+    for (rawSegment in path.split('/')) {
+        val segment = rawSegment.substringBefore(';')
+        when (segment) {
+            "", "." -> continue
+            ".." -> if (segments.isNotEmpty()) segments.removeAt(segments.lastIndex)
+            else -> segments.add(segment)
+        }
+    }
+    return if (segments.isEmpty()) "/" else "/" + segments.joinToString("/")
 }
 
 internal suspend fun ApplicationCall.requireAuthenticatedSession(
