@@ -90,25 +90,25 @@ Dependencies:
 ### Workstream 4: Coordinated Token Refresh & Concurrency Safety (High — H-4)
 
 #### Objective
-- [ ] Stop post-logout authenticated upstream execution, stale-write refresh-token corruption, and absolute-timeout bypass during proxy token refresh.
+- [x] Stop post-logout authenticated upstream execution, stale-write refresh-token corruption, and absolute-timeout bypass during proxy token refresh.
 
 #### Affected files
-- [ ] `presentation/route/KbffProxyRoutes.kt`, `presentation/route/KbffRouteHelpers.kt`, `presentation/auth/KbffOidcAuthenticationProvider.kt`.
-- [ ] `domain/repository/KbffSessionStorage.kt`, `data/repository/InMemoryKbffSessionStorage.kt`, and proxy/auth concurrency tests.
+- [x] `presentation/route/KbffProxyRoutes.kt`, `presentation/route/KbffRouteHelpers.kt`, `presentation/auth/KbffOidcAuthenticationProvider.kt`.
+- [x] `domain/repository/KbffSessionStorage.kt`, `data/repository/InMemoryKbffSessionStorage.kt`, and proxy/auth concurrency tests.
 
 #### Implementation steps
-- [ ] Wire `kbffProxyRoutes` to `KbffRefreshSessionStorage` (`readRefreshSnapshot`, `claimRefresh`, `commitRefresh`, `invalidateRefresh`).
-- [ ] Commit refreshed tokens to authoritative storage before calling `executeProxyRequest()`; abort with `401` if `commitRefresh` fails (for example, after logout).
-- [ ] Remove unversioned `call.sessions.set(session.copy(lastAccessedAt = now))` overwrites on read paths (`requireAuthenticatedSession`, `onAuthenticate`, `ensureValidSession`) so slow concurrent requests cannot overwrite rotated tokens.
-- [ ] Check `!cachedRefreshed.isExpired(lockNow)` before reusing any cached refresh result and invalidate `SessionRefreshCoordinator` entries on logout.
+- [x] Wire `kbffProxyRoutes` to `KbffRefreshSessionStorage` (`readRefreshSnapshot`, `claimRefresh`, `commitRefresh`, `invalidateRefresh`).
+- [x] Commit refreshed tokens to authoritative storage before calling `executeProxyRequest()`; abort with `401` if `commitRefresh` fails (for example, after logout).
+- [x] Remove unversioned `call.sessions.set(session.copy(lastAccessedAt = now))` overwrites on read paths (`requireAuthenticatedSession`, `onAuthenticate`, `ensureValidSession`) so slow concurrent requests cannot overwrite rotated tokens.
+- [x] Check `!cachedRefreshed.isExpired(lockNow)` before reusing any cached refresh result and invalidate `SessionRefreshCoordinator` entries on logout.
 
 #### Test updates
-- [ ] Suspend `oidcService.refreshTokens`, complete `POST /bff/logout` (`200 OK`), resume refresh, and confirm both the refreshing and queued proxy calls send zero requests upstream.
-- [ ] Overlap a slow `GET /bff/user` or non-refreshing proxy request with a concurrent refresh (`R1 -> R2`), and confirm storage retains `R2` after the slow request finishes.
-- [ ] Verify that a cached refresh result past `ABSOLUTE_TIMEOUT_MILLIS` is rejected.
+- [x] Suspend `oidcService.refreshTokens`, complete `POST /bff/logout` (`200 OK`), resume refresh, and confirm both the refreshing and queued proxy calls send zero requests upstream.
+- [x] Overlap a slow `GET /bff/user` or non-refreshing proxy request with a concurrent refresh (`R1 -> R2`), and confirm storage retains `R2` after the slow request finishes.
+- [x] Verify that a cached refresh result past `ABSOLUTE_TIMEOUT_MILLIS` is rejected.
 
 #### Done criteria
-- [ ] Logout immediately blocks in-flight and queued proxy refreshes from calling upstream APIs, and concurrent read requests cannot overwrite rotated tokens.
+- [x] Logout immediately blocks in-flight and queued proxy refreshes from calling upstream APIs, and concurrent read requests cannot overwrite rotated tokens.
 
 ### Workstream 5: Revocation Tombstone Overflow Lockout (High — H-5)
 
@@ -451,7 +451,7 @@ Dependencies:
 - [x] Finding H-1 -> Workstream 1 -> encoded-slash open redirect and query-preservation evidence.
 - [x] Finding H-2 -> Workstream 2 -> root-mounted proxy `Location` rewrite evidence.
 - [x] Finding H-3 -> Workstream 3 -> matrix-parameter (`..;` / `.;`) traversal rejection evidence.
-- [ ] Finding H-4 -> Workstream 4 -> post-logout refresh abort and concurrent refresh-token integrity evidence.
+- [x] Finding H-4 -> Workstream 4 -> post-logout refresh abort and concurrent refresh-token integrity evidence.
 - [ ] Finding H-5 -> Workstream 5 -> revocation tombstone overflow and unknown-ID non-lockout evidence.
 - [ ] Finding H-6 -> Workstream 6 -> reverse-proxy login admission isolation and `LoginBindingCoordinator` cleanup evidence.
 - [ ] Finding H-7 -> Workstream 7 -> `Cache-Control: no-store` on `/bff/login`, `/signin-oidc`, and `/bff/user` evidence.

@@ -347,7 +347,6 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
             return
         }
 
-        context.call.sessions.set(session.copy(lastAccessedAt = System.currentTimeMillis()))
         context.principal(principal)
     }
 }

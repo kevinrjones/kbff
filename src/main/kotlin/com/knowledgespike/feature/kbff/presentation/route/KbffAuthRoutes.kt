@@ -531,6 +531,9 @@ fun Route.kbffAuthRoutes(
                 return@post
             }
 
+            session?.sessionId?.let { sessionId ->
+                call.application.attributes.getOrNull(KbffRefreshCoordinatorKey)?.invalidate(sessionId)
+            }
             call.clearLoginBindingCookie(cookieName, configuration)
             call.clearBrowserGenerationCookie(browserCookieName, configuration)
             val logoutUrl = when (val logoutResult = oidcService.getLogoutUrl(session?.idToken)) {

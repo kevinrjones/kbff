@@ -152,9 +152,7 @@ internal suspend fun ApplicationCall.requireAuthenticatedSession(
         respondUnauthorized()
         return null
     }
-    val activeSession = session.copy(lastAccessedAt = now)
-    sessions.set(activeSession)
-    return activeSession
+    return session
 }
 
 internal suspend fun ApplicationCall.respondUnauthorized() {
