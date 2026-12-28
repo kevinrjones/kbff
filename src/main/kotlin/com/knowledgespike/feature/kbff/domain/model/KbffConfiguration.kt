@@ -23,7 +23,7 @@ data class OidcConfiguration(
     val scopes: List<String> = listOf("openid", "profile"),
     val redirectUri: String = "",
     val postLogoutRedirectUri: String = "",
-    val includeIdTokenHintInLogout: Boolean = true,
+    val includeIdTokenHintInLogout: Boolean = false,
     val sslTrustAll: Boolean = false,
     val sslCertificatePath: String? = null,
     val connectTimeoutMillis: Long = 5000L,
@@ -104,7 +104,7 @@ class OidcConfigurationBuilder {
     var scopes: List<String> = listOf("openid", "profile")
     var redirectUri: String = ""
     var postLogoutRedirectUri: String = ""
-    var includeIdTokenHintInLogout: Boolean = true
+    var includeIdTokenHintInLogout: Boolean = false
     var sslTrustAll: Boolean = false
     var sslCertificatePath: String? = null
     var connectTimeoutMillis: Long = 5000L

@@ -198,21 +198,21 @@ Dependencies:
 ### Workstream 9: Default `id_token_hint` Exposure on Logout (Medium — M-1)
 
 #### Objective
-- [ ] Keep raw signed ID tokens out of browser JavaScript responses and logout URLs by default.
+- [x] Keep raw signed ID tokens out of browser JavaScript responses and logout URLs by default.
 
 #### Affected files
-- [ ] `domain/model/KbffConfiguration.kt`, `domain/service/OidcService.kt`, `presentation/route/KbffAuthRoutes.kt`, `README.md`, and tests.
+- [x] `domain/model/KbffConfiguration.kt`, `domain/service/OidcService.kt`, `presentation/route/KbffAuthRoutes.kt`, `README.md`, and tests.
 
 #### Implementation steps
-- [ ] Change the default of `OidcConfiguration.includeIdTokenHintInLogout` from `true` to `false` so logout URLs send `client_id` and `post_logout_redirect_uri` by default.
-- [ ] Document the token-exposure trade-off for opting into `includeIdTokenHintInLogout = true`.
+- [x] Change the default of `OidcConfiguration.includeIdTokenHintInLogout` from `true` to `false` so logout URLs send `client_id` and `post_logout_redirect_uri` by default.
+- [x] Document the token-exposure trade-off for opting into `includeIdTokenHintInLogout = true`.
 
 #### Test updates
-- [ ] Assert `OidcConfiguration().includeIdTokenHintInLogout == false`.
-- [ ] Confirm default logout URLs include `client_id` and omit `id_token_hint`, while explicit opt-in still includes `id_token_hint`.
+- [x] Assert `OidcConfiguration().includeIdTokenHintInLogout == false`.
+- [x] Confirm default logout URLs include `client_id` and omit `id_token_hint`, while explicit opt-in still includes `id_token_hint`.
 
 #### Done criteria
-- [ ] Default logout responses never expose raw ID tokens to browser JavaScript or URLs.
+- [x] Default logout responses never expose raw ID tokens to browser JavaScript or URLs.
 
 ### Workstream 10: Immutable Configuration Snapshots Across Routes & Security Helpers (Medium — M-2)
 
@@ -456,7 +456,7 @@ Dependencies:
 - [x] Finding H-6 -> Workstream 6 -> reverse-proxy login admission isolation and `LoginBindingCoordinator` cleanup evidence.
 - [x] Finding H-7 -> Workstream 7 -> `Cache-Control: no-store` on `/bff/login`, `/signin-oidc`, and `/bff/user` evidence.
 - [x] Finding H-8 -> Workstream 8 -> fail-fast production cookie attributes and `SessionStorage` match evidence.
-- [ ] Finding M-1 -> Workstream 9 -> default omission of `id_token_hint` on logout evidence.
+- [x] Finding M-1 -> Workstream 9 -> default omission of `id_token_hint` on logout evidence.
 - [ ] Finding M-2 -> Workstream 10 -> immutable `KbffConfiguration` snapshot enforcement evidence.
 - [ ] Finding M-3 -> Workstream 11 -> RFC 9207 `iss` verification and error-callback cleanup evidence.
 - [ ] Finding M-4 -> Workstream 12 -> ID-token `at_hash` verification evidence.

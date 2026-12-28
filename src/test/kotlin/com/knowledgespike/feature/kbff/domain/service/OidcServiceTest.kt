@@ -264,6 +264,7 @@ class OidcServiceTest {
 
     @Test
     fun `test logout url construction`(): Unit = runBlocking {
+        expectThat(com.knowledgespike.feature.kbff.domain.model.OidcConfiguration().includeIdTokenHintInLogout).isFalse()
         val service = createService(MockEngine { request ->
             if (request.url.encodedPath == "/.well-known/openid-configuration") {
                 respond(metadataResponse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
@@ -276,7 +277,40 @@ class OidcServiceTest {
             is Either.Left -> error("Expected logout URL, got ${result.value.message}")
             is Either.Right -> result.value
         }
-        
+
+        val uri = Url(url!!)
+        expectThat(uri.encodedPath).isEqualTo("/connect/logout")
+        expectThat(uri.parameters["id_token_hint"]).isNull()
+        expectThat(uri.parameters["client_id"]).isEqualTo("test-client")
+        expectThat(uri.parameters["post_logout_redirect_uri"]).isEqualTo("https://app.example.com/logout-callback")
+    }
+
+    @Test
+    fun `logout url includes id_token_hint when explicitly opted in`(): Unit = runBlocking {
+        val mockEngine = MockEngine { request ->
+            if (request.url.encodedPath == "/.well-known/openid-configuration") {
+                respond(metadataResponse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            } else {
+                respondError(HttpStatusCode.NotFound)
+            }
+        }
+        val config = KbffConfiguration().apply {
+            oidc {
+                authority = "https://auth.example.com"
+                clientId = "test-client"
+                clientSecret = "test-secret"
+                redirectUri = "https://app.example.com/callback"
+                postLogoutRedirectUri = "https://app.example.com/logout-callback"
+                includeIdTokenHintInLogout = true
+            }
+        }
+        val service = OidcService(HttpClient(mockEngine), config)
+        val result = service.getLogoutUrl("id-token-123")
+        val url = when (result) {
+            is Either.Left -> error("Expected logout URL, got ${result.value.message}")
+            is Either.Right -> result.value
+        }
+
         val uri = Url(url!!)
         expectThat(uri.encodedPath).isEqualTo("/connect/logout")
         expectThat(uri.parameters["id_token_hint"]).isEqualTo("id-token-123")
