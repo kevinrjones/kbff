@@ -469,6 +469,20 @@ private fun buildTargetUrl(targetBaseUrl: String, call: RoutingCall): Url? {
     return built
 }
 
+internal fun parseValidatedProxyContentType(contentTypeHeaders: List<String>): Result<ContentType?> {
+    if (contentTypeHeaders.isEmpty()) return Result.success(null)
+    if (contentTypeHeaders.size > 1) {
+        return Result.failure(IllegalArgumentException("Multiple Content-Type headers are not allowed"))
+    }
+    val rawContentType = contentTypeHeaders.single()
+    if (',' in rawContentType) {
+        return Result.failure(IllegalArgumentException("Multiple Content-Type headers are not allowed"))
+    }
+    val parsed = runCatching { ContentType.parse(rawContentType) }.getOrNull()
+        ?: return Result.failure(IllegalArgumentException("Invalid Content-Type header"))
+    return Result.success(parsed)
+}
+
 private fun String.isSafeProxyPathSegment(): Boolean =
     isNotEmpty() &&
         this != "." &&
@@ -502,10 +516,14 @@ private suspend fun executeProxyRequest(
         .flatMap { it.split(',') }
         .map { it.trim().lowercase() }
         .toSet()
-    val requestContentType = if (HttpHeaders.ContentType.lowercase() in connectionHeaders) {
-        null
+    val contentTypeHeaders = if (HttpHeaders.ContentType.lowercase() in connectionHeaders) {
+        emptyList()
     } else {
-        call.request.headers[HttpHeaders.ContentType]?.let { runCatching { ContentType.parse(it) }.getOrNull() }
+        call.request.headers.getAll(HttpHeaders.ContentType).orEmpty()
+    }
+    val requestContentType = parseValidatedProxyContentType(contentTypeHeaders).getOrElse { error ->
+        call.respond(HttpStatusCode.BadRequest, error.message ?: "Invalid Content-Type header")
+        return
     }
     val requestContentLength = if (HttpHeaders.ContentLength.lowercase() in connectionHeaders) {
         null
@@ -517,7 +535,11 @@ private suspend fun executeProxyRequest(
     if (requestContentLength != null && requestContentLength > maxRequestBytes) {
         throw RequestSizeLimitExceededException()
     }
-    val requestBody = if (call.request.httpMethod == HttpMethod.Get || call.request.httpMethod == HttpMethod.Head) {
+    val requestBody = if (
+        call.request.httpMethod == HttpMethod.Get ||
+        call.request.httpMethod == HttpMethod.Head ||
+        call.request.httpMethod == HttpMethod.Options
+    ) {
         null
     } else {
         readRequestBodyBounded(call.request.receiveChannel(), maxRequestBytes)
@@ -644,14 +666,10 @@ private fun forwardResponseHeaders(
             !(download && lowerKey in setOf(HttpHeaders.ContentDisposition.lowercase(), HttpHeaders.ContentType.lowercase()))
         ) {
             if (lowerKey == HttpHeaders.Location.lowercase()) {
-                values.mapNotNull {
-                    if (call.request.httpMethod.value in SAFE_PROXY_METHODS) {
-                        sanitizeUpstreamLocation(it, endpoint, targetUrl)
-                    } else {
-                        null
+                if (values.size == 1 && call.request.httpMethod.value in SAFE_PROXY_METHODS) {
+                    sanitizeUpstreamLocation(values.single(), endpoint, targetUrl)?.let { safeLocation ->
+                        call.response.headers.append(HttpHeaders.Location, safeLocation)
                     }
-                }.forEach { safeLocation ->
-                    call.response.headers.append(HttpHeaders.Location, safeLocation)
                 }
             } else {
                 values.forEach { value ->
@@ -762,14 +780,12 @@ private val FORWARDED_RESPONSE_HEADERS = setOf(
     HttpHeaders.ContentType.lowercase(),
     HttpHeaders.ContentEncoding.lowercase(),
     HttpHeaders.Location.lowercase(),
-    HttpHeaders.WWWAuthenticate.lowercase(),
     HttpHeaders.Allow.lowercase(),
     HttpHeaders.RetryAfter.lowercase(),
     HttpHeaders.ContentRange.lowercase(),
     HttpHeaders.AcceptRanges.lowercase(),
     HttpHeaders.ETag.lowercase(),
     HttpHeaders.LastModified.lowercase(),
-    HttpHeaders.Expires.lowercase(),
     HttpHeaders.ContentDisposition.lowercase(),
     HttpHeaders.Vary.lowercase()
 )
@@ -790,9 +806,7 @@ private val PROXY_REQUEST_HEADERS = setOf(
     HttpHeaders.AcceptEncoding.lowercase(),
     HttpHeaders.AcceptLanguage.lowercase(),
     HttpHeaders.CacheControl.lowercase(),
-    HttpHeaders.ContentEncoding.lowercase(),
     HttpHeaders.ContentLanguage.lowercase(),
-    HttpHeaders.ContentType.lowercase(),
     HttpHeaders.IfMatch.lowercase(),
     HttpHeaders.IfModifiedSince.lowercase(),
     HttpHeaders.IfNoneMatch.lowercase(),

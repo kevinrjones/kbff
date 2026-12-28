@@ -735,7 +735,6 @@ class KbffProxyRoutesTest {
     fun `proxy preserves status-specific response headers`() = testApplication {
         val session = newActiveSession()
         val responseCases = listOf(
-            Triple("unauthorized", HttpStatusCode.Unauthorized, HttpHeaders.WWWAuthenticate to "Bearer realm=api"),
             Triple("method", HttpStatusCode.MethodNotAllowed, HttpHeaders.Allow to "GET, POST"),
             Triple("rate-limit", HttpStatusCode.TooManyRequests, HttpHeaders.RetryAfter to "60"),
             Triple("partial", HttpStatusCode.PartialContent, HttpHeaders.ContentRange to "bytes 0-3/10")
@@ -2268,6 +2267,82 @@ class KbffProxyRoutesTest {
         }
         assertEquals(HttpStatusCode.Forbidden, response.status)
         assertEquals(0, upstreamHits.get())
+    }
+
+    @Test
+    fun `proxy hardens Content-Type, Content-Encoding, WWW-Authenticate, Expires, multiple Locations, and OPTIONS body`() = testApplication {
+        val session = newActiveSession()
+        var lastForwardedEncoding: String? = "unset"
+        var lastForwardedContentTypes: List<String> = emptyList()
+        var lastOptionsBody: String? = "unset"
+        val httpClient = HttpClient(MockEngine { request ->
+            lastForwardedEncoding = request.headers[HttpHeaders.ContentEncoding]
+            lastForwardedContentTypes = request.headers.getAll(HttpHeaders.ContentType).orEmpty()
+            if (request.method == HttpMethod.Options) {
+                lastOptionsBody = (request.body as? OutgoingContent.ByteArrayContent)?.bytes()?.decodeToString()
+            }
+            respond(
+                content = """{"ok":true}""",
+                status = HttpStatusCode.Found,
+                headers = headersOf(
+                    HttpHeaders.ContentType to listOf("application/json"),
+                    HttpHeaders.WWWAuthenticate to listOf("""Basic realm="internal""""),
+                    HttpHeaders.Expires to listOf("Wed, 21 Oct 2035 07:28:00 GMT"),
+                    HttpHeaders.Location to listOf("https://downstream.com/api/a", "https://downstream.com/api/b")
+                )
+            )
+        })
+        val config = testProxyConfiguration().apply {
+            proxy {
+                endpoint(
+                    "/api",
+                    "https://downstream.com/api",
+                    safeMethods = setOf("GET", "HEAD", "OPTIONS")
+                )
+            }
+            security { enableCsrf = false }
+        }
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+
+        val noRedirectClient = createClient { followRedirects = false }
+
+        // Duplicate and malformed Content-Type headers are rejected
+        assertTrue(parseValidatedProxyContentType(listOf("application/json", "text/plain")).isFailure)
+        assertTrue(parseValidatedProxyContentType(listOf("application/json, text/plain")).isFailure)
+        assertTrue(parseValidatedProxyContentType(listOf("not-a-valid-content-type")).isFailure)
+        assertEquals(ContentType.Application.Json, parseValidatedProxyContentType(listOf("application/json")).getOrNull())
+
+        val dupCt = noRedirectClient.post("/api/items") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            setBody(io.ktor.http.content.ByteArrayContent("{}".toByteArray(), contentType = ContentType("application", "json, text/plain")))
+        }
+        assertEquals(HttpStatusCode.BadRequest, dupCt.status)
+
+        // Valid single Content-Type + Content-Encoding stripped, response WWW-Authenticate/Expires/duplicate Location stripped
+        val validGet = noRedirectClient.get("/api/items") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            header(HttpHeaders.ContentEncoding, "gzip")
+        }
+        assertEquals(HttpStatusCode.Found, validGet.status)
+        assertEquals(null, lastForwardedEncoding)
+        assertEquals(null, validGet.headers[HttpHeaders.WWWAuthenticate])
+        assertEquals(null, validGet.headers[HttpHeaders.Expires])
+        assertEquals(null, validGet.headers[HttpHeaders.Location])
+
+        // OPTIONS request drops body
+        val optionsRes = noRedirectClient.options("/api/items") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            setBody("should-be-dropped")
+        }
+        assertEquals(HttpStatusCode.Found, optionsRes.status)
+        assertEquals(null, lastOptionsBody)
     }
 
 

@@ -24,7 +24,7 @@ Dependencies:
 
 - [x] Coordinate Workstreams 4, 5, and 6 so session refresh claims, revocation tombstones, and login-binding cleanup share one consistent lifecycle.
 - [x] Coordinate Workstream 8 and Workstream 10 so route startup validates and snapshots configuration and session storage together.
-- [ ] Coordinate Workstream 2, Workstream 3, and Workstream 15 so proxy path validation, redirect rewriting, and header filtering are tested together.
+- [x] Coordinate Workstream 2, Workstream 3, and Workstream 15 so proxy path validation, redirect rewriting, and header filtering are tested together.
 - [ ] Coordinate Workstream 13, Workstream 14, and Workstream 20 so `README.md` reflects the final OIDC and proxy behavior.
 
 ### Workstream 1: Open Redirect via Encoded Slashes in `normalizeReturnUrl` (High — H-1)
@@ -309,25 +309,25 @@ Dependencies:
 ### Workstream 15: Proxy Request & Response Header Hardening (Medium — M-7)
 
 #### Objective
-- [ ] Eliminate header-confusion, decompression-bomb, credential-prompt, and cache/redirect ambiguity gaps in the proxy.
+- [x] Eliminate header-confusion, decompression-bomb, credential-prompt, and cache/redirect ambiguity gaps in the proxy.
 
 #### Affected files
-- [ ] `presentation/route/KbffProxyRoutes.kt`, `KbffProxyRoutesTest.kt`, and `KbffProxySecurityIntegrationTest.kt`.
+- [x] `presentation/route/KbffProxyRoutes.kt`, `KbffProxyRoutesTest.kt`, and `KbffProxySecurityIntegrationTest.kt`.
 
 #### Implementation steps
-- [ ] Remove raw `Content-Type` copying from the request-header loop when `ByteArrayContent` supplies a single validated `ContentType`, and reject multiple or unparseable incoming `Content-Type` headers with `400 Bad Request`.
-- [ ] Remove `Content-Encoding` from default `PROXY_REQUEST_HEADERS` (or require explicit opt-in) to prevent compressed request decompression bombs.
-- [ ] Strip or strictly sanitize upstream `WWW-Authenticate` and `Expires` response headers.
-- [ ] Drop or reject upstream responses containing multiple `Location` headers.
-- [ ] Drop request bodies on `OPTIONS` requests just like `GET` and `HEAD`.
+- [x] Remove raw `Content-Type` copying from the request-header loop when `ByteArrayContent` supplies a single validated `ContentType`, and reject multiple or unparseable incoming `Content-Type` headers with `400 Bad Request`.
+- [x] Remove `Content-Encoding` from default `PROXY_REQUEST_HEADERS` (or require explicit opt-in) to prevent compressed request decompression bombs.
+- [x] Strip or strictly sanitize upstream `WWW-Authenticate` and `Expires` response headers.
+- [x] Drop or reject upstream responses containing multiple `Location` headers.
+- [x] Drop request bodies on `OPTIONS` requests just like `GET` and `HEAD`.
 
 #### Test updates
-- [ ] Send duplicate and malformed `Content-Type` headers and `Content-Encoding: gzip`, and verify expected rejection or stripping.
-- [ ] Return upstream `WWW-Authenticate: Basic realm="x"`, `Expires`, and multiple `Location` headers, and verify none leak unsafely to the browser.
-- [ ] Verify `OPTIONS` requests do not forward request bodies when `OPTIONS` is enabled.
+- [x] Send duplicate and malformed `Content-Type` headers and `Content-Encoding: gzip`, and verify expected rejection or stripping.
+- [x] Return upstream `WWW-Authenticate: Basic realm="x"`, `Expires`, and multiple `Location` headers, and verify none leak unsafely to the browser.
+- [x] Verify `OPTIONS` requests do not forward request bodies when `OPTIONS` is enabled.
 
 #### Done criteria
-- [ ] Proxied requests and responses enforce strict single-value `Content-Type`, block client `Content-Encoding` bombs, and strip unsafe upstream `WWW-Authenticate`, `Expires`, and duplicate `Location` headers.
+- [x] Proxied requests and responses enforce strict single-value `Content-Type`, block client `Content-Encoding` bombs, and strip unsafe upstream `WWW-Authenticate`, `Expires`, and duplicate `Location` headers.
 
 ### Workstream 16: Security Headers, HSTS & CSRF Plugin Ordering (Medium — M-8)
 
@@ -462,7 +462,7 @@ Dependencies:
 - [x] Finding M-4 -> Workstream 12 -> ID-token `at_hash` verification evidence.
 - [x] Finding M-5 -> Workstream 13 -> missing/invalid/overflowing `expires_in` rejection evidence.
 - [x] Finding M-6 -> Workstream 14 -> malformed discovery/token JSON and network-exception containment evidence.
-- [ ] Finding M-7 -> Workstream 15 -> proxy `Content-Type`, `Content-Encoding`, `WWW-Authenticate`, `Expires`, `Location`, and `OPTIONS` hardening evidence.
+- [x] Finding M-7 -> Workstream 15 -> proxy `Content-Type`, `Content-Encoding`, `WWW-Authenticate`, `Expires`, `Location`, and `OPTIONS` hardening evidence.
 - [ ] Finding M-8 -> Workstream 16 -> early-response security headers, single CSP, HSTS, and CSRF ordering evidence.
 - [ ] Finding M-9 -> Workstream 17 -> per-session proxy concurrency isolation evidence.
 - [ ] Finding M-10 -> Workstream 18 -> instance-scoped JWKS executors and single-flight refresh evidence.
