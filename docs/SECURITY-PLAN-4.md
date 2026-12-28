@@ -1,7 +1,7 @@
 ### Security Remediation Plan 4
 
 Derived from: the security review completed in this session
-Last updated: `2026-12-26`
+Last updated: `2026-12-28`
 
 Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src/main/kotlin/com/knowledgespike/feature/kbff/`. Other paths are relative to the project root. Test file names refer to matching packages under `src/test/kotlin`.
 
@@ -46,7 +46,7 @@ Dependencies:
 - [x] Prevent a delayed write from making a revoked in-memory session identifier usable again.
 
 #### Test updates
-- [ ] Pause a request after it loads a session but before persistence. Complete logout, release the request, and confirm the old cookie stays invalid.
+- [x] Pause a request after it loads a session but before persistence. Complete logout, release the request, and confirm the old cookie stays invalid. (Verified against `InMemoryKbffSessionStorage` in `KbffAuthRoutesTest.kt`: `delayed session write paused before persistence cannot recreate a logged-out session`; external/production store verification remains tracked in `docs/SECURITY-PLAN-HITL.md`, Task 5A.)
 - [ ] Repeat the race with login identifier rotation and check the new session remains usable.
 - [ ] Test relevant response orderings and store implementations with deterministic barriers.
 
@@ -77,6 +77,8 @@ Open: external and multi-instance stores must implement the documented invalidat
 #### Done criteria
 - [ ] The chosen policy prevents execution of tested untrusted XML in the BFF origin; remaining host-dependent risks are documented.
 
+Open: a local headless Chrome 159 test (`chrome does not execute proxied active content` in `KbffProxySecurityIntegrationTest.kt`) already covers HTML, SVG, XML, XSL, and multipart responses; verification in other supported browsers and against deployed host headers remains open (see `docs/SECURITY-PLAN-HITL.md`, Task 10).
+
 ### Workstream 3: Session Cookie Isolation (High)
 
 #### Review evidence
@@ -100,6 +102,8 @@ Open: external and multi-instance stores must implement the documented invalidat
 #### Done criteria
 - [ ] The documented production setup resists the tested sibling-domain cookie injection and has a verified migration path.
 
+Open: Plan 6 (H-8) added fail-fast startup enforcement in `KbffAuthRoutes.kt` and `KbffOidcAuthenticationProvider.kt` requiring `__Host-`, `Secure`, `HttpOnly`, `Path=/`, `domain == null`, and `SameSite=Lax|Strict` when `isProduction = true`. Real-browser sibling-domain injection and old-cookie migration checks remain open (see `docs/SECURITY-PLAN-HITL.md`, Task 9).
+
 ### Workstream 4: Refreshed UserInfo Claims (High)
 
 #### Review evidence
@@ -109,7 +113,7 @@ Open: external and multi-instance stores must implement the documented invalidat
 - [x] Prevent refreshed principals from retaining old UserInfo roles when UserInfo claims were present.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt`, `presentation/auth/KbffOidcAuthenticationProvider.kt`, and OIDC and authentication tests.
+- [x] `domain/service/OidcService.kt`, `presentation/auth/KbffOidcAuthenticationProvider.kt`, and OIDC and authentication tests.
 
 #### Implementation steps
 - [x] Fetch fresh UserInfo with the refreshed access token, validate its subject against the authenticated identity, and replace old UserInfo claims.
@@ -145,9 +149,7 @@ Open: an application-level authorization test is still needed in a host that aut
 - [x] Confirm normal responses still work and cancellation releases resources.
 
 #### Done criteria
-- [x] Provider responses are bounded during transfer, not only rejected after buffering.
-
-Open: add real-engine oversized error-body cases for token, PAR, and UserInfo before release.
+- [x] Provider responses are bounded during transfer, not only rejected after buffering. (Real-engine oversized streaming error-body tests for discovery, token `500`, PAR `400`, and UserInfo `500` are implemented and passing in `OidcServiceTest.kt`.)
 
 ### Workstream 6: Refresh Coordination (Medium)
 
@@ -173,7 +175,7 @@ Open: add real-engine oversized error-body cases for token, PAR, and UserInfo be
 #### Done criteria
 - [ ] Supported concurrent refresh scenarios keep the session consistent and do not retry stale tokens or delete newer state across all supported instances.
 
-Open: the coordinator remains local to one route installation. Hosts need affinity or a shared atomic refresh mechanism for multiple instances and rotating refresh tokens. The result is cached before Ktor persists it with the response; a production shared-store ordering test remains required.
+Open: in Plan 6 (H-4), `kbffProxyRoutes` was wired to `KbffRefreshSessionStorage` (`readRefreshSnapshot`, `claimRefresh`, `commitRefresh`, `invalidateRefresh`), committing refreshed sessions to storage before forwarding upstream, and read-only routes no longer overwrite storage via unversioned `call.sessions.set(...)` (tested in `KbffProxyRoutesTest.kt`). However, the supplied store and coordinator remain local to one process; hosts still need a shared atomic production store and two-instance ordering tests for multiple instances with rotating refresh tokens (see `docs/SECURITY-PLAN-HITL.md`, Task 5).
 
 ### Workstream 7: Logout and Pending Login Transactions (Medium)
 
@@ -184,7 +186,7 @@ Open: the coordinator remains local to one route installation. Hosts need affini
 - [x] Prevent a login started before logout from creating a session after logout completes on the same instance.
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt`, login transaction storage, and auth route tests.
+- [x] `presentation/route/KbffAuthRoutes.kt`, login transaction storage, and auth route tests.
 
 #### Implementation steps
 - [x] Bind pending login transactions to a revocable browser binding ID.
@@ -192,7 +194,7 @@ Open: the coordinator remains local to one route installation. Hosts need affini
 
 #### Test updates
 - [x] Test that logout revocation blocks callback commit and that logout can invalidate a callback session that committed first.
-- [ ] Pause the full HTTP callback during token exchange, complete logout, then release it; confirm it cannot create a session.
+- [x] Pause the full HTTP callback during token exchange, complete logout, then release it; confirm it cannot create a session. (Covered by `logout after a second login blocks an older callback still exchanging tokens` in `KbffAuthRoutesTest.kt`.)
 
 #### Done criteria
 - [ ] A callback from a transaction revoked by logout cannot establish a new session across all supported instances.
@@ -229,7 +231,7 @@ Open: callback/logout revocation is process-local. Use affinity for the full log
 - [x] Bound the total time spent on provider requests and JWKS reads.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt`, OIDC timeout configuration, and OIDC service tests.
+- [x] `domain/service/OidcService.kt`, OIDC timeout configuration, and OIDC service tests.
 
 #### Implementation steps
 - [x] Require positive timeout values and enforce total deadlines for OIDC requests and JWKS retrieval.
@@ -259,7 +261,7 @@ Open: callback/logout revocation is process-local. Use affinity for the full log
 
 #### Test updates
 - [ ] Block refresh and issue concurrent requests. Check bounded work, timeout or rejection, cancellation, and permit release.
-- [ ] Test oversized fixed-length and chunked uploads with a real engine. Check forwarded bytes and cleanup.
+- [x] Test oversized fixed-length and chunked uploads with a real engine. Check forwarded bytes and cleanup. (Verified against embedded Netty + CIO in `KbffProxySecurityIntegrationTest.kt`: `netty proxy enforces request size limits on content-length, chunked, and concurrent uploads`; deployed host heap profiling remains tracked in `docs/SECURITY-PLAN-HITL.md`, Task 8.)
 
 #### Done criteria
 - [x] Configured limits cover refresh, proxy execution, and both forms of upload in route tests.
@@ -269,26 +271,26 @@ Open: exercise oversized uploads and blocked refresh work against the production
 ### Workstream 11: Logback Advisories (Medium)
 
 #### Review evidence
-`gradle/libs.versions.toml:9`; `build.gradle.kts:52`. The library now declares Logback `1.6.10`. The host's final resolved logging graph and configuration were not available.
+`gradle/libs.versions.toml:9`; `build.gradle.kts:52`. The library previously declared Logback `1.6.10` in `implementation`; in Plan 6 (L-6), `logback-classic` (along with `ktor-server-netty` and `koin-ktor`) was moved to `testImplementation` so `kbff` no longer places Logback on a consuming app's runtime classpath (enforced by `BuildSecurityPolicyTest.kt`). The host's final resolved logging graph and configuration were not available.
 
 #### Objective
 - [x] Address the reviewed Logback advisories in the library runtime graph.
 
 #### Affected files
-- [ ] `gradle/libs.versions.toml`, `build.gradle.kts`, dependency resolution policy, and host runtime configuration.
+- [x] `gradle/libs.versions.toml`, `build.gradle.kts`, dependency resolution policy, and host runtime configuration.
 
 #### Implementation steps
 - [x] Review [CVE-2026-9828](https://nvd.nist.gov/vuln/detail/CVE-2026-9828), [CVE-2026-13006](https://nvd.nist.gov/vuln/detail/CVE-2026-13006), and [CVE-2026-19880](https://nvd.nist.gov/vuln/detail/CVE-2026-19880) against current vendor guidance.
-- [x] Select the latest stable Logback `1.6.10`, which is later than the `1.5.33` fix for CVE-2026-9828 and the `1.5.37` fix for CVE-2026-13006, and includes the `1.6.5` path-traversal fix recommended by Red Hat.
+- [x] Select the latest stable Logback `1.6.10`, which is later than the `1.5.33` fix for CVE-2026-9828 and the `1.5.37` fix for CVE-2026-13006, and includes the `1.6.5` path-traversal fix recommended by Red Hat. (Moved to `testImplementation` in Plan 6 L-6.)
 
 #### Test updates
-- [x] Inspect the library's resolved runtime graph. `dependencyInsight` reports `logback-classic:1.6.10` and `logback-core:1.6.10`; Janino is absent.
-- [ ] Verify the supported logging configuration with the selected dependency version.
+- [x] Inspect the library's resolved runtime graph. `BuildSecurityPolicyTest.kt` confirms `logback-classic`, `ktor-server-netty`, and `koin-ktor` are excluded from `implementation`, and test runtime uses `logback-classic:1.6.10` without Janino.
+- [ ] Verify the supported logging configuration with the selected dependency version in the consuming host.
 
 #### Done criteria
-- [x] The library's resolved runtime graph uses the selected supported Logback release.
+- [x] The library's resolved runtime graph does not pull in a vulnerable Logback release (Logback `1.6.10` is test-only).
 
-Open: inspect the consuming host's complete resolved graph and logging configuration. CVE-2026-13006 requires Janino and attacker control of configuration or environment; no host graph was available to verify that precondition.
+Open: inspect the consuming host's complete resolved graph and logging configuration (see `docs/SECURITY-PLAN-HITL.md`, Task 4). CVE-2026-13006 requires Janino and attacker control of configuration or environment; no host graph was available to verify that precondition.
 
 ### Workstream 12: Proxy Method Restrictions (Medium)
 
@@ -329,16 +331,16 @@ The reviewed token disclosure requires an authenticated caller, a valid CSRF tok
 
 #### Implementation steps
 - [ ] Set deployment-appropriate admission and rate limits for login starts, with capacity monitoring and configurable limits.
-- [ ] Keep login transaction capacity separate from authenticated-session capacity.
+- [x] Keep login transaction capacity separate from authenticated-session capacity.
 
 #### Test updates
-- [ ] Exercise abusive and independent legitimate clients together. Verify abandoned logins do not prevent legitimate starts under the documented limits.
-- [ ] Verify expiry, recovery, monitoring, and the behavior at capacity.
+- [x] Exercise abusive and independent legitimate clients together. Verify abandoned logins do not prevent legitimate starts under the documented limits. (Covered in `KbffAuthRoutesTest.kt`, including reverse-proxy `X-Forwarded-For` admission keying from Plan 6 H-6.)
+- [ ] Verify expiry, recovery, monitoring, and the behavior at capacity in the deployed host/ingress.
 
 #### Done criteria
 - [ ] The documented deployment controls protect login availability under the tested abuse scenario.
 
-Open: README now records the default 1,000 transaction/five-minute bound and requires host/ingress rate limits and monitoring. The library does not implement per-client rate limiting or test abusive and legitimate clients together.
+Open: the library implements `LoginAdmissionController` with configurable `loginClientKeyResolver` (defaulting to `call.request.origin.remoteHost` for `ForwardedHeaders`/`XForwardedHeaders` compatibility) and tests abusive vs. legitimate clients together in `KbffAuthRoutesTest.kt`. Deployment-specific ingress rate limits and capacity monitoring remain open (see `docs/SECURITY-PLAN-HITL.md`, Task 8).
 
 ### Workstream 14: Consistent TLS Trust (Integration Gap)
 

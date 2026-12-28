@@ -1,7 +1,7 @@
 ### Security Remediation Plan 2
 
 Derived from: the security review completed in this session
-Last updated: `2026-12-24`
+Last updated: `2026-12-28`
 
 Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src/main/kotlin/com/knowledgespike/feature/kbff/`. Other paths are relative to the project root. Test file names refer to matching packages under `src/test/kotlin`.
 
@@ -31,7 +31,7 @@ Dependencies:
 ### Workstream 1: Server-Side Session Protection (Critical)
 
 #### Objective
-- [ ] Prevent session forgery and keep tokens out of browser cookies.
+- [x] Prevent session forgery and keep tokens out of browser cookies. (Plan 6 H-8 also enforces production `__Host-`, `Secure`, `HttpOnly`, `Path=/`, `domain == null`, and `SameSite=Lax|Strict` cookie attributes and storage consistency at startup.)
 
 #### Affected files
 - [x] `README.md` and the session setup used by host applications.
@@ -165,7 +165,7 @@ Dependencies:
 
 #### Test updates
 - [x] Check cache headers when the upstream supplies public, private, or no cache directives.
-- [ ] Exercise two sessions through the deployed shared-cache configuration and confirm responses are not shared.
+- [ ] Exercise two sessions through the deployed shared-cache configuration and confirm responses are not shared. (See `docs/SECURITY-PLAN-HITL.md`, Task 10; Plan 6 H-7 also added `Cache-Control: no-store` to `/bff/login`, `/signin-oidc`, and provider CSRF `403` responses.)
 
 #### Done criteria
 - [x] Authenticated responses are not stored or shared under the default policy.
@@ -188,7 +188,7 @@ Dependencies:
 - [x] Record the resolved versions and advisory dispositions.
 
 #### Done criteria
-- [x] The resolved library runtime graph has no unaddressed findings from the reviewed advisories.
+- [x] The resolved library runtime graph has no unaddressed findings from the reviewed advisories. (Plan 6 L-6 also moved `ktor-server-netty`, `logback-classic`, and `koin-ktor` to `testImplementation`, removing Netty from the library runtime classpath; consuming host dependency scans remain tracked in `docs/SECURITY-PLAN-HITL.md`, Task 4.)
 
 ### Workstream 9: Bounded Memory Use (High)
 
@@ -303,7 +303,7 @@ Dependencies:
 
 #### Test updates
 - [x] Test controlled HTML and SVG responses and verify attachment, sandbox CSP, and `nosniff` headers at the BFF response.
-- [ ] Verify the deployed host's headers and browser behavior.
+- [ ] Verify the deployed host's headers and browser behavior. (Local headless Chrome 159 is verified in `KbffProxySecurityIntegrationTest.kt` and Plan 6 M-8 moved `installKbffSecurityHeaders` to `ApplicationSendPipeline.Before`; deployed host headers and non-Chrome browsers remain open — see `docs/SECURITY-PLAN-HITL.md`, Task 10.)
 
 #### Done criteria
 - [x] The library response policy prevents the tested untrusted active content from executing with BFF-origin privileges.
@@ -342,7 +342,7 @@ Dependencies:
 
 #### Test updates
 - [x] Use a real engine to test chunked uploads, redirects, upstream errors, and cancellation.
-- [x] Test required headers for responses such as `401`, `405`, `429`, and `206`, including client `expectSuccess` behavior.
+- [x] Test required headers for responses such as `401`, `405`, `429`, and `206`, including client `expectSuccess` behavior. (Plan 6 M-7 intentionally strips upstream `WWW-Authenticate` and `Expires` headers from proxied responses to prevent Basic-Auth phishing, diagnostic leakage, and HTTP/1.0 cache conflicts.)
 
 #### Done criteria
 - [x] Proxy requests and responses follow the defined header and error policies without leaking unsafe headers or breaking required HTTP behavior.
@@ -366,18 +366,18 @@ Dependencies:
 - [x] Reject insecure production endpoint configuration and disallowed destinations.
 - [x] Verify pinned actions, CI permissions, and the Gradle wrapper checksum.
 - [x] Confirm default GET and HEAD forwarding, explicit opt-out, and default rejection of OPTIONS.
-- [ ] Verify each host-approved safe method against state-changing upstream operations.
+- [ ] Verify each host-approved safe method against state-changing upstream operations. (See `docs/SECURITY-PLAN-HITL.md`, Task 7.)
 
 #### Done criteria
 - [ ] Production endpoint and build policies are enforced, and all host-approved CSRF-exempt methods are verified safe.
 
 ### Release Gate Checklist
 
-- [ ] Workstreams 1–17 are complete, with implementation and verification evidence for each finding.
-- [ ] Targeted session, authentication, OIDC, proxy, configuration, and dependency checks pass.
-- [ ] Deployment tests cover a real HTTP engine, the supported session store, provider configuration, and any shared cache.
-- [ ] Existing controls remain effective: state, nonce, and PKCE generation; callback state checks; session-bound CSRF checks; and configured proxy destinations.
-- [ ] The host installs and verifies the required security headers and content security policy.
+- [ ] Workstreams 1–17 are complete, with implementation and verification evidence for each finding. (Library implementation is complete; remaining open checks are host/deployment items in Workstreams 7, 14, and 17.)
+- [x] Targeted session, authentication, OIDC, proxy, configuration, and dependency checks pass. (Full library suite: 269 tests, 0 failures; consuming host dependency graph scan remains open in `docs/SECURITY-PLAN-HITL.md`, Task 4.)
+- [ ] Deployment tests cover a real HTTP engine, the supported session store, provider configuration, and any shared cache. (See `docs/SECURITY-PLAN-HITL.md`, Tasks 5, 6, and 10.)
+- [x] Existing controls remain effective: state, nonce, and PKCE generation; callback state checks; session-bound CSRF checks; and configured proxy destinations.
+- [ ] The host installs and verifies the required security headers and content security policy. (See `docs/SECURITY-PLAN-HITL.md`, Task 10.)
 - [ ] Any exceptions, remaining risks, and deployment-specific assumptions are documented and approved.
 
 ### Traceability Matrix

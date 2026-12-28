@@ -1,7 +1,7 @@
 ### Security Remediation Plan 5
 
 Derived from: the security review completed in this session  
-Last updated: `2026-12-27`
+Last updated: `2026-12-28`
 
 Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src/main/kotlin/com/knowledgespike/feature/kbff/`. Other paths are relative to the project root. Test file names refer to matching packages under `src/test/kotlin`.
 
@@ -149,11 +149,11 @@ Open integration issue: the guard covers only `KbffSession` and is automatic onl
 
 ### Workstream 6: Shared Refresh Coordination (Medium)
 
-Open design issue: `kbffProxyRoutes` does not receive a session-storage adapter or use the new opt-in `KbffRefreshSessionStorage` primitives. Ktor persists call-local session snapshots without an expected version. A production adapter must enforce linearizable refresh claims, conditional writes and revocation across every Ktor and host session mutation. An uncertain refresh outcome must not retry the same rotating token. Affinity alone is not sufficient across rebalancing or restart. The in-memory store's finite tombstones do not block arbitrarily delayed writes after expiry.
+Open design issue: in Plan 6 (H-4), `kbffProxyRoutes` was wired to retrieve `KbffRefreshSessionStorage` from Ktor's `Sessions` provider, claim and commit refreshed sessions to authoritative storage before executing upstream requests, and stop issuing unversioned `call.sessions.set(...)` writes on read-only paths. However, no production shared session-store adapter (Redis/SQL) ships in this repository: a production adapter must enforce linearizable refresh claims, conditional writes, and revocation across every Ktor and host session mutation across instances and restarts. An uncertain refresh outcome must not retry the same rotating token, and affinity alone is not sufficient across rebalancing or restart.
 
-Partial groundwork: the opt-in contract and development-only in-memory implementation provide claims, snapshots, conditional updates and invalidation. Tests cover two coordinators sharing one in-memory store, cancellation, stale writes, logout, rotation and expiry. This is not a two-instance production integration.
+Partial groundwork: the opt-in `KbffRefreshSessionStorage` contract, proxy integration, and development-only in-memory implementation provide claims, snapshots, conditional updates, and invalidation. Tests cover single-instance proxy refresh + logout races, concurrent read/refresh ordering, cancellation, stale writes, logout, rotation, and expiry. This is not a two-instance production integration.
 
-Local logout regression resolved: logout now obtains the transport ID through the registered Ktor provider, requires that its server-side storage is the same instance configured for `kbffAuthRoutes`, and uses the provider serializer to validate a claimed-session snapshot. It validates CSRF before conditionally revoking the matching claim; missing or incorrect CSRF, a mismatched store, a stale claim, or a store error does not report successful logout. The two original route regressions and added fail-closed cases pass with the in-memory implementation. This does not complete Workstream 6: the proxy does not use the claim API, and shared-store, multi-instance, restart, and general response-time-write coordination remain unimplemented and unverified.
+Local logout regression resolved: logout obtains the transport ID through the registered Ktor provider, requires that its server-side storage is the same instance configured for `kbffAuthRoutes` (now enforced at startup in Plan 6 H-8 as well), and uses the provider serializer to validate a claimed-session snapshot. It validates CSRF before conditionally revoking the matching claim; missing or incorrect CSRF, a mismatched store, a stale claim, or a store error does not report successful logout. This does not complete Workstream 6: shared-store, multi-instance, restart, and cross-instance response-time-write coordination remain unimplemented and unverified (see `docs/SECURITY-PLAN-HITL.md`, Task 5).
 
 #### Objective
 - [ ] Prevent concurrent instances from reusing rotating refresh tokens or overwriting newer session state.
@@ -175,25 +175,25 @@ Local logout regression resolved: logout now obtains the transport ID through th
 
 ### Workstream 7: Login and Revocation Capacity (Medium)
 
-Open design issue: the current in-memory store deliberately fails closed on revocation overflow to prevent delayed writes from recreating revoked IDs. Removing that blackout without a replacement bounded revocation design would weaken security. The built-in login admission limit uses the observed remote address; behind a proxy, users may share an address and need a trusted ingress rate-limit policy. The built-in store remains development/test only.
+Resolved in library scope (Plan 6 H-5 & H-6): `InMemoryKbffSessionStorage` now ignores nonexistent session IDs on `invalidate()`, bounds revocation tombstones to a 5-minute TTL and 10,000-entry cap, and evicts the oldest tombstone rather than triggering an 8-hour global session-creation blackout. `kbffAuthRoutes` defaults `loginClientKeyResolver` to `call.request.origin.remoteHost` (supporting Ktor `ForwardedHeaders`/`XForwardedHeaders`) and accepts a custom resolver. Deployments behind reverse proxies still need trusted forwarded-header / ingress rate-limit configuration and a production session store (see `docs/SECURITY-PLAN-HITL.md`, Task 8).
 
 #### Objective
-- [ ] Limit denial of service from anonymous login transactions and revocation churn.
+- [x] Limit denial of service from anonymous login transactions and revocation churn.
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt`, `data/repository/InMemoryKbffSessionStorage.kt`, configuration, and auth and storage tests.
+- [x] `presentation/route/KbffAuthRoutes.kt`, `data/repository/InMemoryKbffSessionStorage.kt`, configuration, and auth and storage tests.
 
 #### Implementation steps
 - [x] Apply an address-based, process-local admission limit before anonymous login transactions consume shared capacity. Deployments still need trusted ingress limits.
-- [ ] Avoid a global session-creation blackout under revocation overflow while retaining fail-closed protection against delayed writes.
+- [x] Avoid a global session-creation blackout under revocation overflow while retaining fail-closed protection against delayed writes.
 - [x] Document capacity limits, monitoring, recovery, and the development/test scope of the supplied in-memory store.
 
 #### Test updates
 - [x] Test abusive and legitimate client addresses at admission capacity, expiry and recovery, plus the login route's `429` response.
-- [ ] Test revocation churn, delayed writes, bounded storage, and the selected overflow behavior.
+- [x] Test revocation churn, delayed writes, bounded storage, and the selected overflow behavior. (Covered in `InMemoryKbffSessionStorageTest.kt`.)
 
 #### Done criteria
-- [ ] Tested capacity pressure does not silently remove revocation guarantees or indefinitely block unrelated legitimate logins.
+- [x] Tested capacity pressure does not silently remove revocation guarantees or indefinitely block unrelated legitimate logins.
 
 ### Workstream 8: Credential Redaction (Medium)
 
@@ -259,7 +259,7 @@ Open integration issue: the injected Ktor engine's certificate and hostname poli
 
 ### Workstream 11: JWKS Availability and Cancellation (Medium)
 
-Remaining limitation: cancellation stops the coroutine from waiting, but the blocking connection may take longer to close. Cached keys can remain usable for up to five minutes after removal; concurrent or rate-limited rotation attempts can temporarily fail. Verify these limits with the deployed provider.
+Remaining limitation: Plan 6 (M-10) scoped JWKS executors per `OidcService` instance (closed on `ApplicationStopped`) and added single-flight coalescing so concurrent key-rotation refreshes share one fetch. Cancellation stops the coroutine from waiting, though the underlying blocking socket connection may take longer to close, and cached keys can remain usable for up to five minutes after removal. Verify connection closure and rotation behavior with the deployed provider (see `docs/SECURITY-PLAN-HITL.md`, Task 11).
 
 #### Objective
 - [ ] Prevent slow JWKS retrieval from unnecessarily blocking request threads or exhausting bounded workers.
@@ -341,7 +341,7 @@ Remaining limitation: cancellation stops the coroutine from waiting, but the blo
 
 Open deployment checks: production header ownership, shared-store delayed writes, deployed cookie attributes, concurrent upload memory, dependency advisories, provider logout revocation, and sensitive query propagation require host-specific evidence. They were not verified in this repository session.
 
-Repository dependency evidence: the Ktor BOM aligns `ktor-server-di-jvm` with Ktor `3.6.3` instead of Koin's requested `3.4.0`. An OSV batch query on `2026-12-27` returned no advisory matches for 128 Maven coordinates extracted from this library's resolved runtime report. This is not a scan of the consuming application's graph or a guarantee that dependencies are vulnerability-free.
+Repository dependency evidence: Plan 6 (L-6) moved `koin-ktor`, `ktor-server-netty`, and `logback-classic` out of `implementation` into `testImplementation` (enforced by `BuildSecurityPolicyTest.kt`), significantly reducing the library's transitive runtime footprint. Earlier OSV scanning covered this library's runtime report only and is not a scan of the consuming application's graph or a guarantee that dependencies are vulnerability-free (see `docs/SECURITY-PLAN-HITL.md`, Task 4).
 
 #### Objective
 - [ ] Close test gaps and verify deployment-specific security assumptions.
@@ -350,12 +350,12 @@ Repository dependency evidence: the Ktor BOM aligns `ktor-server-di-jvm` with Kt
 - [ ] `presentation/auth/KbffSecurity.kt`, `presentation/auth/KbffOidcAuthenticationProvider.kt`, session storage integration, proxy configuration, `README.md`, and relevant tests.
 
 #### Implementation steps
-- [ ] Enforce the required minimum policy without weakening stricter protections. Configured CSP is now added alongside existing CSP, with recognized framing restrictions preserved; other headers remain host-owned defaults and may be changed by later components.
+- [ ] Enforce the required minimum policy without weakening stricter protections. Plan 6 (M-8) moved `installKbffSecurityHeaders` to `ApplicationSendPipeline.Before` (covering `401`/`403`/`500` early-terminated responses) and prevented duplicate CSP emission; other non-CSP headers remain host-owned defaults and must be verified after all host plugins and reverse proxies.
 - [ ] Document and verify production session-store guarantees for revocation, rotation, and delayed writes across instances.
-- [ ] Verify that the deployed `__Host-BFF_SESSION` cookie has `Secure`, `Path=/`, and no `Domain`, and that old cookies are rejected.
+- [ ] Verify that the deployed `__Host-BFF_SESSION` cookie has `Secure`, `Path=/`, and no `Domain`, and that old cookies are rejected. (Plan 6 H-8 now enforces these attributes at startup in production mode; deployed browser and old-cookie verification remains open.)
 - [ ] Set aggregate proxy upload and concurrency limits from the deployment memory budget; consider bounded streaming or spooling.
 - [ ] Inspect and scan the consuming application's resolved dependency graph; record advisory dispositions and deployment configuration.
-- [ ] Review logout token revocation and sensitive query propagation where the host uses those features; record applicable risks and decisions.
+- [ ] Review logout token revocation and sensitive query propagation where the host uses those features; record applicable risks and decisions. (Plan 6 M-1 changed `includeIdTokenHintInLogout` default to `false`.)
 - [x] Require a nonblank validated subject for UserInfo requests and reject a different returned subject.
 
 #### Test updates
@@ -386,7 +386,7 @@ Repository dependency evidence: the Ktor BOM aligns `ktor-server-di-jvm` with Kt
 - [ ] Review finding 5 → Workstream 4 → untrusted content isolation and browser verification.
 - [ ] Review finding 6 → Workstream 5 → CSRF protection for host-defined mutations.
 - [ ] Review finding 7 → Workstream 6 → shared refresh coordination and conditional writes.
-- [ ] Review finding 8 → Workstream 7 → login and revocation capacity under load.
+- [x] Review finding 8 → Workstream 7 → login and revocation capacity under load.
 - [x] Review finding 9 → Workstream 8 → redacted credential-bearing objects.
 - [x] Review finding 10 → Workstream 9 → provider configuration and metadata consistency.
 - [ ] Review finding 11 → Workstream 10 → consistent OIDC TLS trust.

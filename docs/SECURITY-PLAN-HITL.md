@@ -1,221 +1,464 @@
-### Security plans: remaining work
+### Security Plans: Live Action Guide (HITL)
 
-Status: open. This guide maps the unchecked items in `SECURITY-PLAN*.md` to actions and evidence. It does not approve any risk or declare a release safe. Record results in the source plans. Check a box only when its own wording is satisfied.
+Status: **open**.  
+Last updated: `2026-12-28`.
 
-### Before you start
+This is a **live checklist** containing **only the remaining work you still need to do** across `SECURITY-PLAN-2.md`, `SECURITY-PLAN-3.md`, `SECURITY-PLAN-4.md`, and `SECURITY-PLAN-5.md`. Delete each task from this file as you complete it. Task numbers (`Task 1`, `Task 4`–`Task 12`) are kept stable so cross-references in the source security plans remain valid.
 
-1. Use a private test deployment. Do not run these tests against real users or production accounts. Use fake user accounts, fake tokens, and test-only upstream data. Do not copy real cookies, authorization codes, or tokens into logs, screenshots, or tickets.
-2. Record the date, person running the test, application version, server and proxy versions, configuration, number of application processes, store type, identity provider, upstream, browser, exact steps, expected result, actual result, and sanitized evidence. If a component is not available, write “not tested”; do not mark its test complete.
-3. Keep the two claimed-session logout regression tests in `KbffAuthRoutesTest.kt`. They failed before the local fix. Use the latest full Gradle test result when deciding whether library tests pass; do not rely on the older 225-test run.
-4. The logout route can now validate CSRF from a claimed-session snapshot and revoke that claim only when the Ktor provider and `kbffAuthRoutes(sessionStorage = ...)` use the same storage instance. This has been tested with the supplied in-memory store. Do not treat it as proof of shared-store, restart, or response-time-write safety; the proxy still does not use these refresh claims.
-5. Do not treat session affinity as shared or durable storage. Affinity means that a load balancer tries to send one browser to the same application process. It cannot protect the session after a process restart or when traffic moves to another process.
-6. For each code defect, keep or add a test that fails before the fix. Run that test again after the fix. Keep the existing security checks. A checked process instruction is not proof that the deployment passed a test.
+---
 
-#### Words used in this guide
+### Safety Rules (Read Before You Start)
 
-- **Application server:** the running Ktor application.
-- **Ingress / reverse proxy / load balancer:** the network service in front of the application. It accepts the browser's connection and forwards the request to an application server. It may also change headers or delay responses. It is not a Ktor route.
-- **Callback:** the browser request to `/signin-oidc` after the identity provider returns from login. The request has a short-lived authorization code and a `state` value.
-- **Hold or pause a request:** stop a test request at a controlled point and wait for an explicit signal before allowing it to continue. Use a test provider, test proxy, or test-only hook. Do not try to pause a real user's login.
-- **Session store:** server-side storage for the `KbffSession` data. The browser receives a session identifier cookie; it must not receive the tokens and claims stored in the session.
-- **Login-transaction store:** separate short-lived storage for login `state`, nonce, PKCE verifier, and return path. It is not the user's session store.
-- **Protected route:** a route that requires a valid login. This guide uses `GET /bff/user` as a standard check: it must return `401` when the browser has no valid session.
-- **Cookie jar:** the browser's saved cookies for this application. For command-line tests, use a separate cookie file for each test browser. Save a copy before the callback changes the cookies.
-- **Test gate / release signal:** a test-only control that says “stop here” and later “continue now.” A test waits at the gate until the operator or test code releases it.
-- **Identity provider:** the OpenID Connect (OIDC) server that authenticates the test user and sends the browser back to the callback.
-- **Upstream:** the API server that a KBFF proxy route calls after it authenticates the browser.
-- **CSRF value:** the per-session anti-forgery value returned by `/bff/user`. Send it in the configured request header, `X-CSRF` by default. Do not save or share its actual value in test evidence.
-- **TLS:** the encryption and server-certificate checks used for HTTPS connections.
-- **JWKS:** the identity provider's public signing keys, used to check token signatures.
+1. Run all tests against a **private test deployment** only. Do not run these checks against production users or production accounts.
+2. Use fake test accounts, fake API data, and a test Identity Provider (IdP) realm or tenant.
+3. Never paste real cookies, session IDs, CSRF tokens, authorization codes, or JWTs into logs, screenshots, Git commits, or tickets. Record **cookie names and attributes only** (for example: `__Host-BFF_SESSION; Path=/; Secure; HttpOnly; SameSite=Lax`).
+4. Check a box in `SECURITY-PLAN-2.md`, `SECURITY-PLAN-3.md`, `SECURITY-PLAN-4.md`, or `SECURITY-PLAN-5.md` only after you complete its exact steps and record the evidence.
+5. If a deployment component does not exist in your environment (for example, you do not use a CDN/shared cache, or you run a single process), write **`Not applicable` or `Not tested`** in your evidence log. Do not mark an unrun test as passed.
 
-For each test, record the test ID, exact deployment and versions, test account name, request path and method, expected status, actual status, whether a session cookie was issued or accepted, store events, upstream effects, and result. Store cookie names and attributes, not cookie values. Redact authorization codes, CSRF values, tokens, and session IDs. Keep the application, proxy, provider, and browser logs only after this review.
+---
 
-#### What session stores this project actually supplies
+### Remaining Work — Your 3-Track Roadmap
 
-| Type                         | Is it included in this repository?                                                                                                              | What it can be used for                                                                                                                                                                                                                                                                                                                                        |
-|------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `InMemoryKbffSessionStorage` | Yes. This is the only concrete `KbffSessionStorage` implementation found in the application source.                                             | Local development and tests in one running process. It is not shared with another process and its data is lost when the process stops. Defaults are 2,000 entries, 32 KiB per serialized session, 30 minutes idle expiry, and 8 hours absolute expiry. Revocation records have a finite lifetime; capacity overflow can temporarily reject new session writes. |
-| `KbffSessionStorage`         | No. It is an interface, not a Redis, SQL, or other storage adapter.                                                                             | A consuming application can write its own adapter. The host that owns that adapter must test and support it.                                                                                                                                                                                                                                                   |
-| `KbffRefreshSessionStorage`  | No separate production adapter is included. It is an optional interface for refresh operations; the in-memory implementation has these methods. | Logout can use its claimed-session snapshot and conditional invalidation when the Ktor provider and route use the same storage instance. The proxy does not use these operations, and they do not coordinate response-time session writes across requests, processes, or restarts.                                                                                                                                                                                        |
-| Host-provided shared store   | Not included or verified by this repository.                                                                                                    | It can be called supported only after the host identifies the exact adapter and configuration and completes the multi-process, restart, logout, and refresh tests below.                                                                                                                                                                                       |
+Complete these tracks in order:
 
-`kbffAuthRoutes` needs a server-side `sessionStorage` to create a login session. Its login-transaction storage defaults to a separate `InMemoryKbffSessionStorage`. Its login-binding coordinator is also local to that route installation. Therefore, adding a shared session adapter alone does **not** make login, callback, or logout safe across application processes or restarts. At this time, this repository does not provide a production-ready persistent or shared session-store implementation. Do not describe a generic `KbffSessionStorage` implementation as a supported store unless the host has built and verified that exact implementation.
+- **Track 1 — In GitHub (`kbff` repo):**
+  - **Task 1:** Push your branch and verify the GitHub Actions `build` and `release` workflow runs — *Plan 3 WS 18 L5*.
+- **Track 2 — In IntelliJ IDEA (your consuming Ktor host application):**
+  - **Task 4:** Scan your consuming app's runtime dependencies and Logback/Janino setup — *Plan 4 WS 11, Plan 5 WS 15, Plan 2 Gate*.
+  - **Task 5:** Choose your session-store topology (single instance vs. shared Redis/SQL adapter) and test multi-instance refresh, delayed writes, and callback/logout races — *Plan 4 WS 1, 6, 7; Plan 5 WS 1, 6*.
+  - **Task 6:** Configure and test TLS trust (CA + hostname verification) on your Ktor `HttpClient` engine + JWKS — *Plan 4 WS 14; Plan 5 WS 10*.
+  - **Task 7:** Audit host routes, CSRF enforcement, safe methods (`GET`/`HEAD`/`OPTIONS`), UserInfo role removal, and upstream authorization — *Plan 4 WS 4, 12; Plan 5 WS 5; Plan 2 WS 17*.
+  - **Task 8:** Configure reverse-proxy edge rate limiting on `/bff/login`, calculate upload heap budget, and load-test uploads + login flood — *Plan 4 WS 10, 13; Plan 5 WS 15*.
+- **Track 3 — In Your Web Browser & Deployed Test Environment:**
+  - **Task 9:** Check `__Host-BFF_SESSION` attributes, old `BFF_SESSION` migration, and sibling-domain cookie injection in Browser DevTools — *Plan 4 WS 3; Plan 5 WS 15*.
+  - **Task 10:** Check active content isolation (HTML/SVG/XML/XSL/multipart), redirect boundaries, final security headers, and shared-cache isolation in Browser DevTools — *Plan 4 WS 2, 8; Plan 5 WS 4, 15; Plan 2 WS 7, 14*.
+  - **Task 11:** Verify live Identity Provider JWKS key rotation, logout token revocation policy, and secret scrubbing in URLs/logs — *Plan 5 WS 11, 15; Plan 3/4/5 Release Gates*.
+  - **Task 12:** Record evidence, document any accepted exceptions, and check off the remaining boxes in `SECURITY-PLAN-2.md`, `SECURITY-PLAN-3.md`, `SECURITY-PLAN-4.md`, and `SECURITY-PLAN-5.md`.
 
-### A. Shared session, refresh, and logout
+---
 
-**Owner:** library developer and production session-store owner. Covers Plan 4 workstreams 1, 6, and 7; Plan 5 workstreams 1 and 6.
+### Track 1: In GitHub (`kbff` Repository)
 
-1. **Write down what exists before you write “supported.”** For the library itself, list `InMemoryKbffSessionStorage` as the one supplied implementation. Mark it “development/test, one process only.” List any host adapter by its real class name, storage product, owner, and exact configuration. If the host has no adapter, write “no production store supplied.” Do not list `KbffSessionStorage` as if it were a store; it is an interface.
-2. **Write down the deployment shape.** Record how many Ktor processes run, whether they can restart or move between hosts, whether the load balancer uses affinity, how long sessions live, and the longest request that can still write a session. Include the login-transaction store and login-binding coordinator. The route's default login-transaction store and binding coordinator are process-local. A custom shared user-session store does not change that fact.
-3. **Configure one test instance first.** In the Ktor `Sessions` installation, give `cookie<KbffSession>` the server-side storage. Pass that same storage instance to `kbffAuthRoutes(sessionStorage = ...)`. For a custom production adapter, also pass its verified adapter for `loginTransactionStorage`; do not leave the default in-memory transaction store if testing multiple processes. Confirm login fails closed if server-side session storage is missing. Confirm an adapter without atomic `consume` fails callback processing rather than accepting a replayable transaction.
-4. **Agree on the store contract before testing.** The adapter must atomically create, read, update, and revoke an ID. A request that read an old value before logout must not write it back after logout. An older response must not overwrite newer tokens or clear a newer session. The store must define how it reports a rejected write before the response headers are sent. For multiple processes, these guarantees must hold across all of them and after a restart.
-5. **Do not treat refresh claims as full session-lifecycle coordination.** Logout can verify a claimed session and conditionally revoke the matching claim when the provider and route use the same storage instance. The proxy does not use claims to coordinate refresh. A host adapter must implement and test the same atomic behavior; this local logout path does not protect response-time writes across processes or restarts.
-6. **Test response-time writes and logout, in this order.** Use two independent requests and a test-only store that can stop a write at a known point:
-   1. Log in using a test identity-provider account. Save the valid session cookie and the CSRF value returned by `/bff/user`.
-   2. Start a protected request. Stop it after it has read the session but before its response-time write finishes. Record the session ID and version in the test harness, not in shared logs.
-   3. In a separate browser cookie jar, send `POST /bff/logout` with the saved cookie and CSRF header. Confirm logout completes.
-   4. Release the first request so it attempts its old write. Try its old cookie on `/bff/user`.
-   5. **Pass:** the old cookie returns `401`; the delayed write did not recreate the session. **Fail:** the old cookie returns user data or the delayed write makes it valid again.
-   6. Repeat with session-ID rotation. The old ID must fail and the newly issued ID must work, unless logout occurs after rotation; after logout, neither cookie may authenticate.
-7. **Test refresh ordering with a controlled provider.** The provider must accept a refresh token only once and must issue a new refresh token when the test case calls for rotation. Start two refresh requests at the same time from separate application instances. Count calls at the provider. For one refresh generation, no more than one request may reach the provider. Both application instances must then read the same committed session version. If one response is delayed, its old write must not overwrite the new session.
-8. **Test uncertain outcomes.** Pause the provider after it receives a refresh request but before it returns a response. Stop or cancel the application request, then release the provider. Also test a provider response that is lost after token rotation, an application restart, a store timeout, and an expired claim. Do not retry the same token merely because a timer expired. **Pass:** the system fails closed and requires a new login unless the provider has a separately tested recovery method. Record whether the provider saw the first request.
-9. **Test logout during a refresh claim.** Repeat with CSRF enabled and disabled. Logout must revoke the active claim and session. A later refresh commit must fail. Missing or incorrect CSRF must leave the claim untouched. A stale snapshot or store error must not report successful logout. Keep the existing regression tests and do not reduce their assertions.
-10. **Test callback/logout with two instances** using the detailed procedure in section B. A shared refresh store is not enough; login transaction consumption, binding revocation, callback commit, session write, and logout must all use state with the needed shared atomic behavior.
-11. **Run the existing regression class and the full suite** after each related implementation change:
+#### Task 1: Verify the CI Release Workflow on GitHub (Plan 3 — WS 18 L5)
 
-```bash
-./gradlew test --tests '*KbffAuthRoutesTest'
-./gradlew test --tests '*InMemoryKbffSessionStorageTest'
-./gradlew test
-```
+**Steps in your Terminal & Web Browser (GitHub):**
 
-The two named tests are `logout revokes a claimed session with csrf disabled` and `logout revokes a claimed session with csrf enabled`. Both must pass without weakening their assertions. The route tests must also prove that missing or incorrect CSRF does not revoke a claim, a stale claim cannot revoke a committed refresh, and a mismatched storage instance or invalidation error does not report success. Record all test names and results. Then update the supported-topology documentation.
+1. Push your branch to GitHub (do **not** push a `v*` tag to the public repo until tested).
+2. Open your repository in the browser (`https://github.com/kevinrjones/kbff`), click the **Actions** tab, select **Build and Test**, and verify the workflow syntax parses and the `build` job passes green.
+3. To test the `release` job safely without publishing to Maven Central:
+   - Push the branch and a test tag (for example `v0.0.0-test1`) to a **private fork/copy** of the repo that does **not** have `MAVEN_CENTRAL_*` secrets configured (or temporarily replace the publish command with `./gradlew check publishToMavenLocal` on a test branch in a private repo).
+   - In GitHub **Actions**, open the completed run, inspect the `release` job logs, verify the exact `github.sha`, `./gradlew check` execution, and built JAR list, and copy the workflow run URL into your evidence log.
+4. Once verified, check off the remaining open boxes in `docs/SECURITY-PLAN-3.md` (Workstream 18 L5, Milestone 3, and L5 traceability).
 
-**Do not claim production support based only on the built-in store tests.** The current in-memory implementation can verify single-process behavior. There is no shared production adapter in this repository. If a host adapter or multi-instance login coordinator is not available, leave those tests and the release gate open.
+---
 
-### B. Real callback and session-cookie checks
+### Track 2: In IntelliJ IDEA (Your Consuming Ktor Host Application)
 
-**Owner:** host and browser test owner. Covers Plan 2 workstream 1; Plan 4 workstreams 1, 3, and 7; Plan 5 workstream 1.
+Open your **consuming Ktor application** (the server project that imports `com.knowledgespike:kbff`) in IntelliJ IDEA for Tasks 4–8.
 
-1. **Prepare the test.** Use a private deployment with the actual Ktor HTTP server and the same type of front network service used in deployment. Here, “ingress” means the reverse proxy or load balancer that receives browser traffic and forwards it to Ktor. Use a test identity provider, a test session store, and two independent browser cookie jars. Turn off automatic redirect following in the test client so that it records each response and each `Set-Cookie` header. Never use a real user's login.
-2. **Make a valid old session first.** Complete a normal test login. Save a copy of every cookie and the current CSRF value from `GET /bff/user`. Keep this copy unchanged. This matters because logout is a `POST` and needs the valid session CSRF header when CSRF protection is on. Do not expect an unauthenticated browser to be able to perform a valid logout.
-3. **Test the delayed response after session creation.** The purpose is to test this order: the application has processed the callback and stored the new session, but the browser has not yet received the callback response and its new cookie.
-   1. Start with the valid session from step 2. Copy its cookie jar to two separate test clients. In the first client, request `/bff/login` and follow the test identity-provider flow. Save a second copy of this cookie jar after `/bff/login` has set its login-binding and browser-generation cookies but before the provider returns to `/signin-oidc`. This second copy is the “old cookies” used for logout. It must not include cookies from the callback response.
-   2. Configure the test reverse proxy to receive the completed `/signin-oidc` response from Ktor, then hold that response before sending it to the first browser. Do not merely sleep before the callback reaches Ktor. The hold must begin after the application has finished the callback response. Have the test store record the new session write before proceeding. If the test cannot confirm that write, it has not tested this case.
-   3. Keep the callback response held for at least 31 seconds. Neither test client must receive the held response's cookies yet.
-   4. From the second cookie jar, send `POST /bff/logout` with the saved old session cookie, the login-binding and browser-generation cookies saved before callback, and the saved CSRF header. Set `Accept: application/json` so the result is easy to inspect. Do not follow a provider redirect. Record the status and whether logout reports success.
-   5. Release the held callback response. Save every cookie from it, including the new session cookie. Send those cookies to `GET /bff/user`.
-   6. **Pass:** the new cookie cannot create a usable session after logout; `/bff/user` returns `401`. The logged-out old cookie also returns `401`. **Fail:** either cookie returns user claims or a valid CSRF token.
-   7. Repeat with a hold shorter than 30 seconds as a control. Record both timings; do not use the control as proof that the long-delay case passes.
-4. **Test the callback paused during token exchange.** This is a different race. The callback has started but does not yet have a provider token response.
-   1. Configure a test identity provider with a gate on its token endpoint. When the callback sends its authorization-code exchange request, let the provider receive the request but hold the response until the test releases it.
-   2. Confirm the callback request is waiting at the gate. Use the second cookie jar, copied before the callback, to send logout with the saved old session cookie, login-binding and browser-generation cookies, and CSRF value.
-   3. After logout completes, release the provider response. Wait for the callback to finish. Record whether it returns a session cookie.
-   4. Try any cookie returned by the callback on `/bff/user`.
-   5. **Pass:** the callback cannot establish a usable session after logout; `/bff/user` returns `401`. **Fail:** a new session authenticates. Record whether the provider had already consumed the authorization code or issued tokens.
-5. **Test the first browser-generation cookie.** A browser-generation cookie groups login attempts from one browser. To test its first creation, start with a valid old KBFF session but remove only the browser-generation cookie from the test browser. Keep the old session cookie and CSRF value. Request `/bff/login`; save the new browser-generation cookie from that response. Before the callback begins, copy the complete cookie jar, including the old session and the newly created login cookies, into the second test client. Hold the callback using either step 3 or step 4. Send logout from the second client with that pre-callback cookie set. Release the callback and verify `/bff/user` returns `401`. Record whether the test used a process restart or a second application instance.
-6. **Test a revocation-store error.** Use a test adapter that can return an error for one selected `invalidate` call. Do not corrupt a real store. Cause the error during logout, then check the response and try the old cookie and any delayed callback cookie on `/bff/user`. **Pass:** the response does not claim logout succeeded when invalidation failed, and the callback does not establish a new session as if revocation succeeded. If the old session still authenticates, record that logout did not revoke it; this is not a passing revocation test. If the current code returns success despite the failed invalidation, record it as a failure. Leave the release gate open until the failure behavior is fixed or explicitly accepted under a gate that allows an exception. Restore the test store before continuing.
-7. **Test a request that writes after logout.** Stop a protected request after it reads the session but before Ktor finishes writing the response. Log out in the second cookie jar. Release the request and then try the old cookie. It must return `401`. Repeat for session rotation. After a successful rotation, the new cookie works; after logout, both old and new cookies fail.
-8. **Test the cookie in a real browser.** Inspect the response as received from the public test URL, after the reverse proxy has processed it. For `__Host-BFF_SESSION`, check `Secure`, `Path=/`, and no `Domain`; also check `HttpOnly` and the selected `SameSite` value. Confirm that `BFF_SESSION` is not accepted. When testing migration, expire the old cookie with its original path and domain. Save browser name/version, sanitized response headers, and results.
-9. **Test sibling-domain cookie injection.** Use a test-only sibling host and an attacker-owned test session. Attempt to set a parent-domain cookie with the session cookie name. Repeat when the victim has no session cookie, when the victim has a valid session cookie, and when duplicate cookies arrive in both orders. Confirm the victim never authenticates as the attacker. Save the browser name/version and sanitized evidence.
-10. **Repeat only for topologies that exist.** The repository's built-in store is one-process memory and cannot pass a restart or second-process test. For a host-provided adapter, repeat against each application process and after restart/rebalancing. If no such adapter exists, mark these cases “not available—not tested,” not “passed.”
+#### Task 4: Inspect Consuming App Dependencies & Logback/Janino (Plan 4 WS 11, Plan 5 WS 15)
 
-### C. CSRF, methods, authorization, and cache
+**Step-by-step in IntelliJ IDEA Terminal (`⌥F12`) inside your consuming app:**
 
-**Owner:** each host and upstream owner. Covers Plan 2 workstreams 7 and 17; Plan 4 workstreams 4 and 12; Plan 5 workstreams 5 and 15.
-
-1. **Make a route list.** Write down every route that accepts a browser session cookie, including routes outside KBFF. For each route, record its method, whether it changes data, which authentication provider protects it, and which user or tenant may access it. Include `/bff/logout`, each proxy endpoint, and every host-created route.
-2. **Check CSRF setup.** If the application uses `kbffAuthRoutes`, it installs the KBFF CSRF guard for `KbffSession`. If it uses only `kbffOidc`, install `installKbffCsrfProtection(kbffConfig)` after Ktor `Sessions` and give `kbffOidc` the same `security` configuration. Protect sessions from other authentication systems separately. Do not turn CSRF off to make a race test pass.
-3. **Test each unsafe route.** Use a test account that is allowed to perform one observable state change, such as changing a test-only counter.
-   1. Send an authenticated request with no CSRF header. Check the response and the counter.
-   2. Send it again with a wrong CSRF value. Check the response and the counter.
-   3. Send it with the current CSRF value from `/bff/user`. Check that it succeeds only if the account is authorized.
-   4. **Pass:** the first two requests do not change state; the last request changes only the authorized test record. Repeat with authentication providers installed in each supported order.
-4. **Check safe methods against the upstream.** For each proxy endpoint, write down its `allowedMethods` and `safeMethods`. `GET` and `HEAD` are normally safe; `OPTIONS` is opt-in. Use a test upstream that records each request and increments a counter if it changes data. Send every method that the host allows. **Pass:** any method exempt from CSRF does not change state. If it changes state, remove it from the safe set or block it. Send denied methods through the actual ingress and confirm the test upstream receives no request.
-5. **Check authorization separately from CSRF.** Try a test user's allowed resource and a resource belonging to a different user or tenant. The upstream must deny access to the second resource. A fixed proxy URL or fixed query parameter does not prove that the user is allowed to read that resource.
-6. **Check role removal if host routes use UserInfo roles.** Log in with a role that permits a test route. Remove that role in the test provider. Cause the session to refresh, then call the route again. **Pass:** the removed role no longer grants access. Record whether refresh requires a new ID token; KBFF rejects an existing-session refresh response that omits a replacement ID token, so the user must log in again if the provider does not supply one.
-7. **Check a shared cache, if deployment uses one.** Create two test users with different marker values. Use separate cookie jars. Request the same authenticated URL as user A, then user B, then A and B again to warm and reuse the cache. Repeat for `/bff/user` and for upstream responses with `public`, `private`, and no cache headers. Inspect the response at the browser-facing URL and the cache's hit/miss log.
-   - **Pass:** every response has `Cache-Control: no-store`; A only sees A's marker and B only sees B's marker; the shared cache does not serve one user's response to the other.
-   - **Fail:** either cookie jar receives the other user's marker, or the cache stores or reuses an authenticated response against the policy.
-   - If there is no shared cache, record “no shared cache in this deployment” and do not claim a cache isolation test passed.
-
-### D. Browser content, redirects, and final headers
-
-**Owner:** host and browser test owner. Covers Plan 2 workstream 14; Plan 4 workstreams 2 and 8; Plan 5 workstreams 3, 4, and 15.
-
-1. **Use a test upstream.** Make endpoints that return a known body and media type: HTML, XHTML, SVG, XML with active SVG or XHTML, XSL, `multipart/x-mixed-replace`, an unknown type, and a harmless text or image type. Put a visible script-execution marker in the active test bodies. First open a control page that is allowed to run a script and confirm that the browser test detects the marker.
-2. **Use the deployed browser path.** Open each response through the actual public BFF URL, through the same reverse proxy and host plugins as deployment. In every supported browser, check whether the body downloads or displays and whether any test script runs. A script must not run with the BFF origin's privileges. Prefer a separate origin for untrusted content; a local Chrome test does not prove another browser or the deployed host is safe.
-3. **Inspect final response headers.** Save the headers received by the browser for every content type and for an error response. Check `Content-Disposition`, sandbox `Content-Security-Policy`, and `X-Content-Type-Options: nosniff` where required by the configured policy. Check for duplicate headers, a second policy that weakens the first, or a reverse proxy that removes the policy. Record the effective browser-facing result, not only the Ktor response.
-4. **Test redirects with controlled upstream responses.** Make the test upstream return one redirect at a time with these `Location` values: a local path inside the configured proxy prefix; a local path outside it; an external URL; slash-backslash followed by an external host; control characters; dot segments; and encoded dot segments. Open the request in a browser and record the final URL. The permitted local control must work only if it stays inside the configured route boundary. An external or cross-prefix target must not escape the allowed destination.
-5. **Test unsafe redirects.** Send a test `POST` with a unique harmless body and a CSRF header to an upstream endpoint that returns a redirect. Make the redirect target a different BFF route that records received requests. **Pass:** the proxy returns `502` for an unsafe upstream redirect and the target route receives no forwarded method, body, or CSRF header. Use test data only.
-6. **Choose who owns final headers.** Name the last component that sets or checks Content Security Policy (CSP), frame restrictions, `nosniff`, HTTP Strict Transport Security (HSTS), and other required headers. It may be Ktor, a host plugin, or the reverse proxy, but the owner must check the final response after all other components run.
-7. **Check header combinations.** Test a response with no existing policy, a weak policy, a conflicting policy, and a stricter policy. Repeat for a normal response, an error, and a download/sandbox response. Confirm the final policy is at least as strict as required and does not accidentally block the application. Record the effective values and who fixed any weak or duplicate value. The library does not guarantee all final non-CSP headers.
-
-### E. OIDC transport, response limits, and key rotation
-
-**Owner:** host and identity-provider integration owner. Covers Plan 4 workstreams 5, 9, and 14; Plan 5 workstreams 10 and 11.
-
-1. **Write down the real network configuration.** Record the Ktor HTTP client engine, TLS trust store, hostname verification setting, `sslCertificatePath`, timeouts, and the URLs for discovery, token, PAR, UserInfo, and JWKS. JWKS is fetched through a separate connection; setting `sslCertificatePath` does not set the TLS policy for the injected Ktor engine. Do not use a trust-all certificate manager or a certificate-chain-only check.
-2. **Prepare a controlled identity provider.** Give it a certificate from a test certificate authority. Configure one matching host name, one untrusted certificate, and one trusted certificate with the wrong host name. Use the real Ktor engine and the real JWKS transport from the host configuration.
-3. **Run the TLS matrix for each endpoint.** Test discovery, token, PAR, UserInfo, and JWKS when the deployment uses them. For each transport, run these three cases:
-   - Test CA trusted and host name matches: request succeeds.
-   - Certificate is not trusted: request fails before credentials or tokens are accepted.
-   - Test CA is trusted but host name does not match: request fails.
-
-   Repeat the cases for every certificate authority used in deployment. A command-line TLS check alone does not prove the Ktor engine uses the same policy. Save configuration and result, not secrets.
-4. **Test response limits with a controlled provider.** For discovery, token, PAR, and UserInfo, return a body larger than the configured maximum. Test success and error status codes. Repeat with chunked transfer so there is no declared body size. Also send a slow body that exceeds the request deadline.
-   1. Count bytes sent by the test provider and bytes consumed by the application.
-   2. Record when the application returns, whether it cancels or closes the response, and whether the connection or worker remains active.
-   3. **Pass:** the operation fails closed at the configured size or deadline and does not read or buffer the full oversized body. Record the exact limit and byte count.
-   4. Specifically include oversized error responses from token, PAR, and UserInfo; a small error body does not test the size limit.
-5. **Test JWKS load and cancellation.** Configure the JWKS endpoint to delay or stop responding. Start enough parallel validation requests to use the configured worker and queue limits, then exceed those limits. Cancel some caller requests and stop the test provider.
-   - Record how long each caller waits, maximum active workers, maximum queued work, requests sent to JWKS, and when each network connection actually closes.
-   - Caller cancellation does not guarantee that blocking network work stops immediately. The current blocking connection may outlive the cancelled wait. Mark the result as a problem if it exceeds the host's resource budget.
-   - Repeat while the provider is offline and verify that invalid tokens still fail closed.
-6. **Test key rotation.** Use signed test tokens and control the JWKS key set.
-   1. Validate a token signed by the current key. Confirm it succeeds.
-   2. Replace the JWKS key with a different key ID and validate a token signed by it.
-   3. Replace the key but keep the same key ID, then validate a token signed by the replacement key.
-   4. Validate a token with a bad signature. It must fail, including while other requests trigger refresh.
-   5. Start many invalid-signature requests together and count JWKS requests. They must not cause unbounded fetches. The refresh throttle is per service instance, not shared across instances; concurrent attempts may be rejected temporarily.
-   6. Remove a previously valid key and measure how long cached key data can continue to validate it. The cache can retain keys for up to five minutes. Record whether this delay matches the identity provider's key-removal policy.
-
-   The test must retain the invalid-signature failure and the provider-fetch count. Approve the measured key-removal and rotation delay with the provider owner, or change the implementation and repeat the test.
-
-### F. Capacity, uploads, and revocation pressure
-
-**Owner:** operations and session-store owner. Covers Plan 4 workstreams 10 and 13; Plan 5 workstreams 7 and 15.
-
-1. **Set a login rate limit at the public network edge.** Put the limit on the public `/bff/login` path at the ingress (the reverse proxy or load balancer in front of Ktor). Record the limit, time window, and which client-address header it trusts. Trust forwarded client addresses only from known proxy addresses. If the application sees every request as coming from one proxy, a per-address limit can block all users together. The library's in-process limiter is not a substitute for a deployment edge limit.
-2. **Run an availability test.** Use separate test clients: one sends login starts at a high rate; another sends normal logins at the expected user rate. Record accepted and rejected starts, `429` and `503` responses, login-transaction count, store usage, expired entries, and how long service takes to recover after the high-rate client stops. **Pass:** the normal client can still log in at the agreed service level, and the system recovers without manual data removal. Set limits from measured capacity, not guesswork.
-3. **Keep login and user-session capacity separate.** The default login-transaction store is a separate in-memory store. Record its configured capacity and expiry separately from authenticated-session capacity. Verify that a full transaction store does not silently corrupt or recreate user sessions. If the host uses another store, repeat with that exact adapter.
-4. **Test revocation pressure.** The in-memory store keeps revoked IDs for a finite period. When its revocation map reaches its bound, it clears the map and temporarily rejects new unknown-ID writes so that a revoked ID cannot immediately be recreated. This can reduce availability. Using a test store, revoke IDs until the configured limit is reached, attempt a legitimate new login, wait through expiry, and try a delayed write for a revoked ID.
-   - **Pass:** a delayed stale write cannot restore a revoked session, and the recovery behavior is bounded and documented.
-   - **Fail:** the stale cookie authenticates, or the store blocks legitimate new sessions without a documented recovery limit.
-   - Do not remove the in-memory fail-closed behavior until a different store has an equivalent tested guarantee. The in-memory implementation is not production storage.
-5. **Calculate the upload memory budget.** Choose `maxRequestBytes` and `maxConcurrentRequests` using the host's maximum heap, normal application usage, and an explicit safety reserve. Accepted request bodies are buffered and copies may overlap; budget at least two full copies per concurrent upload, plus buffer growth and all other application memory. If this budget does not fit, lower limits or use a reviewed bounded streaming or disk-spooling design.
-6. **Load-test uploads with the actual HTTP engines.** Send one request at the exact limit, one above the limit with a declared content length, and one chunked request above the limit. Then send multiple near-limit uploads at the same time. Repeat while token refresh is blocked and while requests time out or are cancelled. Measure heap peak, bytes received by the upstream, response status, time to recover, and whether a later small request succeeds.
-   - **Pass:** over-limit bytes are not forwarded, concurrent memory stays within the approved budget, and each cancelled or completed request releases its concurrency slot.
-   - Record the engine, configured limits, number of concurrent requests, peak heap, and upstream byte counts.
-
-### G. Dependencies and release workflow
-
-**Owner:** release and consuming-application owner. Covers Plan 2 dependency and release gates; Plan 3 workstream 18 L5; Plan 4 workstream 11; Plan 5 workstream 15.
-
-1. **Check the application that will be deployed.** The dependency list in this library is not the same as the final application's runtime dependency list. In each consuming Gradle application, select the deployable module and print its runtime dependencies. For a single-module app, commands may look like:
-
+1. Print the resolved runtime classpath of your deployable module (replace `:app:` with your module name, or omit `:app:` for a single-module project):
    ```bash
-   ./gradlew dependencies --configuration runtimeClasspath
-   ./gradlew dependencyInsight --configuration runtimeClasspath --dependency logback
+   ./gradlew :app:dependencies --configuration runtimeClasspath > runtime-deps.txt
+   ./gradlew :app:dependencyInsight --configuration runtimeClasspath --dependency logback
+   ./gradlew :app:dependencyInsight --configuration runtimeClasspath --dependency janino
    ```
+2. Check the output:
+   - **Logback:** Confirm resolved `logback-classic` and `logback-core` are **`1.6.10` or newer** (fixes CVE-2026-9828, CVE-2026-13006, CVE-2026-19880).
+   - **Janino:** Confirm `org.codehaus.janino` is **not present** on `runtimeClasspath`. If it is present, remove `<if>` conditional logic from `logback.xml` and exclude Janino.
+   - **Ktor & Netty:** Confirm Ktor is `3.6.3`+ and Netty is `4.2.22.Final`+ (or newer patched releases).
+3. Run your organization's vulnerability scanner against the consuming app (for example, OWASP Dependency-Check, Trivy, Snyk, or GitHub Dependabot):
+   ```bash
+   # Example with Trivy (if installed via Homebrew: brew install trivy)
+   trivy fs --scanners vuln .
+   ```
+4. **Pass:** Zero unaddressed Critical/High advisories on `runtimeClasspath`. Record the scan date, tool version, resolved Logback/Ktor/Netty versions, and Janino status. Delete `runtime-deps.txt` when done.
 
-   For a multi-module application, use that module's task path and runtime configuration. Run the consuming organization's dependency advisory scan on this graph. Record the scan date, scanner version, resolved versions, Logback configuration, whether Janino is present, each advisory result and disposition, and the responsible person. Run the scan again after a dependency change.
-2. **Check what the current release workflow does.** `.github/workflows/build.yml` currently has no artifact-download step. Its build job uploads `kbff`; the separate release job publishes and then uses `build/libs/*.jar`. Read the workflow and the build output to find which files the publish task creates in the release job. Compare the release files with the files tested by the build. Record checksums. Do not say that the release downloads or publishes the tested build artifact unless the workflow proves that.
-3. **Choose one release design.** Either make the release consume the tested build artifact, or document that the release rebuilds from source. If it consumes an artifact, use an `actions/download-artifact` version compatible with the upload action, verify the full commit SHA from the action's official release source, pin that SHA, and download the correct artifact name to the path used by the release task. If it rebuilds, confirm the source commit, tool versions, and published files match the intended release process.
-4. **Test safely.** Validate the workflow syntax. Then run the complete tag/release workflow in a private test repository or a release mode that cannot publish publicly. Confirm the expected artifact is uploaded, downloaded if applicable, and published. Compare checksums and retain the workflow run link. Do not create a public release as a test.
-5. Do not mark Plan 3's CI item, hardening milestone, release gate, or L5 traceability complete until the selected release design and its test run have evidence.
+---
 
-### H. Logout, queries, and final release decision
+#### Task 5: Verify Session Storage Topology, Refresh, Delayed Writes & Races (Plan 4 WS 1, 6, 7; Plan 5 WS 1, 6)
 
-**Owner:** security and host owners. Covers Plan 2 and Plan 4 release gates; Plan 5 workstream 15 and release gates.
+**Important reality check:** `kbff` supplies **only** `InMemoryKbffSessionStorage` (single-process memory, lost on restart). Its `LoginBindingCoordinator` and default `loginTransactionStorage` are also process-local.
 
-1. **Decide what logout means.** KBFF clears the local session but does not call the provider's token-revocation endpoint. Ask the identity-provider owner whether logout must revoke refresh or access tokens too. With test tokens, check the provider's revocation endpoint, token lifetime, failure behavior, and whether the upstream rejects a revoked token. Record how long an already-issued access token remains usable. Get written approval for any remaining access window.
-2. **Check for secrets in URLs and logs.** Use synthetic marker values, never real tokens. Search the browser address bar/history, reverse-proxy access logs, application logs, traces, and upstream logs for the marker after login, callback, proxy requests, and logout. Remove secrets from URLs where possible. If a value must be in a URL, redact it at every logging point. Save only redacted evidence.
-3. **Run project tests.** First run each targeted session, authentication, OIDC, proxy, and configuration test suite affected by the changes. Then run the dependency checks for the deployed application and `./gradlew test` for this repository. At minimum, verify state, nonce, PKCE, one-time login-transaction use, ID-token validation, session rotation, CSRF, proxy destination and header restrictions, response limits, and `no-store`. Record exact commands and results. Fix failures; do not skip, weaken, or delete failing tests to close the gate.
-4. **Collect deployment evidence.** Attach sanitized results for the actual server engine, each claimed session store and topology, identity provider, upstream, browser versions, cookies, final headers, shared cache, CORS policy, authorization, rate limits, and memory limits. For every unavailable item, write “not tested” and name the owner and next action.
-5. **Record each exception.** State the exact risk, affected deployment, impact, temporary control, owner, approver, approval date, and expiry date. An approved exception closes only a release gate that allows an exception. It does not turn an unrun test into a passed test.
-6. **Review every source checklist.** Open each `SECURITY-PLAN*.md` and check its purpose, affected-file, implementation, test, objective, done-criteria, milestone, release-gate, and traceability rows. A parent stays open while a required child or deployment test is open. Re-run the release decision if the provider, HTTP engine, host, store, number of processes, or security policy changes.
+**Step 1 — Decide your deployment topology (write this down in your evidence log):**
 
-### Checklist map
+- **Topology A — Single Ktor process (local dev / single-node app where losing sessions on restart is acceptable):**
+  1. In your Ktor `Application.module()`, confirm you create **one** `val sessionStorage = InMemoryKbffSessionStorage()` instance and pass that **exact same variable** to both `cookie<KbffSession>("__Host-BFF_SESSION", sessionStorage)` and `kbffAuthRoutes(oidcService, kbffConfig, sessionStorage = sessionStorage)`.
+  2. Document explicitly: *"Single-instance deployment; multi-instance and restart-durable session storage are not supported by `InMemoryKbffSessionStorage`."*
+  3. Skip the Topology B tests below and mark multi-instance items **`Not applicable (single-instance deployment)`** (do not falsely mark multi-instance support as passed).
 
-The action letters above are the completion instructions. An affected-file checkbox requires review of those files as part of the linked action. An objective, done criterion, milestone, or traceability checkbox requires all evidence stated by that item; a linked action is not by itself proof of completion. In particular, “supported session store” means a named, real adapter that is deployed and tested. It does not mean that an interface exists.
+- **Topology B — Multiple Ktor processes or restart-durable production deployment:**
+  1. Build a concrete shared adapter class (for example `RedisKbffSessionStorage` or `PostgresKbffSessionStorage`) implementing `KbffRefreshSessionStorage`.
+  2. Your adapter **must** guarantee atomicity (e.g., Redis Lua scripts or SQL `SELECT ... FOR UPDATE` / `WHERE generation = ? AND claim_id = ?`):
+     - `consume(id)`: atomic read-and-delete (for `loginTransactionStorage`).
+     - `write(id, value)`: reject writes for any recently revoked ID (tombstone key with TTL >= max in-flight request duration).
+     - `claimRefresh` / `commitRefresh` / `invalidateRefresh` / `invalidateClaimedSession`: atomic CAS on `generation` + `refreshGeneration` + `claimId`.
+  3. Pass your shared adapter to **all three** places: `cookie<KbffSession>(...)`, `kbffAuthRoutes(sessionStorage = ...)`, and `kbffAuthRoutes(loginTransactionStorage = ...)`.
+  4. **Critical note on `LoginBindingCoordinator`:** Because `LoginBindingCoordinator` inside `kbffAuthRoutes` is currently process-local, configure **session affinity (sticky sessions)** on your load balancer for `/bff/login`, `/signin-oidc`, and `/bff/logout` so a browser hits the same instance during a login/logout flow (and document that a process restart clears in-flight login-binding state).
 
-| Source               | Unchecked entries and required actions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-|----------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `SECURITY-PLAN.md`   | No unchecked entries. Checked history is not proof of current deployment safety.                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `SECURITY-PLAN-2.md` | Purpose rules: Before you start and H. Milestones 2–5 and dependencies: C, D, G, H. Workstream 1 objective: B and H; reconcile it with the checked implementation and done criteria. Workstream 7 shared cache: C. Workstream 14 deployed content: D. Workstream 17 safe methods, done criterion, and traceability: C and G. Release gate: B–H.                                                                                                                                                                                          |
-| `SECURITY-PLAN-3.md` | Purpose rules: Before you start and H. Workstream 18 affected workflow, objective, L5, hardening milestone, and L5 traceability: G. Release gate: G and H.                                                                                                                                                                                                                                                                                                                                                                               |
-| `SECURITY-PLAN-4.md` | Purpose rules, milestones, dependencies, release gate, and traceability: A–H. Workstream 1: A, B. Workstream 2: D. Workstream 3: B. Workstream 4 affected files and open host test: C. Workstream 5 open real-engine error-body tests: E. Workstream 6: A. Workstream 7: A, B. Workstream 8: D. Workstream 9 affected files: review E and reconcile the row with its checked implementation and tests. Workstream 10: F. Workstream 11: G. Workstream 12: C. Workstream 13: F. Workstream 14: E. Workstream 15 has no unchecked entries. |
-| `SECURITY-PLAN-5.md` | Purpose rules, milestones, dependencies, release gate, and traceability: A–H. Workstream 1: A, B. Workstream 4: D. Workstream 5: C. Workstream 6: A. Workstream 7: F. Workstream 10: E. Workstream 11: E. Workstream 15: B–H. Workstreams 2, 3, 8, 9, 12, 13, and 14 have no unchecked entries; retain their controls and retest under H.                                                                                                                                                                                                |
+**Step 2 — Run the deterministic race tests in IntelliJ IDEA (for your real store / deployment):**
 
-The old plans contain some narrower checked criteria alongside open deployment checks. Do not treat those checked criteria as evidence for the wider deployment. In particular, Plan 2's dependency-order wording predates its recorded dependency update, and Plan 4's affinity advice does not establish safety across restart or rebalancing. This repository includes only `InMemoryKbffSessionStorage`; any durable or shared store must be supplied, named, and verified by the consuming application.
+1. **Test 5A — Delayed write after logout (Topology B — external/production store):**
+   - Write an integration test against your real Redis/SQL store adapter (wrapped to pause `write()` on a `CompletableDeferred` gate).
+   - Start a route that calls `call.sessions.set(...)`, pause it right before `storage.write()` completes.
+   - Send `POST /bff/logout` with the valid session cookie + `X-CSRF` header -> verify `200 OK`.
+   - Release the paused write, then send `GET /bff/user` with the old cookie.
+   - **Pass:** `GET /bff/user` returns `401 Unauthorized`.
+2. **Test 5B — Two instances + rotating single-use refresh token (Topology B only):**
+   - Start two Ktor server instances pointed at the same Redis/SQL store and a mock/test OIDC provider that rejects any refresh token used twice (`R1 -> R2`).
+   - Fire 2 simultaneous proxy requests (one to Instance 1, one to Instance 2) for the same session with an expiring access token.
+   - **Pass:** The OIDC token endpoint receives **exactly 1** refresh request for `R1`, both instances read the committed `R2` session, and neither overwrites `R2` with `R1`.
+3. **Test 5C — Uncertain refresh outcome (provider timeout / lost response):**
+   - Configure the test OIDC provider to accept `R1`, rotate it to `R2`, and then drop the TCP connection or exceed the timeout.
+   - **Pass:** KBFF does **not** retry `R1`; it invalidates the local session and returns `401` so the user logs in cleanly.
+4. **Test 5D — Real delayed HTTP callback response (31-second hold):**
+   - Use two separate `curl` cookie jars (`jar-login.txt` and `jar-logout.txt`) and a local test proxy (e.g., mitmproxy, Charles, or a small Ktor test proxy) that delays forwarding the **completed** `/signin-oidc` response from Ktor to the client by **31 seconds**:
+     1. Log in normally with `curl`, save cookies to `jar-login.txt`, and fetch `CSRF` from `GET /bff/user`.
+     2. Copy `jar-login.txt` to `jar-logout.txt`.
+     3. Start a new login (`GET /bff/login` -> IdP -> `/signin-oidc`) using `jar-login.txt`. Copy the updated `__Host-KBFF_LOGIN_BINDING` and `__Host-KBFF_BROWSER_GENERATION` cookies into `jar-logout.txt` **before** `/signin-oidc` finishes.
+     4. Wait until Ktor finishes processing `/signin-oidc` and the test proxy is holding the `302` response (confirm in Ktor logs that the new session was written).
+     5. Wait 31 seconds, then while the response is still held, run from `jar-logout.txt`:
+        ```bash
+        curl -i -k -X POST https://<test-host>/bff/logout \
+          -b jar-logout.txt \
+          -H "X-CSRF: <saved-csrf-token>" \
+          -H "Accept: application/json"
+        ```
+     6. Release the held `/signin-oidc` response so `jar-login.txt` receives the new session cookie.
+     7. Test **both** jars on `/bff/user`:
+        ```bash
+        curl -i -k https://<test-host>/bff/user -b jar-login.txt
+        curl -i -k https://<test-host>/bff/user -b jar-logout.txt
+        ```
+   - **Pass:** Both commands return `401 Unauthorized`. Neither cookie authenticates.
+5. **Test 5E — Revocation store failure during logout (Topology B — external/production store):**
+   - Wrap your real store adapter in a test harness that throws an exception on one `invalidate()` call.
+   - Send `POST /bff/logout`.
+   - **Pass:** KBFF returns `500` (does **not** return `200 OK` pretending logout succeeded).
+
+---
+
+#### Task 6: Configure and Test Consistent TLS Trust on All OIDC Endpoints (Plan 4 WS 14; Plan 5 WS 10)
+
+**Why this is open:** Setting `oidc { sslCertificatePath = "/path/to/ca.pem" }` configures TLS **only** for KBFF's separate JWKS connection (`HttpsURLConnection`). It does **not** configure the Ktor `HttpClient` engine you pass into `OidcService(kbffConfig, httpClient)` for discovery, token, PAR, and UserInfo.
+
+**Step-by-step in IntelliJ IDEA (in your consuming app):**
+
+1. Open the file where you construct the `HttpClient` passed into `OidcService`.
+2. **Recommended engine choice:** Prefer the **Java** (`ktor-client-java`) or **Apache5 / OkHttp** Ktor client engine over `CIO` when connecting to HTTPS endpoints with custom CAs, because `CIO`'s custom `X509TrustManager` does **not** perform automatic hostname verification unless you explicitly verify SANs/hostname yourself.
+3. Verify you have **no** trust-all `TrustManager` (`{ _, _ -> }`) and **no** permissive `HostnameVerifier` (`{ _, _ -> true }`).
+4. If your IdP uses a private/internal CA:
+   - Load the private CA into the JVM truststore (via `-Djavax.net.ssl.trustStore=...`) **or** into an explicit `SSLContext` + `X509ExtendedTrustManager` with `SSLParameters.endpointIdentificationAlgorithm = "HTTPS"` on your `HttpClient` engine, **and** pass the same CA PEM path to `oidc { sslCertificatePath = ... }` for JWKS.
+5. Run the **3-case TLS test matrix** against a local HTTPS test server (or copy the `withPrivateCaServer` fixture from `OidcServiceTest.kt` into your consuming app's test suite) using your **exact production `HttpClient` engine**:
+   - **Case 1 (Trusted CA + matching hostname):** Call discovery, token, PAR, UserInfo, and JWKS -> **Pass:** all succeed.
+   - **Case 2 (Untrusted self-signed CA):** Call discovery, token, PAR, UserInfo, and JWKS -> **Pass:** all fail TLS handshake before sending credentials/tokens.
+   - **Case 3 (Trusted CA + wrong hostname, e.g., cert for `other.example.test` served on `localhost`):** Call discovery, token, PAR, UserInfo, and JWKS -> **Pass:** all fail with `SSLHandshakeException` / hostname mismatch error.
+6. Record your engine name (e.g., `OkHttp` / `Java` / `CIO`), truststore setup, and results for all 3 cases across all 5 endpoints.
+
+---
+
+#### Task 7: Audit Host Routes, CSRF, Safe Methods, UserInfo Roles & Authorization (Plan 4 WS 4, 12; Plan 5 WS 5; Plan 2 WS 17)
+
+**Step-by-step in IntelliJ IDEA & Terminal:**
+
+1. **Create a route inventory table** (in your release notes or ticket) listing every Ktor route in your consuming app that accepts a browser session cookie:
+   - Path & HTTP method (include `/bff/logout`, every `proxy { endpoint(...) }`, and every custom `authenticate("kbff-auth")` or non-KBFF route).
+   - Does it mutate state? (`Yes` / `No`)
+   - Which authentication provider protects it?
+   - Who is authorized to access it?
+2. **Verify CSRF wiring in `Application.module()`:**
+   - If you use `kbffAuthRoutes(...)`, the KBFF CSRF guard is installed automatically.
+   - If you use `kbffOidc(...)` **without** `kbffAuthRoutes(...)`, confirm you explicitly call `installKbffCsrfProtection(kbffConfig)` and pass `security = kbffConfig.security` into `kbffOidc("kbff-auth") { ... }`.
+   - If you also use non-KBFF session cookies in the same Ktor app, confirm those routes have their own CSRF protection.
+3. **Test every unsafe (state-changing) route with `curl`:**
+   Log in, grab your session cookie and `csrfToken` from `GET /bff/user`, then run 3 requests against a test state-changing endpoint (e.g., `POST /api/test-counter` and a host-defined `POST /local-action`):
+   ```bash
+   # 1) Missing CSRF header -> MUST return 403 and NOT change state
+   curl -i -k -X POST https://<test-host>/api/test-counter -b jar.txt
+
+   # 2) Wrong CSRF header -> MUST return 403 and NOT change state
+   curl -i -k -X POST https://<test-host>/api/test-counter -b jar.txt -H "X-CSRF: wrong-value"
+
+   # 3) Valid CSRF header -> MUST return 200/201 and change only the authorized test record
+   curl -i -k -X POST https://<test-host>/api/test-counter -b jar.txt -H "X-CSRF: <valid-csrf>"
+   ```
+   - **Pass:** Requests 1 and 2 return `403 Forbidden` with zero side effects; Request 3 succeeds.
+4. **Verify safe methods (`GET`, `HEAD`, and `OPTIONS` if enabled) & denied methods (`TRACE`, `CONNECT`):**
+   - Inspect every `proxy { endpoint(...) }` in your config. Confirm no `GET`, `HEAD`, or `OPTIONS` upstream handler modifies data.
+   - Send denied methods through your **actual reverse proxy/ingress**:
+     ```bash
+     curl -i -k -X TRACE https://<test-host>/api/items -b jar.txt -H "X-CSRF: <valid-csrf>"
+     ```
+   - **Pass:** Returns `405 Method Not Allowed` (or blocked at ingress) and the upstream API receives **0 requests**.
+5. **Verify downstream resource authorization (IDOR / multi-tenant check):**
+   - Create two test accounts: `user-a` and `user-b`.
+   - Using `user-a`'s cookie jar, request a resource owned by `user-b` through your proxy route (`GET /api/orders/<user-b-order-id>`).
+   - **Pass:** The downstream API rejects the request with `403 Forbidden` or `404 Not Found`.
+6. **Verify UserInfo role removal (only if your host app checks roles from UserInfo claims):**
+   - Log in as a test user with role `admin` and confirm your admin route returns `200 OK`.
+   - In your test IdP admin console (browser), remove the `admin` role from that user.
+   - Wait for token expiry (or use a short-lived test access token, e.g., 60s) and call the route so KBFF refreshes the token.
+   - **Pass:** The admin route now denies access (`403` or `401` if your IdP does not return a replacement `id_token` on refresh).
+
+---
+
+#### Task 8: Edge Rate Limiting on `/bff/login`, Upload Heap Budget & Load Test (Plan 4 WS 10, 13; Plan 5 WS 15)
+
+**Step 1 — Configure `ForwardedHeaders` + Reverse Proxy Rate Limit:**
+
+1. In your Ktor `Application.module()`, if Ktor sits behind Nginx / Envoy / ALB / Cloudflare, install Ktor's `XForwardedHeaders` (or `ForwardedHeaders`) plugin and restrict it to trust **only** your known reverse-proxy IP/CIDR (or pass a custom `loginClientKeyResolver` to `kbffAuthRoutes`).
+2. On your **reverse proxy / ingress / WAF**, add a per-client-IP rate limit on `GET /bff/login` (for example, in Nginx: `limit_req_zone $binary_remote_addr zone=bff_login:10m rate=10r/m;` and `limit_req zone=bff_login burst=5 nodelay;` on `location = /bff/login`).
+3. Verify with two test clients (two distinct source IPs or two distinct `X-Forwarded-For` values from your trusted proxy):
+   - Client A sends 20 `GET /bff/login` requests in 5 seconds -> gets `429 Too Many Requests`.
+   - Client B simultaneously sends 1 `GET /bff/login` -> **Pass:** Client B gets `302 Found` to the IdP and can log in normally. After 60 seconds, Client A recovers without manual cleanup.
+
+**Step 2 — Calculate your Upload Heap Budget:**
+
+4. Use this formula before choosing `proxy { maxRequestBytes = ...; maxConcurrentRequests = ... }`:
+   ```text
+   Minimum Upload Heap Budget = maxRequestBytes × maxConcurrentRequests × 2
+   ```
+   - Example with defaults (`1 MiB × 100 × 2`): **200 MiB** reserved just for buffered uploads, on top of your app's baseline heap + safety margin.
+   - If your container JVM heap (`-Xmx`) is 512 MiB, lower `maxConcurrentRequests` (e.g., `25`) or `maxRequestBytes` (e.g., `512 * 1024`) so uploads never exceed ~25–30% of `-Xmx`.
+   - Also review `maxConcurrentRequestsPerSession` (default `10`) so one user cannot exhaust global slots.
+
+**Step 3 — Run the deployed host upload & heap load test (Terminal):**
+
+5. Against your deployed test server and reverse proxy, generate two temporary test files:
+   ```bash
+   dd if=/dev/zero of=/tmp/exact.bin bs=1024 count=1024      # 1 MiB (at default limit)
+   dd if=/dev/zero of=/tmp/over.bin  bs=1024 count=1100      # 1.1 MiB (over default limit)
+   ```
+6. Send all three requests against a test upload proxy endpoint:
+   ```bash
+   # 1) Exact limit -> should succeed (200/201)
+   curl -i -k -X POST https://<test-host>/api/upload -b jar.txt -H "X-CSRF: <csrf>" --data-binary @/tmp/exact.bin
+
+   # 2) Over limit with Content-Length -> MUST return 413 and upstream receives 0 bytes
+   curl -i -k -X POST https://<test-host>/api/upload -b jar.txt -H "X-CSRF: <csrf>" --data-binary @/tmp/over.bin
+
+   # 3) Over limit with chunked Transfer-Encoding -> MUST return 413 and upstream receives 0 bytes
+   curl -i -k -X POST https://<test-host>/api/upload -b jar.txt -H "X-CSRF: <csrf>" \
+     -H "Transfer-Encoding: chunked" --data-binary @/tmp/over.bin
+   ```
+7. Fire 10 concurrent near-limit uploads (e.g., using `xargs -P 10`) while monitoring JVM heap (`jcmd <pid> GC.heap_info` or IntelliJ Profiler / metrics), then send a small `GET /api/ping`.
+   - **Pass:** Oversized uploads return `413` with 0 bytes reaching upstream, peak heap stays within budget, and the follow-up `GET /api/ping` succeeds (`200 OK`, proving concurrency permits were released).
+8. Clean up temporary files: `rm -f /tmp/exact.bin /tmp/over.bin`.
+
+---
+
+### Track 3: In Your Web Browser & Deployed Test Environment
+
+Run Tasks 9–10 in **every browser you support** (at minimum **Chrome**, **Safari**, and **Firefox**; plus **Edge** if supported).
+
+#### Task 9: Verify `__Host-BFF_SESSION` Cookie & Sibling-Domain Injection in Browser DevTools (Plan 4 WS 3; Plan 5 WS 15)
+
+**Part A — Inspect the live session cookie in Chrome/Firefox/Safari:**
+
+1. Open a fresh **Incognito / Private** browser window.
+2. Open **Developer Tools**:
+   - macOS: `⌥⌘I` (Chrome/Firefox/Edge) or `⌥⌘I` after enabling Develop menu (Safari).
+   - Windows/Linux: `F12` or `Ctrl+Shift+I`.
+3. Click the **Network** tab and check **Preserve log** and **Disable cache**.
+4. Navigate to `https://<your-test-host>/bff/login` and complete login with your test account.
+5. In the **Network** list, click the `GET /signin-oidc?...` request and open the **Headers** -> **Response Headers** section.
+6. Find the `Set-Cookie` header for `__Host-BFF_SESSION` and verify **all 6 attributes**:
+   - Name is exactly `__Host-BFF_SESSION` (starts with `__Host-`).
+   - `Path=/` is present.
+   - `Secure` is present.
+   - `HttpOnly` is present.
+   - `SameSite=Lax` (or `Strict`) is present.
+   - `Domain=...` is **absent** (must NOT be present!).
+7. Also check the `Cache-Control` response header on both `GET /bff/login` and `GET /signin-oidc`:
+   - **Pass:** Both include `no-store`.
+8. Click the **Console** tab in DevTools and type:
+   ```javascript
+   document.cookie
+   ```
+   - **Pass:** `__Host-BFF_SESSION` does **not** appear in the output (confirms `HttpOnly`).
+9. **Test old `BFF_SESSION` rejection & migration:**
+   - In DevTools -> **Application** (Chrome) / **Storage** (Firefox) -> **Cookies** -> `https://<your-test-host>`:
+     1. Delete `__Host-BFF_SESSION`.
+     2. Manually add a cookie named `BFF_SESSION` with any value (or a previously valid ID).
+     3. Refresh `https://<your-test-host>/bff/user`.
+   - **Pass:** Returns `401 Unauthorized` (`BFF_SESSION` is ignored). If you are migrating existing users from `BFF_SESSION`, confirm your migration middleware sends `Set-Cookie: BFF_SESSION=; Path=/; Max-Age=0` with the original path/domain attributes.
+
+**Part B — Test sibling-domain cookie injection (Plan 4 WS 3):**
+
+10. Set up a test sibling subdomain sharing your parent domain (for example, victim app at `https://app.test.example.com`, sibling attacker host at `https://evil.test.example.com`).
+11. From `https://evil.test.example.com` DevTools Console, try to plant a parent-domain session cookie:
+    ```javascript
+    document.cookie = "__Host-BFF_SESSION=attacker-session-id; Domain=.test.example.com; Path=/; Secure";
+    ```
+12. Check `document.cookie` and DevTools **Application -> Cookies** on both `evil.test.example.com` and `app.test.example.com`:
+    - **Pass:** The browser **silently rejects** the cookie (RFC 6265bis forbids `Domain` on `__Host-` cookies).
+    - Navigate to `https://app.test.example.com/bff/user` both when logged out and when logged in as Victim -> **Pass:** Victim never sees Attacker's account.
+13. **Defense-in-depth duplicate-cookie check (curl):**
+    Send two `__Host-BFF_SESSION` cookies in both orders (`attacker; victim` and `victim; attacker`) using `curl` against `https://<test-host>/bff/user`:
+    ```bash
+    curl -i -k https://<test-host>/bff/user \
+      -H "Cookie: __Host-BFF_SESSION=<attacker-id>; __Host-BFF_SESSION=<victim-id>"
+    ```
+    - Record which session Ktor selects and note whether your reverse proxy/WAF blocks duplicate `__Host-BFF_SESSION` cookies (recommended defense in depth at ingress).
+
+---
+
+#### Task 10: Verify Active Content Isolation, Redirects, Final Headers & Cache in Browser (Plan 4 WS 2, 8; Plan 5 WS 4, 15; Plan 2 WS 7, 14)
+
+**Part A — Active content isolation (HTML, SVG, XML, XSL, multipart):**
+
+1. On your test upstream API, expose temporary test endpoints (under a proxied path, e.g., `/api/test-content/...`) that return:
+   - `text/html`: `<html><body><script>document.title="XSS_EXECUTED"; alert("XSS")</script></body></html>`
+   - `application/xhtml+xml`: XHTML with `<script xmlns="http://www.w3.org/1999/xhtml">alert("XSS")</script>`
+   - `image/svg+xml`: `<svg xmlns="http://www.w3.org/2000/svg" onload="alert('XSS')"/>`
+   - `application/xml` and `text/xml`: XML embedding an `<svg xmlns="http://www.w3.org/2000/svg" onload="alert('XSS')"/>`
+   - `application/xslt+xml`: XSL stylesheet with embedded script
+   - `multipart/x-mixed-replace; boundary=frame`: containing a `text/html` part with `<script>alert("XSS")</script>`
+   - Unknown MIME type (`application/x-unknown-test`) and safe types (`application/json`, `text/plain`, `image/png`)
+2. **Control check first:** Open the `text/html` test file directly on a local non-BFF test URL and confirm the alert/marker actually triggers (proves your test payload works).
+3. Now log in to your deployed test BFF in **Chrome**, **Safari**, and **Firefox**, open DevTools (**Network** + **Console** tabs), and navigate directly to each `/api/test-content/...` URL through your **actual public BFF URL and reverse proxy**.
+4. For every active/unknown type (HTML, XHTML, SVG, XML, XSL, multipart, unknown), verify in DevTools:
+   - **Browser behavior:** The browser **downloads the file** (does not render inline) and **no alert/script executes** in the BFF origin.
+   - **Response Headers:**
+     - `Content-Type: application/octet-stream`
+     - `Content-Disposition: attachment`
+     - `Content-Security-Policy` includes `default-src 'none'; sandbox`
+     - `X-Content-Type-Options: nosniff`
+     - `Cache-Control: no-store`
+5. For safe types (`application/json`, `text/plain`, `image/png`), confirm they still render normally inline with `Cache-Control: no-store`.
+
+**Part B — Upstream redirect boundary checks:**
+
+6. On your test upstream API, return `302 Found` responses (one at a time) with these `Location` headers:
+   - Safe control inside base path: `/api/v1/items/123` -> **Pass:** Browser follows rewritten `/api/items/123`.
+   - Outside proxy prefix: `/admin/secrets` -> **Pass:** `Location` stripped (browser does not navigate to `/admin/secrets`).
+   - External URL: `https://example.com/` -> **Pass:** `Location` stripped.
+   - Slash-backslash trick: `/\example.com` -> **Pass:** `Location` stripped.
+   - Dot segments & matrix traversal: `/api/v1/../admin`, `/api/v1/%2e%2e/admin`, `/api/v1/..;/admin` -> **Pass:** `Location` stripped.
+   - Control character (`\r\n` or `\u0000`) -> **Pass:** `Location` stripped.
+7. Send a `POST` with `X-CSRF` header and a test body to a proxied upstream endpoint that returns `307 Temporary Redirect` to another BFF route (e.g., `/local-sink`).
+   - **Pass:** Browser/client receives **`502 Bad Gateway`**, and `/local-sink` receives **0 requests**.
+
+**Part C — Final browser-facing security headers (Normal, Error, and Download responses):**
+
+8. In DevTools **Network** tab, inspect the final headers received by the browser (after all Ktor plugins AND your reverse proxy) on:
+   - A normal `200 OK` page / `/bff/user`
+   - An error response (`401` on `/bff/user` logged out, `403` on bad CSRF, `404` on unknown path)
+   - A proxied download response (from Part A)
+9. Verify every response contains:
+   - `Strict-Transport-Security` (HSTS — **Important:** if this is missing behind a TLS-terminating reverse proxy, install Ktor `XForwardedHeaders`/`ForwardedHeaders` OR set HSTS at the reverse proxy!)
+   - `Content-Security-Policy` (no duplicate conflicting policy that weakens yours)
+   - `X-Frame-Options: DENY` (or your configured policy)
+   - `X-Content-Type-Options: nosniff`
+   - `Referrer-Policy: strict-origin-when-cross-origin`
+   - `Cache-Control: no-store` on `/bff/login`, `/signin-oidc`, `/bff/logout`, `/bff/user`, and all `/api/...` proxy responses.
+10. Write down which component (Ktor vs. Reverse Proxy/CDN) is the designated **final header owner**.
+
+**Part D — Shared cache / CDN isolation (only if a CDN or caching reverse proxy sits in front of Ktor):**
+
+11. Open **two** separate Private/Incognito browser profiles (or two `curl` cookie jars): log in as **User A** in window 1 and **User B** in window 2.
+12. Request `GET /bff/user` and a proxied endpoint whose upstream returns `Cache-Control: public, max-age=3600` in this order: User A -> User B -> User A -> User B.
+13. Inspect the CDN/proxy cache header (e.g., `X-Cache`, `CF-Cache-Status`, `Age`) and response body:
+    - **Pass:** Every response has `Cache-Control: no-store`, cache status is `BYPASS`/`MISS`/`DYNAMIC` (never `HIT`), User A sees only User A's data, and User B sees only User B's data.
+    - If you do not have a shared cache/CDN, record **`No shared cache in deployment`** in your evidence log.
+
+---
+
+#### Task 11: Verify Live IdP Key Rotation, Logout Revocation & Log Scrubbing (Plan 5 WS 11, 15; Release Gates)
+
+**Part A — Live IdP JWKS key rotation & cache window (Plan 5 WS 11):**
+
+1. Log in to your test IdP Admin Console in the browser (Keycloak / Auth0 / Entra ID / Okta).
+2. Trigger a signing key rotation (new `kid`), then log in as a test user through your deployed BFF.
+   - **Pass:** Login succeeds (KBFF fetches the new JWKS key automatically).
+3. If your IdP supports rotating key material under the same `kid`, test that as well.
+4. Confirm with your IdP / Security owner whether KBFF's **5-minute JWKS cache TTL** (a revoked/removed signing key can remain cached for up to 5 minutes) meets your incident-response policy. Record their approval (or requirement to shorten the TTL).
+
+**Part B — Logout token revocation decision (Plan 5 WS 15; Plan 3/4/5 Gates):**
+
+5. Note that KBFF clears the local BFF session on `POST /bff/logout`, but **does not** call the IdP's RFC 7009 token revocation endpoint.
+6. Check your IdP's access-token lifetime (e.g., 5 minutes vs. 1 hour).
+7. Ask your security/application owner to approve that window in writing (recommended: keep access-token TTL short, e.g., 5–15 minutes) OR implement an IdP revocation call in your host app on logout.
+
+**Part C — Synthetic secret scrubbing check (URLs & Logs):**
+
+8. Perform a full test flow (Login -> Callback -> Proxy `GET` with harmless query -> Logout) using a recognizable **synthetic marker** (never a real secret) in a test user claim and test query parameter.
+9. Search **all four** places for the marker, session IDs, tokens, and `id_token_hint`:
+   - Browser address bar and Browser History (`⌘Y` in Chrome/Safari/Firefox)
+   - Reverse proxy / ingress access logs
+   - Ktor application logs
+   - Downstream upstream API logs
+10. **Pass:** No access token, refresh token, ID token, session ID, or CSRF token appears in any URL, browser history, or log file. Confirm your reverse proxy strips query strings from `/signin-oidc` and `/bff/logout` access logs.
+
+---
+
+#### Task 12: Record Evidence & Close the Source Plans
+
+1. Fill out one row of the **Evidence Log Template** below for each completed task (Tasks 1 and 4–11).
+2. For any accepted risk or non-applicable item (for example, single-instance topology, no shared cache, or 5-minute JWKS cache TTL), write an **Exception Entry** listing: *Risk, Impact, Mitigating Control, Owner, Approver, Date, Expiry Date*.
+3. Open each source plan in IntelliJ IDEA and check off boxes whose exact criteria now have recorded evidence:
+   - `docs/SECURITY-PLAN-2.md`
+   - `docs/SECURITY-PLAN-3.md`
+   - `docs/SECURITY-PLAN-4.md`
+   - `docs/SECURITY-PLAN-5.md`
+4. Remember: a **Milestone** or **Release Gate** checkbox stays unchecked (`[ ]`) until all of its child tasks have evidence or an approved exception.
+
+---
+
+### Master Checklist Map (Remaining Unchecked Items -> Exact Tasks)
+
+| Source Plan | Remaining Unchecked Items | Task(s) Above | What Remains |
+|---|---|---|---|
+| **`SECURITY-PLAN-2.md`** | WS 7 shared cache, WS 14 deployed content, WS 17 safe methods, Release Gate | **Tasks 4, 5, 6, 7, 10, 12** | Deployed host/browser/cache checks and final gate sign-off. |
+| **`SECURITY-PLAN-3.md`** | WS 18 L5 (`.github/workflows/build.yml` GitHub run), Milestone 3, Release Gate, L5 Traceability | **Tasks 1, 11, 12** | Verify `build` and `release` workflow runs on GitHub and record deployment assumptions. |
+| **`SECURITY-PLAN-4.md`** | WS 1 (revocation races — shared store / login rotation barrier) | **Task 5** | Verify external/production store adapter (if multi-instance) and delayed-callback HTTP race. |
+| **`SECURITY-PLAN-4.md`** | WS 2 (active XML in real browsers) | **Task 10** | Verify in Safari, Firefox, and Chrome through deployed host and reverse proxy. |
+| **`SECURITY-PLAN-4.md`** | WS 3 (cookie isolation & sibling-domain injection) | **Task 9** | Verify `__Host-BFF_SESSION`, old-cookie migration, sibling-domain rejection, and duplicate-cookie ingress behavior. |
+| **`SECURITY-PLAN-4.md`** | WS 4 (host UserInfo role removal test) | **Task 7** | Verify host authorization drops revoked IdP UserInfo roles on refresh. |
+| **`SECURITY-PLAN-4.md`** | WS 6 (multi-instance refresh coordination) | **Task 5** | Build/test shared `KbffRefreshSessionStorage` adapter (or sign off single-instance scope). |
+| **`SECURITY-PLAN-4.md`** | WS 7 (full HTTP callback/logout race & multi-instance) | **Task 5** | Run 31-second delayed-response HTTP test and configure sticky sessions if multi-instance. |
+| **`SECURITY-PLAN-4.md`** | WS 8 (real-browser redirect validation) | **Task 10** | Test upstream `302` / `307` redirect boundaries in real browsers. |
+| **`SECURITY-PLAN-4.md`** | WS 10 (deployed upload heap profiling & blocked-refresh load test) | **Task 8** | Size heap budget and profile concurrent uploads through deployed host + reverse proxy. |
+| **`SECURITY-PLAN-4.md`** | WS 11 (consuming app Logback & Janino check) | **Task 4** | Verify consuming app `runtimeClasspath` has Logback `1.6.10+` and no Janino. |
+| **`SECURITY-PLAN-4.md`** | WS 12 (production method allowlist & upstream authz) | **Task 7** | Verify denied methods at ingress and IDOR/tenant checks at upstream API. |
+| **`SECURITY-PLAN-4.md`** | WS 13 (edge login rate limit & availability test) | **Task 8** | Configure reverse-proxy rate limit on `/bff/login` and test abusive vs. legitimate clients. |
+| **`SECURITY-PLAN-4.md`** | WS 14 (consistent TLS trust across Ktor engine + JWKS) | **Task 6** | Run 3-case CA + hostname matrix on your consuming app's exact Ktor `HttpClient` engine. |
+| **`SECURITY-PLAN-5.md`** | WS 1 (real delayed HTTP response, revocation error, cross-instance) | **Task 5** | Same as Plan 4 WS 1 & 7. |
+| **`SECURITY-PLAN-5.md`** | WS 4 (deployed multi-browser content isolation) | **Task 10** | Same as Plan 4 WS 2. |
+| **`SECURITY-PLAN-5.md`** | WS 5 (host-defined route CSRF & safe-method audit) | **Task 7** | Inventory host routes, test CSRF failures, and verify safe methods are read-only. |
+| **`SECURITY-PLAN-5.md`** | WS 6 (shared refresh coordination) | **Task 5** | Same as Plan 4 WS 6. |
+| **`SECURITY-PLAN-5.md`** | WS 10 (consistent OIDC TLS trust) | **Task 6** | Same as Plan 4 WS 14. |
+| **`SECURITY-PLAN-5.md`** | WS 11 (deployed IdP JWKS rotation & cache TTL sign-off) | **Task 11** | Rotate keys on live test IdP and sign off 5-minute JWKS cache TTL. |
+| **`SECURITY-PLAN-5.md`** | WS 15 (headers, store, cookies, heap budget, deps, logout/query review) | **Tasks 4–12** | Verify final deployed headers, store behavior, cookies, heap budget, deps, and log scrubbing. |
+
+---
+
+### Evidence Log Template (Copy & Fill Per Release)
+
+```markdown
+#### Release Security Verification Record
+- **Date:** YYYY-MM-DD
+- **Tester:** <Name>
+- **KBFF Version / Git Commit:** <version / sha>
+- **Consuming App & Version:** <app name & version>
+- **Ktor Server Engine / Client Engine:** <e.g., Netty / Java or OkHttp>
+- **Reverse Proxy / Ingress:** <e.g., Nginx 1.27 / AWS ALB>
+- **Session Store & Topology:** <e.g., Single-process InMemory (dev) OR 3 instances + RedisKbffSessionStorage>
+- **Identity Provider:** <e.g., Keycloak 26.x>
+- **Browsers Tested:** <e.g., Chrome 1xx, Safari 18.x, Firefox 1xx>
+
+| Task | Plan Reference | Result (PASS / FAIL / N/A) | Sanitized Evidence / Run Link / Notes |
+|---|---|---|---|
+| Task 1 (GitHub Actions CI/Release Verification) | Plan 3 WS 18 L5 | | |
+| Task 4 (Consuming App Deps & Logback) | Plan 4 WS 11, Plan 5 WS 15 | | |
+| Task 5 (Session Store & Races) | Plan 4 WS 1/6/7, Plan 5 WS 1/6 | | |
+| Task 6 (OIDC TLS Matrix) | Plan 4 WS 14, Plan 5 WS 10 | | |
+| Task 7 (CSRF, Methods, Roles, Authz) | Plan 4 WS 4/12, Plan 5 WS 5 | | |
+| Task 8 (Edge Rate Limit & Upload Heap) | Plan 4 WS 10/13, Plan 5 WS 15 | | |
+| Task 9 (Browser Cookies & Sibling Inject) | Plan 4 WS 3, Plan 5 WS 15 | | |
+| Task 10 (Browser Content, Redirects, Headers, Cache) | Plan 4 WS 2/8, Plan 5 WS 4/15 | | |
+| Task 11 (Live IdP JWKS, Logout, Logs) | Plan 5 WS 11/15, Gates | | |
+```

@@ -4,6 +4,7 @@ import arrow.core.left
 import arrow.core.right
 import com.knowledgespike.feature.kbff.data.repository.InMemoryKbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.model.*
+import com.knowledgespike.feature.kbff.domain.repository.KbffRefreshSessionStorage
 import com.knowledgespike.feature.kbff.domain.repository.KbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.service.OidcService
 import com.knowledgespike.feature.kbff.presentation.auth.installKbffCsrfProtection
@@ -35,6 +36,7 @@ import strikt.api.expectThat
 import strikt.assertions.contains
 import strikt.assertions.hasSize
 import strikt.assertions.isEqualTo
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.*
 import kotlin.time.Duration.Companion.milliseconds
@@ -2208,6 +2210,87 @@ class KbffAuthRoutesTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun `delayed session write paused before persistence cannot recreate a logged-out session`() = testApplication {
+        val oidcService = mockk<OidcService>(relaxed = true)
+        coEvery { oidcService.getLogoutUrl(any()) } returns null.right()
+        val delegateStorage = InMemoryKbffSessionStorage()
+        val writeStarted = CompletableDeferred<Unit>()
+        val releaseWrite = CompletableDeferred<Unit>()
+        val gateArmed = AtomicBoolean(false)
+        val gatedStorage = object : KbffRefreshSessionStorage by delegateStorage {
+            override suspend fun write(id: String, value: String) {
+                if (gateArmed.compareAndSet(true, false)) {
+                    writeStarted.complete(Unit)
+                    releaseWrite.await()
+                }
+                delegateStorage.write(id, value)
+            }
+        }
+        val session = KbffSession(
+            sessionId = "paused-write-session",
+            accessToken = "access-token",
+            refreshToken = "refresh-token",
+            csrfToken = "csrf-token",
+            claims = listOf(KbffClaim("sub", "user-123"))
+        ).asActiveTestSession()
+        val config = testAuthConfiguration()
+
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", gatedStorage)
+            }
+            routing {
+                get("/seed-session") {
+                    call.sessions.set(session)
+                    call.respondText("seeded")
+                }
+                post("/touch-session") {
+                    val existing = call.sessions.get<KbffSession>() ?: return@post call.respond(HttpStatusCode.Unauthorized)
+                    call.sessions.set(existing.copy(lastAccessedAt = System.currentTimeMillis()))
+                    call.respondText("touched")
+                }
+                kbffAuthRoutes(oidcService, config, sessionStorage = gatedStorage)
+            }
+        }
+
+        val testClient = createClient { followRedirects = false }
+        val sessionCookie = testClient.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+
+        gateArmed.set(true)
+        coroutineScope {
+            val delayedWriteJob = async {
+                runCatching {
+                    testClient.post("/touch-session") {
+                        header(HttpHeaders.Cookie, sessionCookie)
+                        header("X-CSRF", "csrf-token")
+                    }
+                }
+            }
+            withTimeout(5_000) { writeStarted.await() }
+
+            val logoutResponse = testClient.post("/bff/logout") {
+                header(HttpHeaders.Cookie, sessionCookie)
+                header("X-CSRF", "csrf-token")
+                header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+            }
+            assertEquals(HttpStatusCode.OK, logoutResponse.status)
+
+            releaseWrite.complete(Unit)
+            val delayedWriteOutcome = withTimeout(5_000) { delayedWriteJob.await() }
+            assertTrue(
+                delayedWriteOutcome.isFailure || delayedWriteOutcome.getOrNull()?.status == HttpStatusCode.InternalServerError,
+                "Expected paused write after logout to be rejected, got $delayedWriteOutcome"
+            )
+        }
+
+        val userResponse = testClient.get("/bff/user") {
+            header(HttpHeaders.Cookie, sessionCookie)
+        }
+        assertEquals(HttpStatusCode.Unauthorized, userResponse.status)
     }
 }
 

@@ -13,6 +13,7 @@ import io.ktor.client.plugins.cookies.*
 import io.ktor.client.request.*
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
+import io.ktor.http.content.OutgoingContent
 import io.ktor.server.application.*
 import io.ktor.server.engine.*
 import io.ktor.server.netty.*
@@ -22,7 +23,12 @@ import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
 import io.ktor.server.testing.*
 import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.ByteWriteChannel
+import io.ktor.utils.io.writeFully
 import io.mockk.mockk
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -37,6 +43,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import java.security.KeyStore
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
@@ -764,6 +772,118 @@ class KbffProxySecurityIntegrationTest {
             suppliedClient.close()
             redirectServer.stop(0)
             internal.stop(0, 1000)
+        }
+    }
+
+    @Test
+    fun `netty proxy enforces request size limits on content-length, chunked, and concurrent uploads`() = runBlocking {
+        val maxRequestBytes = 64 * 1024L
+        val uploadHits = AtomicInteger(0)
+        val uploadBytes = AtomicLong(0)
+        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/api/upload") { exchange ->
+                val body = exchange.requestBody.use { it.readBytes() }
+                uploadHits.incrementAndGet()
+                uploadBytes.addAndGet(body.size.toLong())
+                val response = "uploaded:${body.size}".toByteArray()
+                exchange.sendResponseHeaders(HttpStatusCode.OK.value, response.size.toLong())
+                exchange.responseBody.use { it.write(response) }
+            }
+            createContext("/api/ping") { exchange ->
+                val response = "pong".toByteArray()
+                exchange.sendResponseHeaders(HttpStatusCode.OK.value, response.size.toLong())
+                exchange.responseBody.use { it.write(response) }
+            }
+            start()
+        }
+        val suppliedClient = HttpClient(CIO)
+        val testClient = HttpClient(CIO)
+        val configuration = KbffConfiguration().apply {
+            environment(isProduction = false)
+            proxy {
+                endpoint("/api", "http://127.0.0.1:${upstream.address.port}/api", safeMethods = setOf("GET", "HEAD", "OPTIONS"))
+                this.maxRequestBytes = maxRequestBytes
+                maxConcurrentRequests = 10
+                maxConcurrentRequestsPerSession = 10
+            }
+            security {
+                enableCsrf = false
+            }
+        }
+        val session = authenticatedSession()
+        val bff = embeddedServer(Netty, host = "127.0.0.1", port = 0) {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", StaticSessionStorage) {
+                    serializer = sessionSerializer(session)
+                }
+            }
+            routing {
+                kbffProxyRoutes(configuration, suppliedClient, mockk<OidcService>())
+            }
+        }.start(wait = false)
+
+        try {
+            val port = bff.engine.resolvedConnectors().single().port
+            val exactPayload = ByteArray(maxRequestBytes.toInt()) { (it % 251).toByte() }
+            val oversizedPayload = ByteArray((maxRequestBytes + 4096).toInt()) { (it % 251).toByte() }
+            val nearLimitPayload = ByteArray((maxRequestBytes - 4096).toInt()) { (it % 251).toByte() }
+
+            val exactResponse = testClient.post("http://127.0.0.1:$port/api/upload") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+                setBody(exactPayload)
+            }
+            assertEquals(HttpStatusCode.OK, exactResponse.status)
+            assertEquals("uploaded:${exactPayload.size}", exactResponse.bodyAsText())
+            assertEquals(1, uploadHits.get())
+            assertEquals(exactPayload.size.toLong(), uploadBytes.get())
+
+            val oversizedContentLengthResponse = testClient.post("http://127.0.0.1:$port/api/upload") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+                setBody(oversizedPayload)
+            }
+            assertEquals(HttpStatusCode.PayloadTooLarge, oversizedContentLengthResponse.status)
+            assertEquals(1, uploadHits.get())
+            assertEquals(exactPayload.size.toLong(), uploadBytes.get())
+
+            val oversizedChunkedResponse = testClient.post("http://127.0.0.1:$port/api/upload") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+                setBody(object : OutgoingContent.WriteChannelContent() {
+                    override val contentType: ContentType = ContentType.Application.OctetStream
+                    override val contentLength: Long? = null
+
+                    override suspend fun writeTo(channel: ByteWriteChannel) {
+                        channel.writeFully(oversizedPayload)
+                    }
+                })
+            }
+            assertEquals(HttpStatusCode.PayloadTooLarge, oversizedChunkedResponse.status)
+            assertEquals(1, uploadHits.get())
+            assertEquals(exactPayload.size.toLong(), uploadBytes.get())
+
+            val concurrentStatuses = coroutineScope {
+                (1..10).map {
+                    async {
+                        testClient.post("http://127.0.0.1:$port/api/upload") {
+                            header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+                            setBody(nearLimitPayload)
+                        }.status
+                    }
+                }.awaitAll()
+            }
+            assertTrue(concurrentStatuses.all { it == HttpStatusCode.OK }, "Unexpected statuses: $concurrentStatuses")
+            assertEquals(11, uploadHits.get())
+            assertEquals(exactPayload.size.toLong() + 10L * nearLimitPayload.size.toLong(), uploadBytes.get())
+
+            val pingResponse = testClient.get("http://127.0.0.1:$port/api/ping") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+            }
+            assertEquals(HttpStatusCode.OK, pingResponse.status)
+            assertEquals("pong", pingResponse.bodyAsText())
+        } finally {
+            bff.stop(0, 1000)
+            testClient.close()
+            suppliedClient.close()
+            upstream.stop(0)
         }
     }
 

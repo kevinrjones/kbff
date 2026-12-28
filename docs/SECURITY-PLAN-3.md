@@ -1,7 +1,7 @@
 ### Security Remediation Plan 3
 
 Derived from: the security review completed in this session
-Last updated: `2026-12-27`
+Last updated: `2026-12-28`
 
 Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src/main/kotlin/com/knowledgespike/feature/kbff/`. Other paths are relative to the project root. Test file names refer to matching packages under `src/test/kotlin`.
 
@@ -391,7 +391,7 @@ Dependencies:
 - [x] `domain/model/KbffConfiguration.kt`.
 - [x] `presentation/auth/KbffOidcAuthenticationProvider.kt`.
 - [x] `README.md` (updated Kotlin badge to `2.3.21`).
-- [ ] `.github/workflows/build.yml` (the current release job has no artifact-download step; verify the intended artifact handoff).
+- [x] `.github/workflows/build.yml` (Option A applied locally: removed unused build artifact upload, added provenance comment, and updated `release` to run `./gradlew check publishAllPublicationsToMavenCentralRepository`; live GitHub Actions verification remains open).
 - [x] Matching unit and integration tests.
 
 #### Implementation steps
@@ -399,7 +399,7 @@ Dependencies:
 - [x] **L2 (`KbffConfiguration.validate()` gaps)**: Reject blank `authority`/`clientId`/`redirectUri` in production mode, reject blank `clientSecret` when `clientAuthenticationMethod != NONE` at startup, and log a warning when `enableCsrf = false`.
 - [x] **L3 (Proxy framing & status semantics)**: Avoid manually copying `Content-Length` alongside `OutgoingContent.contentLength`, avoid attaching a `ReadChannelContent` body for `GET`/`HEAD`, return `502` instead of `413` when an upstream response exceeds `maxResponseBytes`, and set `Cache-Control: no-store` on unauthenticated `401`/`403`/`405` proxy responses.
 - [x] **L4 (Claim namespace reservation)**: Strip `bff:`-prefixed claims in `KbffOidcAuthenticationProvider`'s default `validate` handler to match `/bff/user`.
-- [ ] **L5 (Docs & CI drift)**: The README badge was updated. Decide whether the release job must download the build artifact, implement the chosen approach, and verify the release workflow and artifact provenance. See `docs/SECURITY-PLAN-HITL.md`, section G.
+- [ ] **L5 (Docs & CI drift)**: The README badge was updated and `.github/workflows/build.yml` now explicitly rebuilds, checks (`./gradlew check`), signs, and publishes from the exact tagged commit (`github.sha`) without an unused upload step. Push and verify the workflow run on GitHub Actions. See `docs/SECURITY-PLAN-HITL.md`, Task 1.
 
 #### Test updates
 - [x] Verify active-content proxy responses emit single `Content-Security-Policy` and `X-Content-Type-Options` headers.
@@ -413,7 +413,7 @@ Dependencies:
 ### Release Gate Checklist
 
 - [ ] Workstreams 1–18 are complete, with implementation and verification evidence for each finding.
-- [x] Targeted auth and session-storage suites pass; full Gradle run: 232 tests, 0 failures.
+- [x] Targeted auth and session-storage suites pass; full Gradle run: 269 tests, 0 failures.
 - [x] Existing controls remain effective: PKCE (`S256`), `state`, `nonce`, server-side sessions, session-ID rotation, CSRF checks, header allowlists, path validation, and `Cache-Control: no-store`.
 - [ ] Any remaining risks, exceptions, or deployment-specific assumptions (e.g., edge rate limiting for `/bff/login`, logout query-log scrubbing) are documented and approved.
 

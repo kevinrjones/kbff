@@ -1153,6 +1153,126 @@ class OidcServiceTest {
     }
 
     @Test
+    fun `token endpoint stops consuming an oversized 500 error body at the configured limit`(): Unit = runBlocking {
+        assertEndpointStopsConsumingOversizedErrorBody(
+            endpointPath = "/connect/token",
+            errorStatusCode = 500
+        ) { service ->
+            service.exchangeCodeForTokens(
+                code = "code123",
+                codeVerifier = service.generateCodeVerifier(),
+                session = KbffSession(sessionId = "session123", nonce = "nonce456")
+            )
+        }
+    }
+
+    @Test
+    fun `PAR endpoint stops consuming an oversized 400 error body at the configured limit`(): Unit = runBlocking {
+        assertEndpointStopsConsumingOversizedErrorBody(
+            endpointPath = "/connect/par",
+            errorStatusCode = 400
+        ) { service ->
+            service.getAuthorizationUrl(
+                state = "state123",
+                nonce = "nonce456",
+                codeChallenge = "challenge789"
+            )
+        }
+    }
+
+    @Test
+    fun `UserInfo endpoint stops consuming an oversized 500 error body at the configured limit`(): Unit = runBlocking {
+        assertEndpointStopsConsumingOversizedErrorBody(
+            endpointPath = "/connect/userinfo",
+            errorStatusCode = 500
+        ) { service ->
+            service.getUserInfoClaims(
+                accessToken = "access-token-123",
+                expectedSubject = "user-123"
+            )
+        }
+    }
+
+    private suspend fun assertEndpointStopsConsumingOversizedErrorBody(
+        endpointPath: String,
+        errorStatusCode: Int,
+        invoke: suspend (OidcService) -> Either<*, *>
+    ) {
+        val totalBytes = 32 * 1024 * 1024
+        val bytesWritten = AtomicLong(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val executor = Executors.newSingleThreadExecutor { runnable -> Thread(runnable).apply { isDaemon = true } }
+        server.executor = executor
+        val authority = "http://127.0.0.1:${server.address.port}"
+        server.createContext("/.well-known/openid-configuration") { exchange ->
+            val body = """
+                {
+                  "issuer": "$authority",
+                  "authorization_endpoint": "$authority/connect/authorize",
+                  "token_endpoint": "$authority/connect/token",
+                  "userinfo_endpoint": "$authority/connect/userinfo",
+                  "pushed_authorization_request_endpoint": "$authority/connect/par",
+                  "jwks_uri": "$authority/jwks",
+                  "response_types_supported": ["code"],
+                  "subject_types_supported": ["public"],
+                  "id_token_signing_alg_values_supported": ["RS256"]
+                }
+            """.trimIndent().toByteArray()
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.createContext(endpointPath) { exchange ->
+            exchange.requestBody.use { it.readBytes() }
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(errorStatusCode, 0)
+            try {
+                exchange.responseBody.use { output ->
+                    val chunk = ByteArray(16 * 1024) { 'a'.code.toByte() }
+                    repeat(totalBytes / chunk.size) {
+                        output.write(chunk)
+                        output.flush()
+                        bytesWritten.addAndGet(chunk.size.toLong())
+                    }
+                }
+            } catch (_: IOException) {
+                // The client must close the streaming response when its configured limit is exceeded.
+            }
+        }
+        server.start()
+        val client = HttpClient(CIO)
+        val configuration = KbffConfiguration().apply {
+            environment(isProduction = false)
+            oidc {
+                this.authority = authority
+                clientId = "test-client"
+                clientSecret = "test-secret"
+                redirectUri = "http://localhost:8080/callback"
+                postLogoutRedirectUri = "http://localhost:8080/logout-callback"
+            }
+        }
+        val service = OidcService(client, configuration)
+        try {
+            val result = invoke(service)
+
+            assertTrue(result is Either.Left<*>, "Expected $endpointPath oversized $errorStatusCode response to fail closed")
+            assertTrue(
+                bytesWritten.get() < totalBytes.toLong(),
+                "Expected $endpointPath to stop reading before $totalBytes bytes, got ${bytesWritten.get()}"
+            )
+            assertTrue(
+                bytesWritten.get() >= OidcService.MAX_OIDC_RESPONSE_BYTES.toLong(),
+                "Expected $endpointPath to read up to the configured limit (${OidcService.MAX_OIDC_RESPONSE_BYTES}), got ${bytesWritten.get()}"
+            )
+        } finally {
+            service.close()
+            client.close()
+            server.stop(0)
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
     fun `token endpoint rejects oversized response body`(): Unit = runBlocking {
         val oversized = """{"access_token":"${"a".repeat(OidcService.MAX_OIDC_RESPONSE_BYTES + 1)}"}"""
         val service = createService(MockEngine { request ->
