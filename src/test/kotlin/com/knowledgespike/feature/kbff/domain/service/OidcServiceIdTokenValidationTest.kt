@@ -893,6 +893,62 @@ class OidcServiceIdTokenValidationTest {
         }
     }
 
+    @Test
+    fun `ID token validation verifies at_hash when present and rejects mismatches`() {
+        val key = com.nimbusds.jose.jwk.gen.RSAKeyGenerator(2048).keyID("at-hash-key").generate()
+        val jwks = JWKSet(key.toPublicJWK()).toString()
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/jwks") { exchange ->
+                val body = jwks.toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        val jwksUri = "http://127.0.0.1:${server.address.port}/jwks"
+        val accessToken = "access-token"
+        val validAtHash = com.nimbusds.openid.connect.sdk.claims.AccessTokenHash.compute(
+            com.nimbusds.oauth2.sdk.token.BearerAccessToken(accessToken),
+            com.nimbusds.jose.JWSAlgorithm.RS256,
+            null
+        ).value
+
+        fun tokenWithAtHash(atHash: String?): String {
+            val now = java.time.Instant.now()
+            val claimsBuilder = com.nimbusds.jwt.JWTClaimsSet.Builder()
+                .issuer(issuer)
+                .subject("user-123")
+                .audience("test-client")
+                .issueTime(java.util.Date.from(now))
+                .expirationTime(java.util.Date.from(now.plusSeconds(300)))
+                .claim("nonce", expectedNonce)
+            if (atHash != null) claimsBuilder.claim("at_hash", atHash)
+            val jwt = com.nimbusds.jwt.SignedJWT(
+                com.nimbusds.jose.JWSHeader.Builder(com.nimbusds.jose.JWSAlgorithm.RS256).keyID(key.keyID).build(),
+                claimsBuilder.build()
+            )
+            jwt.sign(com.nimbusds.jose.crypto.RSASSASigner(key.toPrivateKey()))
+            return tokenResponse(jwt.serialize())
+        }
+
+        val (validService, validClient) = createService(jwksUri, tokenWithAtHash(validAtHash))
+        val (mismatchService, mismatchClient) = createService(jwksUri, tokenWithAtHash("wrong-at-hash-value"))
+        val (absentService, absentClient) = createService(jwksUri, tokenWithAtHash(null))
+        try {
+            runBlocking {
+                assertTrue(validService.exchangeCodeForTokens("code", "verifier", loginSession()) is Either.Right)
+                assertTrue(mismatchService.exchangeCodeForTokens("code", "verifier", loginSession()) is Either.Left)
+                assertTrue(absentService.exchangeCodeForTokens("code", "verifier", loginSession()) is Either.Right)
+            }
+        } finally {
+            validService.close(); validClient.close()
+            mismatchService.close(); mismatchClient.close()
+            absentService.close(); absentClient.close()
+            server.stop(0)
+        }
+    }
+
     private fun createService(
         jwksUri: String,
         tokenBody: String,

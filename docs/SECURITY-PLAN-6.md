@@ -254,19 +254,19 @@ Dependencies:
 ### Workstream 12: ID-Token `at_hash` Validation (Medium — M-4)
 
 #### Objective
-- [ ] Verify cryptographic binding between `access_token` and `id_token` when the provider includes `at_hash`.
+- [x] Verify cryptographic binding between `access_token` and `id_token` when the provider includes `at_hash`.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt` and `OidcServiceIdTokenValidationTest.kt`.
+- [x] `domain/service/OidcService.kt` and `OidcServiceIdTokenValidationTest.kt`.
 
 #### Implementation steps
-- [ ] When the validated ID-token claims contain a non-null `at_hash`, compute the expected hash using Nimbus `AccessTokenHash.compute` with the response `access_token` and ID-token JWS algorithm, and reject mismatches with a validation error.
+- [x] When the validated ID-token claims contain a non-null `at_hash`, compute the expected hash using Nimbus `AccessTokenHash.compute` with the response `access_token` and ID-token JWS algorithm, and reject mismatches with a validation error.
 
 #### Test updates
-- [ ] Add tests confirming a mismatched `at_hash` fails validation, while a matching `at_hash` or an absent `at_hash` succeeds.
+- [x] Add tests confirming a mismatched `at_hash` fails validation, while a matching `at_hash` or an absent `at_hash` succeeds.
 
 #### Done criteria
-- [ ] Any ID token carrying an `at_hash` claim is cryptographically bound to the issued `access_token`.
+- [x] Any ID token carrying an `at_hash` claim is cryptographically bound to the issued `access_token`.
 
 ### Workstream 13: Strict Access-Token `expires_in` Handling (Medium — M-5)
 
@@ -459,7 +459,7 @@ Dependencies:
 - [x] Finding M-1 -> Workstream 9 -> default omission of `id_token_hint` on logout evidence.
 - [x] Finding M-2 -> Workstream 10 -> immutable `KbffConfiguration` snapshot enforcement evidence.
 - [x] Finding M-3 -> Workstream 11 -> RFC 9207 `iss` verification and error-callback cleanup evidence.
-- [ ] Finding M-4 -> Workstream 12 -> ID-token `at_hash` verification evidence.
+- [x] Finding M-4 -> Workstream 12 -> ID-token `at_hash` verification evidence.
 - [ ] Finding M-5 -> Workstream 13 -> missing/invalid/overflowing `expires_in` rejection evidence.
 - [ ] Finding M-6 -> Workstream 14 -> malformed discovery/token JSON and network-exception containment evidence.
 - [ ] Finding M-7 -> Workstream 15 -> proxy `Content-Type`, `Content-Encoding`, `WWW-Authenticate`, `Expires`, `Location`, and `OPTIONS` hardening evidence.

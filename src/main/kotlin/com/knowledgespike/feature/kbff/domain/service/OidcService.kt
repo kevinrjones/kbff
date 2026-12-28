@@ -28,8 +28,10 @@ import com.nimbusds.oauth2.sdk.id.State
 import com.nimbusds.oauth2.sdk.pkce.CodeChallenge
 import com.nimbusds.oauth2.sdk.pkce.CodeChallengeMethod
 import com.nimbusds.oauth2.sdk.pkce.CodeVerifier
+import com.nimbusds.oauth2.sdk.token.BearerAccessToken
 import com.nimbusds.openid.connect.sdk.AuthenticationRequest
 import com.nimbusds.openid.connect.sdk.Nonce
+import com.nimbusds.openid.connect.sdk.claims.AccessTokenHash
 import com.nimbusds.openid.connect.sdk.op.OIDCProviderMetadata
 import com.nimbusds.openid.connect.sdk.validators.IDTokenValidator
 import io.ktor.client.*
@@ -251,7 +253,8 @@ class OidcService(
         logRetrievedTokens("code exchange")
         val idToken = json["id_token"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
             ?: return ValidationError("Token response did not contain an ID token").left()
-        val claims = when (val validationResult = parseAndValidateIdToken(idToken, expectedNonce, requireNonce = true)) {
+        val accessToken = (json["access_token"] as? JsonPrimitive)?.contentOrNull
+        val claims = when (val validationResult = parseAndValidateIdToken(idToken, expectedNonce, requireNonce = true, accessToken = accessToken)) {
             is Either.Left -> return validationResult.value.left()
             is Either.Right -> validationResult.value
         }
@@ -301,7 +304,8 @@ class OidcService(
         }
         logRetrievedTokens("token refresh")
         val replacementIdToken = json["id_token"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
-        val replacementClaims = when (val result = refreshedIdentityClaims(session, replacementIdToken)) {
+        val refreshedAccessToken = (json["access_token"] as? JsonPrimitive)?.contentOrNull
+        val replacementClaims = when (val result = refreshedIdentityClaims(session, replacementIdToken, refreshedAccessToken)) {
             is Either.Left -> return result.value.left()
             is Either.Right -> result.value
         }
@@ -323,7 +327,8 @@ class OidcService(
 
     private suspend fun refreshedIdentityClaims(
         session: KbffSession?,
-        replacementIdToken: String?
+        replacementIdToken: String?,
+        accessToken: String? = null
     ): Either<OidcFlowError, List<KbffClaim>> {
         if (replacementIdToken == null) {
             return if (session == null) {
@@ -333,7 +338,7 @@ class OidcService(
             }
         }
         val claims = when (
-            val result = parseAndValidateIdToken(replacementIdToken, session?.nonce, requireNonce = false)
+            val result = parseAndValidateIdToken(replacementIdToken, session?.nonce, requireNonce = false, accessToken = accessToken)
         ) {
             is Either.Left -> return result.value.left()
             is Either.Right -> result.value
@@ -507,7 +512,8 @@ class OidcService(
     private suspend fun parseAndValidateIdToken(
         idToken: String,
         nonce: String?,
-        requireNonce: Boolean
+        requireNonce: Boolean,
+        accessToken: String? = null
     ): Either<OidcFlowError, List<KbffClaim>> {
         return try {
             val metadata = when (val metadataResult = getProviderMetadata()) {
@@ -527,6 +533,18 @@ class OidcService(
             } ?: return ValidationError("Failed to validate ID token").left()
             if (!requireNonce && claims.getStringClaim("nonce")?.let { !constantTimeEquals(nonce, it) } == true) {
                 return ValidationError("Refreshed ID token nonce did not match the original nonce").left()
+            }
+            val declaredAtHash = claims.getStringClaim("at_hash")
+            if (declaredAtHash != null) {
+                val token = accessToken?.takeIf(String::isNotBlank)
+                    ?: return ValidationError("ID token contained at_hash without a corresponding access_token").left()
+                val jwsAlgorithm = SignedJWT.parse(idToken).header.algorithm
+                val expectedAtHash = AccessTokenHash.compute(BearerAccessToken(token), jwsAlgorithm, null)?.value
+                    ?: return ValidationError("Unable to compute at_hash for ID token algorithm").left()
+                if (!constantTimeEquals(declaredAtHash, expectedAtHash)) {
+                    logger.warn("ID token at_hash did not match access_token")
+                    return ValidationError("ID token at_hash did not match access_token").left()
+                }
             }
             claims.toJSONObject().entries.flatMap { (key, value) ->
                 when (value) {
