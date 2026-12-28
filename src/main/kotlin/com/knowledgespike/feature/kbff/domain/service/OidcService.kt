@@ -251,7 +251,7 @@ class OidcService(
             is Either.Right -> parsed.value
         }
         logRetrievedTokens("code exchange")
-        val idToken = json["id_token"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
+        val idToken = (json["id_token"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
             ?: return ValidationError("Token response did not contain an ID token").left()
         val accessToken = (json["access_token"] as? JsonPrimitive)?.contentOrNull
         val claims = when (val validationResult = parseAndValidateIdToken(idToken, expectedNonce, requireNonce = true, accessToken = accessToken)) {
@@ -303,7 +303,7 @@ class OidcService(
             is Either.Right -> parsed.value
         }
         logRetrievedTokens("token refresh")
-        val replacementIdToken = json["id_token"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
+        val replacementIdToken = (json["id_token"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
         val refreshedAccessToken = (json["access_token"] as? JsonPrimitive)?.contentOrNull
         val replacementClaims = when (val result = refreshedIdentityClaims(session, replacementIdToken, refreshedAccessToken)) {
             is Either.Left -> return result.value.left()
@@ -377,7 +377,7 @@ class OidcService(
         val expectedSubject = identityClaims.singleOrNull { it.type == "sub" }?.value
             ?.takeIf(String::isNotBlank)
             ?: return ValidationError("Existing session did not contain a validated subject").left()
-        val accessToken = tokenResponse["access_token"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
+        val accessToken = (tokenResponse["access_token"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
             ?: return InvalidTokenResponseError("Token refresh response did not contain an access token").left()
         return getUserInfoClaims(accessToken, expectedSubject, requireEndpoint = true)
     }
@@ -490,7 +490,7 @@ class OidcService(
                 is Either.Left -> return parsed.value.left()
                 is Either.Right -> parsed.value
             }
-            val userInfoSubject = json["sub"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
+            val userInfoSubject = (json["sub"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
                 ?: return ValidationError("UserInfo response did not contain a subject").left()
             if (userInfoSubject != expectedSubject) {
                 return ValidationError("UserInfo subject did not match the validated ID token").left()
@@ -699,6 +699,13 @@ class OidcService(
         if (issuerUri == null || !isTrustedEndpoint(issuerUri)) {
             return ValidationError("OIDC issuer is outside the configured trust policy").left()
         }
+        if (
+            discovered.authorizationEndpointURI == null ||
+            discovered.tokenEndpointURI == null ||
+            discovered.jwkSetURI == null
+        ) {
+            return ValidationError("OIDC metadata is missing required authorization, token, or JWKS endpoints").left()
+        }
         val endpoints = listOfNotNull(
             discovered.authorizationEndpointURI,
             discovered.tokenEndpointURI,
@@ -767,9 +774,14 @@ class OidcService(
                     }.formUrlEncode()
                 )
             })
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (_: IOException) {
             logger.warn("OIDC token endpoint request failed due to a network error")
             return NetworkError("Token request network failure").left()
+        } catch (error: Exception) {
+            logger.warn("OIDC token endpoint request failed unexpectedly: {}", error::class.simpleName)
+            return NetworkError("Token request failed").left()
         }
         val tokenResponse = try {
             TokenResponse.parse(HTTPResponse(response.status.value).apply {
@@ -868,7 +880,7 @@ class OidcService(
                 is Either.Left -> return parsed.value.left()
                 is Either.Right -> parsed.value
             }
-            val requestUri = json["request_uri"]?.jsonPrimitive?.contentOrNull
+            val requestUri = (json["request_uri"] as? JsonPrimitive)?.contentOrNull
             if (!isValidPushedRequestUri(requestUri)) {
                 logger.warn("PAR endpoint returned a blank or malformed request_uri")
                 return ValidationError("PAR endpoint returned an invalid request_uri").left()

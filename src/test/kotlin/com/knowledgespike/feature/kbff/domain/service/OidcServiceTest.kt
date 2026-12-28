@@ -1414,4 +1414,50 @@ class OidcServiceTest {
         assertTrue(expiresAt > before)
         assertTrue(expiresAt <= System.currentTimeMillis() + KbffSession.ABSOLUTE_TIMEOUT_MILLIS + 1_000L)
     }
+
+    @Test
+    fun `malformed discovery metadata, non-primitive id_token, and UnresolvedAddressException return typed errors`(): Unit = runBlocking {
+        val missingTokenEndpointMetadata = """
+            {
+              "issuer": "https://auth.example.com",
+              "authorization_endpoint": "https://auth.example.com/connect/authorize",
+              "jwks_uri": "https://auth.example.com/.well-known/jwks",
+              "response_types_supported": ["code"],
+              "subject_types_supported": ["public"],
+              "id_token_signing_alg_values_supported": ["RS256"]
+            }
+        """.trimIndent()
+        val missingMetaService = createService(MockEngine {
+            respond(missingTokenEndpointMetadata, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        })
+        assertTrue(missingMetaService.getAuthorizationUrl("s", "n", "c") is Either.Left)
+
+        val nonPrimitiveIdTokenService = createService(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(metadataResponse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                "/connect/token" -> respond(
+                    """{"access_token":"a1","token_type":"Bearer","expires_in":300,"id_token":{}}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        })
+        val nonPrimitiveResult = nonPrimitiveIdTokenService.exchangeCodeForTokens(
+            "code",
+            "verifier",
+            KbffSession(sessionId = "s1", nonce = "n1")
+        )
+        assertTrue(nonPrimitiveResult is Either.Left)
+
+        val dnsFailureService = createService(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(metadataResponse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                "/connect/token" -> throw java.nio.channels.UnresolvedAddressException()
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        })
+        val dnsResult = dnsFailureService.refreshTokens("old-refresh")
+        assertTrue(dnsResult is Either.Left && dnsResult.value is com.knowledgespike.feature.kbff.domain.model.NetworkError)
+    }
 }

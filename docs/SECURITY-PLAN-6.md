@@ -289,22 +289,22 @@ Dependencies:
 ### Workstream 14: Malformed Provider Response & Network Error Containment (Medium — M-6)
 
 #### Objective
-- [ ] Prevent uncaught runtime exceptions in `OidcService` when provider metadata, token JSON, or network calls fail unexpectedly.
+- [x] Prevent uncaught runtime exceptions in `OidcService` when provider metadata, token JSON, or network calls fail unexpectedly.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt` and `OidcServiceTest.kt`.
+- [x] `domain/service/OidcService.kt` and `OidcServiceTest.kt`.
 
 #### Implementation steps
-- [ ] Explicitly require non-null `authorizationEndpointURI`, `tokenEndpointURI`, and `jwkSetURI` in `validateProviderMetadata`.
-- [ ] Replace unsafe `.jsonPrimitive` accesses on optional token fields (`id_token`, `refresh_token`, `expires_in`) with safe `(json[key] as? JsonPrimitive)?.contentOrNull` checks.
-- [ ] Catch non-cancellation `Exception` (including `UnresolvedAddressException`) in `sendTokenRequest` and return a typed `KbffError`.
+- [x] Explicitly require non-null `authorizationEndpointURI`, `tokenEndpointURI`, and `jwkSetURI` in `validateProviderMetadata`.
+- [x] Replace unsafe `.jsonPrimitive` accesses on optional token fields (`id_token`, `refresh_token`, `expires_in`) with safe `(json[key] as? JsonPrimitive)?.contentOrNull` checks.
+- [x] Catch non-cancellation `Exception` (including `UnresolvedAddressException`) in `sendTokenRequest` and return a typed `KbffError`.
 
 #### Test updates
-- [ ] Test discovery metadata missing `token_endpoint` or `authorization_endpoint`.
-- [ ] Test token responses with non-primitive fields such as `"id_token": {}` and mock clients throwing `UnresolvedAddressException`.
+- [x] Test discovery metadata missing `token_endpoint` or `authorization_endpoint`.
+- [x] Test token responses with non-primitive fields such as `"id_token": {}` and mock clients throwing `UnresolvedAddressException`.
 
 #### Done criteria
-- [ ] Malformed provider payloads and DNS/socket runtime exceptions return controlled `KbffError` values instead of escaping as unhandled `500` errors.
+- [x] Malformed provider payloads and DNS/socket runtime exceptions return controlled `KbffError` values instead of escaping as unhandled `500` errors.
 
 ### Workstream 15: Proxy Request & Response Header Hardening (Medium — M-7)
 
@@ -461,7 +461,7 @@ Dependencies:
 - [x] Finding M-3 -> Workstream 11 -> RFC 9207 `iss` verification and error-callback cleanup evidence.
 - [x] Finding M-4 -> Workstream 12 -> ID-token `at_hash` verification evidence.
 - [x] Finding M-5 -> Workstream 13 -> missing/invalid/overflowing `expires_in` rejection evidence.
-- [ ] Finding M-6 -> Workstream 14 -> malformed discovery/token JSON and network-exception containment evidence.
+- [x] Finding M-6 -> Workstream 14 -> malformed discovery/token JSON and network-exception containment evidence.
 - [ ] Finding M-7 -> Workstream 15 -> proxy `Content-Type`, `Content-Encoding`, `WWW-Authenticate`, `Expires`, `Location`, and `OPTIONS` hardening evidence.
 - [ ] Finding M-8 -> Workstream 16 -> early-response security headers, single CSP, HSTS, and CSRF ordering evidence.
 - [ ] Finding M-9 -> Workstream 17 -> per-session proxy concurrency isolation evidence.
