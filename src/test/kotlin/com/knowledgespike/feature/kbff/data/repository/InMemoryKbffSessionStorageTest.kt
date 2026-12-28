@@ -229,17 +229,15 @@ class InMemoryKbffSessionStorageTest {
     }
 
     @Test
-    fun `expiry cleanup cannot bypass a newly activated revocation blackout`(): Unit = runBlocking {
+    fun `invalidating nonexistent session ids does not block new session creation`(): Unit = runBlocking {
         val now = AtomicLong(1_000)
-        val storage = InMemoryKbffSessionStorage(maxSessions = 1, idleTimeoutMillis = 10, clockMillis = now::get)
-        storage.write("session", "token")
-        val snapshot = requireNotNull(storage.readRefreshSnapshot("session"))
-        requireNotNull(storage.claimRefresh("session", snapshot.generation, snapshot.refreshGeneration))
-        storage.invalidate("previously-revoked")
+        val storage = InMemoryKbffSessionStorage(maxSessions = 5, maxRevokedSessionIds = 5, clockMillis = now::get)
+        repeat(20) { index ->
+            storage.invalidate("nonexistent-$index")
+        }
 
-        now.set(1_011)
-        assertFailsWith<IllegalStateException> { storage.write("unknown", "token") }
-        assertFailsWith<IllegalStateException> { storage.write("previously-revoked", "token") }
+        storage.write("fresh-session", "token")
+        assertEquals("token", storage.read("fresh-session"))
     }
 
     @Test
@@ -322,18 +320,23 @@ class InMemoryKbffSessionStorageTest {
     }
 
     @Test
-    fun `revocation bookkeeping overflow fails closed until old sessions must have expired`() = runBlocking {
+    fun `high-churn session revocations stay bounded without locking out new logins`() = runBlocking {
         val now = AtomicLong(1_000)
         val storage = InMemoryKbffSessionStorage(
-            maxSessions = 1,
-            absoluteTimeoutMillis = 10,
+            maxSessions = 2,
+            maxRevokedSessionIds = 4,
+            revocationRetentionMillis = 300_000,
             clockMillis = now::get
         )
-        storage.invalidate("first-revocation")
-        storage.invalidate("second-revocation")
+        repeat(10) { index ->
+            val id = "session-$index"
+            storage.write(id, "value-$index")
+            storage.invalidate(id)
+        }
 
-        assertFailsWith<IllegalStateException> { storage.write("new-session", "session-value") }
-        now.set(1_000 + KbffSession.ABSOLUTE_TIMEOUT_MILLIS + 1)
+        // Most recently revoked session is still blocked from recreation
+        assertFailsWith<IllegalStateException> { storage.write("session-9", "stale") }
+        // New logins continue to succeed without a global lockout
         storage.write("new-session", "session-value")
         assertEquals("session-value", storage.read("new-session"))
     }

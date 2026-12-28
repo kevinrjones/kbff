@@ -113,24 +113,24 @@ Dependencies:
 ### Workstream 5: Revocation Tombstone Overflow Lockout (High — H-5)
 
 #### Objective
-- [ ] Prevent revocation tombstone overflow from triggering a self-sustaining 8-hour global login outage.
+- [x] Prevent revocation tombstone overflow from triggering a self-sustaining 8-hour global login outage.
 
 #### Affected files
-- [ ] `data/repository/InMemoryKbffSessionStorage.kt`, `presentation/route/KbffAuthRoutes.kt`, and storage/auth tests.
+- [x] `data/repository/InMemoryKbffSessionStorage.kt`, `presentation/route/KbffAuthRoutes.kt`, and storage/auth tests.
 
 #### Implementation steps
-- [ ] Record revocation tombstones only when `sessions.remove(id)` removes an existing session record; do not store tombstones for unknown session IDs.
-- [ ] Stop extending `rejectUnknownWritesUntil` when additional revocations occur during an overflow window.
-- [ ] Decouple tombstone retention and capacity from `maxSessions`, and bound tombstone retention to the in-flight request window rather than the full 8-hour session lifetime.
-- [ ] In `POST /bff/logout`, call `storage.invalidate(currentSessionId)` only when a real server-side session or claimed snapshot exists.
-- [ ] Bound `LoginBindingCoordinator.revokeParent()` overflow handling so it cannot cause an indefinite global re-login lockout.
+- [x] Record revocation tombstones only when `sessions.remove(id)` removes an existing session record; do not store tombstones for unknown session IDs.
+- [x] Stop extending `rejectUnknownWritesUntil` when additional revocations occur during an overflow window.
+- [x] Decouple tombstone retention and capacity from `maxSessions`, and bound tombstone retention to the in-flight request window rather than the full 8-hour session lifetime.
+- [x] In `POST /bff/logout`, call `storage.invalidate(currentSessionId)` only when a real server-side session or claimed snapshot exists.
+- [x] Bound `LoginBindingCoordinator.revokeParent()` overflow handling so it cannot cause an indefinite global re-login lockout.
 
 #### Test updates
-- [ ] Call `invalidate("nonexistent-$i")` more than `maxSessions` times and confirm new `write()` calls still succeed.
-- [ ] Run more than `maxSessions` real create-and-invalidate cycles and confirm memory stays bounded without an indefinite global login outage.
+- [x] Call `invalidate("nonexistent-$i")` more than `maxSessions` times and confirm new `write()` calls still succeed.
+- [x] Run more than `maxSessions` real create-and-invalidate cycles and confirm memory stays bounded without an indefinite global login outage.
 
 #### Done criteria
-- [ ] Forged or high-churn logouts cannot lock out new logins across the application.
+- [x] Forged or high-churn logouts cannot lock out new logins across the application.
 
 ### Workstream 6: Reverse-Proxy Login DoS & `LoginBindingCoordinator` Hardening (High — H-6)
 
@@ -452,7 +452,7 @@ Dependencies:
 - [x] Finding H-2 -> Workstream 2 -> root-mounted proxy `Location` rewrite evidence.
 - [x] Finding H-3 -> Workstream 3 -> matrix-parameter (`..;` / `.;`) traversal rejection evidence.
 - [x] Finding H-4 -> Workstream 4 -> post-logout refresh abort and concurrent refresh-token integrity evidence.
-- [ ] Finding H-5 -> Workstream 5 -> revocation tombstone overflow and unknown-ID non-lockout evidence.
+- [x] Finding H-5 -> Workstream 5 -> revocation tombstone overflow and unknown-ID non-lockout evidence.
 - [ ] Finding H-6 -> Workstream 6 -> reverse-proxy login admission isolation and `LoginBindingCoordinator` cleanup evidence.
 - [ ] Finding H-7 -> Workstream 7 -> `Cache-Control: no-store` on `/bff/login`, `/signin-oidc`, and `/bff/user` evidence.
 - [ ] Finding H-8 -> Workstream 8 -> fail-fast production cookie attributes and `SessionStorage` match evidence.

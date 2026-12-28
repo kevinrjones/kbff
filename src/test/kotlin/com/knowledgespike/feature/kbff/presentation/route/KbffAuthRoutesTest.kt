@@ -389,14 +389,12 @@ class KbffAuthRoutesTest {
     }
 
     @Test
-    fun `parent revocation capacity overflow rejects new parent registrations until expiry`() = runBlocking {
+    fun `revoking untracked parent does not cause global parent registration lockout`() = runBlocking {
         val now = AtomicLong(1_000)
         val coordinator = LoginBindingCoordinator(now::get, maxBrowserGenerations = 1)
         assertTrue(coordinator.register("binding", "browser", "parent"))
         assertEquals(emptySet(), coordinator.revokeParent("untracked-parent"))
-        assertFalse(coordinator.register("late-binding", "browser", "parent"))
-        now.addAndGet(KbffSession.ABSOLUTE_TIMEOUT_MILLIS + LOGIN_TRANSACTION_TTL_MILLIS + 1)
-        assertTrue(coordinator.register("new-binding", "new-browser", "new-parent"))
+        assertTrue(coordinator.register("late-binding", "browser", "parent"))
     }
 
     @Test

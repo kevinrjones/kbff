@@ -26,7 +26,9 @@ class InMemoryKbffSessionStorage(
     private val idleTimeoutMillis: Long = KbffSession.IDLE_TIMEOUT_MILLIS,
     private val absoluteTimeoutMillis: Long = KbffSession.ABSOLUTE_TIMEOUT_MILLIS,
     private val trackRevokedSessionIds: Boolean = true,
-    private val clockMillis: () -> Long = System::currentTimeMillis
+    private val clockMillis: () -> Long = System::currentTimeMillis,
+    private val maxRevokedSessionIds: Int = maxOf(maxSessions * 4, DEFAULT_MAX_REVOKED_SESSION_IDS),
+    private val revocationRetentionMillis: Long = DEFAULT_REVOCATION_RETENTION_MILLIS
 ) : KbffRefreshSessionStorage {
     private data class StoredSession(
         val value: String,
@@ -45,15 +47,15 @@ class InMemoryKbffSessionStorage(
 
     private val sessions = mutableMapOf<String, StoredSession>()
     private val writeLock = Any()
-    private val revokedSessionIds = mutableMapOf<String, Long>()
-    private val revocationRetentionMillis = maxOf(absoluteTimeoutMillis, KbffSession.ABSOLUTE_TIMEOUT_MILLIS)
-    private var rejectUnknownWritesUntil = 0L
+    private val revokedSessionIds = LinkedHashMap<String, Long>()
 
     init {
         require(maxSessions > 0) { "maxSessions must be positive" }
         require(maxSessionBytes > 0) { "maxSessionBytes must be positive" }
         require(idleTimeoutMillis > 0) { "idleTimeoutMillis must be positive" }
         require(absoluteTimeoutMillis > 0) { "absoluteTimeoutMillis must be positive" }
+        require(maxRevokedSessionIds > 0) { "maxRevokedSessionIds must be positive" }
+        require(revocationRetentionMillis > 0) { "revocationRetentionMillis must be positive" }
     }
 
     override suspend fun invalidate(id: String) = synchronized(writeLock) {
@@ -61,22 +63,18 @@ class InMemoryKbffSessionStorage(
     }
 
     private fun revoke(id: String, now: Long) {
-        sessions.remove(id)
+        val removed = sessions.remove(id)
         if (!trackRevokedSessionIds) return
-
-        if (now < rejectUnknownWritesUntil) {
-            rejectUnknownWritesUntil = now + revocationRetentionMillis
-            return
-        }
+        if (removed == null && id !in revokedSessionIds) return
 
         revokedSessionIds.entries.removeIf { (_, expiresAt) -> now >= expiresAt }
-        if (id in revokedSessionIds || revokedSessionIds.size < maxSessions) {
-            revokedSessionIds[id] = now + revocationRetentionMillis
-        } else {
-            // Bound memory use without allowing an unrecorded revoked identifier to be recreated.
-            revokedSessionIds.clear()
-            rejectUnknownWritesUntil = now + revocationRetentionMillis
+        if (id !in revokedSessionIds && revokedSessionIds.size >= maxRevokedSessionIds) {
+            val oldestKey = revokedSessionIds.entries.minByOrNull { (_, expiresAt) -> expiresAt }?.key
+            if (oldestKey != null) {
+                revokedSessionIds.remove(oldestKey)
+            }
         }
+        revokedSessionIds[id] = now + revocationRetentionMillis
     }
 
     override suspend fun read(id: String): String {
@@ -122,9 +120,6 @@ class InMemoryKbffSessionStorage(
             }
             if (existing == null && sessions.size >= maxSessions) {
                 sessions.keys.toList().forEach { activeSession(it, now) }
-            }
-            if (existing == null && now < rejectUnknownWritesUntil) {
-                throw IllegalStateException("Session creation is temporarily unavailable")
             }
             if (existing == null && sessions.size >= maxSessions) {
                 throw SessionCapacityExceededException("In-memory session capacity has been reached")
@@ -234,5 +229,7 @@ class InMemoryKbffSessionStorage(
     private companion object {
         const val DEFAULT_MAX_SESSIONS = 2_000
         const val DEFAULT_MAX_SESSION_BYTES = 32 * 1024
+        const val DEFAULT_MAX_REVOKED_SESSION_IDS = 10_000
+        const val DEFAULT_REVOCATION_RETENTION_MILLIS = 5 * 60 * 1_000L
     }
 }

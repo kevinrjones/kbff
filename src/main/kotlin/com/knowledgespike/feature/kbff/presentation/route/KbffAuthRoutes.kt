@@ -90,7 +90,6 @@ internal class LoginBindingCoordinator(
     private val bindings = HashMap<String, BrowserEntry>()
     private val browsers = HashMap<String, BrowserEntry>()
     private val parents = HashMap<String, ParentEntry>()
-    private var parentOverflowUntil: Long = 0
 
     fun register(bindingId: String): Boolean = register(bindingId, bindingId)
 
@@ -99,7 +98,6 @@ internal class LoginBindingCoordinator(
         if (bindingId in bindings || bindings.size >= DEFAULT_MAX_LOGIN_TRANSACTIONS) return@synchronized false
         val existingBrowser = browsers[browserId]
         if (existingBrowser?.revoked == true) return@synchronized false
-        if (parentSessionId != null && clockMillis() < parentOverflowUntil) return@synchronized false
         val existingParent = parentSessionId?.let(parents::get)
         if (existingParent?.revoked == true) return@synchronized false
         if (parentSessionId != null && existingParent == null && parents.size >= maxBrowserGenerations) {
@@ -152,12 +150,7 @@ internal class LoginBindingCoordinator(
     suspend fun revokeParent(sessionId: String): Set<String> {
         val entries = synchronized(bindings) {
             pruneExpired()
-            val parent = parents[sessionId] ?: if (parents.size < maxBrowserGenerations) {
-                ParentEntry().also { parents[sessionId] = it }
-            } else {
-                parentOverflowUntil = maxOf(parentOverflowUntil, clockMillis() + BROWSER_GENERATION_TTL_MILLIS)
-                return@synchronized emptyList()
-            }
+            val parent = parents[sessionId] ?: return@synchronized emptyList()
             parent.revoked = true
             parent.expiresAt = maxOf(parent.expiresAt, clockMillis() + BROWSER_GENERATION_TTL_MILLIS)
             parent.browsers.toList().onEach { it.revoked = true }
@@ -500,14 +493,20 @@ fun Route.kbffAuthRoutes(
             val bindingId = call.cookieValues(cookieName).singleOrNull()?.takeIf(::isValidLoginBindingId)
             val browserId = call.cookieValues(browserCookieName).singleOrNull()?.takeIf(::isValidLoginBindingId)
             val currentSessionId = logoutContext.transportId
-            val parentSessionIds = currentSessionId?.let { loginBindingCoordinator.revokeParent(it) }.orEmpty()
+            val hasExistingServerSession = logoutContext.session != null || logoutContext.claimedSnapshot != null
+            val parentSessionIds = if (hasExistingServerSession && currentSessionId != null) {
+                loginBindingCoordinator.revokeParent(currentSessionId)
+            } else {
+                emptySet()
+            }
             val pendingSessionIds = when {
                 browserId != null -> loginBindingCoordinator.revokeBrowser(browserId)
                 bindingId != null -> setOfNotNull(loginBindingCoordinator.revoke(bindingId))
                 else -> emptySet()
             }
+            val idsToRevoke = (parentSessionIds + pendingSessionIds + if (hasExistingServerSession) listOfNotNull(currentSessionId) else emptyList()).distinct()
             val sessionsRevoked = try {
-                (parentSessionIds + pendingSessionIds + listOfNotNull(currentSessionId)).distinct().all { sessionId ->
+                idsToRevoke.all { sessionId ->
                     if (sessionId == currentSessionId && logoutContext.claimedSnapshot != null) {
                         val refreshStorage = logoutContext.storage as? KbffRefreshSessionStorage
                             ?: return@all false
