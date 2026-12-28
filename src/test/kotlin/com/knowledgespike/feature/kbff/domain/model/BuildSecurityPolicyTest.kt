@@ -29,6 +29,23 @@ class BuildSecurityPolicyTest {
     }
 
     @Test
+    fun `dependabot and dependency submission workflow follow security policy`() {
+        val dependabot = Files.readString(Path.of(".github/dependabot.yml"))
+        assertTrue(dependabot.contains("package-ecosystem: \"gradle\""))
+        assertTrue(dependabot.contains("package-ecosystem: \"github-actions\""))
+
+        val dependencySubmission = Files.readString(Path.of(".github/workflows/dependency-submission.yml"))
+        val usesMatches = Regex("(?m)^\\s*(?:-\\s*)?uses:\\s*([^\\s]+)")
+            .findAll(dependencySubmission)
+            .map { it.groupValues[1] }
+            .toList()
+
+        assertTrue(usesMatches.isNotEmpty())
+        assertTrue(usesMatches.all { Regex("^[^@]+@[a-f0-9]{40}$").matches(it) })
+        assertFalse(dependencySubmission.contains("pull_request:"))
+    }
+
+    @Test
     fun `wrapper distribution checksum matches the pinned Gradle release`() {
         val wrapper = Files.readString(Path.of("gradle/wrapper/gradle-wrapper.properties"))
         val checksum = Regex("(?m)^distributionSha256Sum=([a-f0-9]{64})$")

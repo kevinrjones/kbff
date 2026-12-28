@@ -25,6 +25,7 @@ import strikt.api.expectThat
 import strikt.assertions.*
 import strikt.assertions.hasLength
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.awaitAll
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.security.cert.CertificateException
@@ -34,6 +35,7 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.X509TrustManager
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 
 class OidcServiceTest {
 
@@ -61,7 +63,7 @@ class OidcServiceTest {
                 Triple("localhost", true, true),
                 Triple("localhost", false, false),
                 Triple("127.0.0.1", true, false)
-            ).forEach { (host, trustCa, expectedSuccess) ->
+            ).forEach { [host, trustCa, expectedSuccess] ->
                 val client = HttpClient(CIO) {
                     engine {
                         https {
@@ -519,7 +521,7 @@ class OidcServiceTest {
                     headersOf(HttpHeaders.ContentType, "application/json")
                 )
                 "/connect/token" -> {
-                    delay(1_000)
+                    delay(1_000.milliseconds)
                     respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
                 }
                 else -> respondError(HttpStatusCode.NotFound)
@@ -1223,6 +1225,7 @@ class OidcServiceTest {
             exchange.responseBody.use { it.write(body) }
         }
         server.createContext(endpointPath) { exchange ->
+            @Suppress("RETURN_VALUE_NOT_USED")
             exchange.requestBody.use { it.readBytes() }
             exchange.responseHeaders.add("Content-Type", "application/json")
             exchange.sendResponseHeaders(errorStatusCode, 0)
@@ -1354,7 +1357,7 @@ class OidcServiceTest {
         val service = createService(MockEngine { request ->
             if (request.url.encodedPath == "/.well-known/openid-configuration") {
                 discoveryCalls.incrementAndGet()
-                kotlinx.coroutines.delay(50)
+                delay(50.milliseconds)
                 respond(metadataResponse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
             } else {
                 respondError(HttpStatusCode.NotFound)
@@ -1366,7 +1369,7 @@ class OidcServiceTest {
                 async(kotlinx.coroutines.Dispatchers.Default) {
                     service.getAuthorizationUrl("state$idx", "nonce$idx", "challenge$idx")
                 }
-            }.map { it.await() }
+            }.awaitAll()
         }
 
         expectThat(results.all { it is Either.Right<*> }).isTrue()

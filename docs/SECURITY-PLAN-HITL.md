@@ -37,47 +37,10 @@ Complete these tracks in order:
 
 ---
 
-### Track 1: In GitHub (`kbff` Repository)
-
-#### Task 1: Verify the CI Release Workflow on GitHub (Plan 3 — WS 18 L5)
-
-**Steps in your Terminal & Web Browser (GitHub):**
-
-1. Push your branch to GitHub (do **not** push a `v*` tag to the public repo until tested).
-2. Open your repository in the browser (`https://github.com/kevinrjones/kbff`), click the **Actions** tab, select **Build and Test**, and verify the workflow syntax parses and the `build` job passes green.
-3. To test the `release` job safely without publishing to Maven Central:
-   - Push the branch and a test tag (for example `v0.0.0-test1`) to a **private fork/copy** of the repo that does **not** have `MAVEN_CENTRAL_*` secrets configured (or temporarily replace the publish command with `./gradlew check publishToMavenLocal` on a test branch in a private repo).
-   - In GitHub **Actions**, open the completed run, inspect the `release` job logs, verify the exact `github.sha`, `./gradlew check` execution, and built JAR list, and copy the workflow run URL into your evidence log.
-4. Once verified, check off the remaining open boxes in `docs/SECURITY-PLAN-3.md` (Workstream 18 L5, Milestone 3, and L5 traceability).
-
----
-
 ### Track 2: In IntelliJ IDEA (Your Consuming Ktor Host Application)
 
 Open your **consuming Ktor application** (the server project that imports `com.knowledgespike:kbff`) in IntelliJ IDEA for Tasks 4–8.
 
-#### Task 4: Inspect Consuming App Dependencies & Logback/Janino (Plan 4 WS 11, Plan 5 WS 15)
-
-**Step-by-step in IntelliJ IDEA Terminal (`⌥F12`) inside your consuming app:**
-
-1. Print the resolved runtime classpath of your deployable module (replace `:app:` with your module name, or omit `:app:` for a single-module project):
-   ```bash
-   ./gradlew :app:dependencies --configuration runtimeClasspath > runtime-deps.txt
-   ./gradlew :app:dependencyInsight --configuration runtimeClasspath --dependency logback
-   ./gradlew :app:dependencyInsight --configuration runtimeClasspath --dependency janino
-   ```
-2. Check the output:
-   - **Logback:** Confirm resolved `logback-classic` and `logback-core` are **`1.6.10` or newer** (fixes CVE-2026-9828, CVE-2026-13006, CVE-2026-19880).
-   - **Janino:** Confirm `org.codehaus.janino` is **not present** on `runtimeClasspath`. If it is present, remove `<if>` conditional logic from `logback.xml` and exclude Janino.
-   - **Ktor & Netty:** Confirm Ktor is `3.6.3`+ and Netty is `4.2.22.Final`+ (or newer patched releases).
-3. Run your organization's vulnerability scanner against the consuming app (for example, OWASP Dependency-Check, Trivy, Snyk, or GitHub Dependabot):
-   ```bash
-   # Example with Trivy (if installed via Homebrew: brew install trivy)
-   trivy fs --scanners vuln .
-   ```
-4. **Pass:** Zero unaddressed Critical/High advisories on `runtimeClasspath`. Record the scan date, tool version, resolved Logback/Ktor/Netty versions, and Janino status. Delete `runtime-deps.txt` when done.
-
----
 
 #### Task 5: Verify Session Storage Topology, Refresh, Delayed Writes & Races (Plan 4 WS 1, 6, 7; Plan 5 WS 1, 6)
 

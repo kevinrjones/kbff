@@ -1068,7 +1068,7 @@ class KbffAuthRoutesTest {
             }
         )
 
-        cases.forEach { (label, configureSessions) ->
+        cases.forEach { [label, configureSessions] ->
             val storage = InMemoryKbffSessionStorage()
             assertFailsWith<IllegalStateException>("Expected startup failure for $label") {
                 testApplication {
@@ -2173,7 +2173,7 @@ class KbffAuthRoutesTest {
             )
         )
 
-        for ((caseName, tokenSession) in cases) {
+        for ([caseName, tokenSession] in cases) {
             val oidcService = mockk<OidcService>()
             configureLogin(oidcService, state = "state-$caseName")
             coEvery { oidcService.exchangeCodeForTokens("code123", "verifier789", any()) } returns tokenSession.right()
@@ -2270,7 +2270,7 @@ class KbffAuthRoutesTest {
                     }
                 }
             }
-            withTimeout(5_000) { writeStarted.await() }
+            withTimeout(5_000.milliseconds) { writeStarted.await() }
 
             val logoutResponse = testClient.post("/bff/logout") {
                 header(HttpHeaders.Cookie, sessionCookie)
@@ -2280,7 +2280,7 @@ class KbffAuthRoutesTest {
             assertEquals(HttpStatusCode.OK, logoutResponse.status)
 
             releaseWrite.complete(Unit)
-            val delayedWriteOutcome = withTimeout(5_000) { delayedWriteJob.await() }
+            val delayedWriteOutcome = withTimeout(5_000.milliseconds) { delayedWriteJob.await() }
             assertTrue(
                 delayedWriteOutcome.isFailure || delayedWriteOutcome.getOrNull()?.status == HttpStatusCode.InternalServerError,
                 "Expected paused write after logout to be rejected, got $delayedWriteOutcome"

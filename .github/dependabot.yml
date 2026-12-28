@@ -1,0 +1,65 @@
+version: 2
+updates:
+  - package-ecosystem: "gradle"
+    directory: "/"
+    target-branch: "main"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/London"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    labels:
+      - "dependencies"
+      - "gradle"
+    groups:
+      ktor:
+        patterns:
+          - "io.ktor:*"
+          - "io.ktor.plugin*"
+      kotlin:
+        patterns:
+          - "org.jetbrains.kotlin*"
+          - "org.jetbrains.kotlinx:*"
+      arrow:
+        patterns:
+          - "io.arrow-kt:*"
+      nimbus:
+        patterns:
+          - "com.nimbusds:*"
+      test-dependencies:
+        dependency-type: "development"
+        patterns:
+          - "org.junit.jupiter:*"
+          - "io.mockk:*"
+          - "io.strikt:*"
+          - "io.insert-koin:*"
+      gradle-plugins:
+        patterns:
+          - "com.palantir.git-version*"
+          - "com.vanniktech.maven.publish*"
+          - "com.github.ben-manes.versions*"
+          - "io.github.ben-manes.versions*"
+          - "nl.littlerobots.version-catalog-update*"
+          - "com.github.node-gradle.node*"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "main"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/London"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(ci)"
+    labels:
+      - "dependencies"
+      - "github-actions"
+    groups:
+      github-actions:
+        patterns:
+          - "*"

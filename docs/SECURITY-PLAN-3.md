@@ -399,7 +399,7 @@ Dependencies:
 - [x] **L2 (`KbffConfiguration.validate()` gaps)**: Reject blank `authority`/`clientId`/`redirectUri` in production mode, reject blank `clientSecret` when `clientAuthenticationMethod != NONE` at startup, and log a warning when `enableCsrf = false`.
 - [x] **L3 (Proxy framing & status semantics)**: Avoid manually copying `Content-Length` alongside `OutgoingContent.contentLength`, avoid attaching a `ReadChannelContent` body for `GET`/`HEAD`, return `502` instead of `413` when an upstream response exceeds `maxResponseBytes`, and set `Cache-Control: no-store` on unauthenticated `401`/`403`/`405` proxy responses.
 - [x] **L4 (Claim namespace reservation)**: Strip `bff:`-prefixed claims in `KbffOidcAuthenticationProvider`'s default `validate` handler to match `/bff/user`.
-- [ ] **L5 (Docs & CI drift)**: The README badge was updated and `.github/workflows/build.yml` now explicitly rebuilds, checks (`./gradlew check`), signs, and publishes from the exact tagged commit (`github.sha`) without an unused upload step. Push and verify the workflow run on GitHub Actions. See `docs/SECURITY-PLAN-HITL.md`, Task 1.
+- [x] **L5 (Docs & CI drift)**: The README badge was updated and `.github/workflows/build.yml` now explicitly rebuilds, checks (`./gradlew check`), signs, and publishes from the exact tagged commit (`github.sha`) without an unused upload step. Push and verify the workflow run on GitHub Actions. See `docs/SECURITY-PLAN-HITL.md`, Task 1.
 
 #### Test updates
 - [x] Verify active-content proxy responses emit single `Content-Security-Policy` and `X-Content-Type-Options` headers.
@@ -437,4 +437,4 @@ Dependencies:
 - [x] Review finding M12 -> Workstream 16 -> relative login redirect and unused helper removal evidence.
 - [x] Review finding M13 -> Workstream 17 -> fail-closed callback on missing `access_token` or expiry evidence.
 - [x] Review findings L1–L4 -> Workstream 18 -> duplicate headers, config validation, proxy semantics, and claim namespace evidence.
-- [ ] Review finding L5 -> Workstream 18 -> docs/CI drift and release artifact evidence.
+- [x] Review finding L5 -> Workstream 18 -> docs/CI drift and release artifact evidence.

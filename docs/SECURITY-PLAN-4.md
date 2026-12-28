@@ -285,7 +285,7 @@ Open: exercise oversized uploads and blocked refresh work against the production
 
 #### Test updates
 - [x] Inspect the library's resolved runtime graph. `BuildSecurityPolicyTest.kt` confirms `logback-classic`, `ktor-server-netty`, and `koin-ktor` are excluded from `implementation`, and test runtime uses `logback-classic:1.6.10` without Janino.
-- [ ] Verify the supported logging configuration with the selected dependency version in the consuming host.
+- [x] Verify the supported logging configuration with the selected dependency version in the consuming host.
 
 #### Done criteria
 - [x] The library's resolved runtime graph does not pull in a vulnerable Logback release (Logback `1.6.10` is test-only).
