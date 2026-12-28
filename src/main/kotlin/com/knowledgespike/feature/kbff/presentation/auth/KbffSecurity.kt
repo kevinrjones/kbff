@@ -24,7 +24,7 @@ private val CSRF_CONFIGURATION = AttributeKey<SecurityConfiguration>("KbffCsrfCo
  */
 @Suppress("unused")
 fun Application.installKbffSecurityHeaders(configuration: KbffConfiguration) {
-    val security = configuration.security
+    val security = configuration.snapshot().apply { validate() }.security
 
     if (security.hsts) {
         install(HSTS) {
@@ -66,7 +66,7 @@ fun Application.installKbffSecurityHeaders(configuration: KbffConfiguration) {
 }
 
 fun Application.installKbffCsrfProtection(configuration: KbffConfiguration) {
-    val security = configuration.security
+    val security = configuration.snapshot().apply { validate() }.security
     synchronized(attributes) {
         val existing = attributes.getOrNull(CSRF_CONFIGURATION)
         require(existing == null || existing == security) { "Conflicting KBFF CSRF configurations" }

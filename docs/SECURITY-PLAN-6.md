@@ -23,7 +23,7 @@ Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src
 Dependencies:
 
 - [x] Coordinate Workstreams 4, 5, and 6 so session refresh claims, revocation tombstones, and login-binding cleanup share one consistent lifecycle.
-- [ ] Coordinate Workstream 8 and Workstream 10 so route startup validates and snapshots configuration and session storage together.
+- [x] Coordinate Workstream 8 and Workstream 10 so route startup validates and snapshots configuration and session storage together.
 - [ ] Coordinate Workstream 2, Workstream 3, and Workstream 15 so proxy path validation, redirect rewriting, and header filtering are tested together.
 - [ ] Coordinate Workstream 13, Workstream 14, and Workstream 20 so `README.md` reflects the final OIDC and proxy behavior.
 
@@ -217,20 +217,20 @@ Dependencies:
 ### Workstream 10: Immutable Configuration Snapshots Across Routes & Security Helpers (Medium — M-2)
 
 #### Objective
-- [ ] Prevent post-registration mutations of `KbffConfiguration` from weakening active routes or security plugins.
+- [x] Prevent post-registration mutations of `KbffConfiguration` from weakening active routes or security plugins.
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt`, `presentation/route/KbffProxyRoutes.kt`, `presentation/auth/KbffSecurity.kt`, `domain/model/KbffConfiguration.kt`, and tests.
+- [x] `presentation/route/KbffAuthRoutes.kt`, `presentation/route/KbffProxyRoutes.kt`, `presentation/auth/KbffSecurity.kt`, `domain/model/KbffConfiguration.kt`, and tests.
 
 #### Implementation steps
-- [ ] Call `configuration.snapshot().apply { validate() }` at the entry of `kbffAuthRoutes`, `kbffProxyRoutes`, `installKbffSecurityHeaders`, and `installKbffCsrfProtection`.
-- [ ] Read only the immutable snapshot inside request handlers and interceptors.
+- [x] Call `configuration.snapshot().apply { validate() }` at the entry of `kbffAuthRoutes`, `kbffProxyRoutes`, `installKbffSecurityHeaders`, and `installKbffCsrfProtection`.
+- [x] Read only the immutable snapshot inside request handlers and interceptors.
 
 #### Test updates
-- [ ] Mutate `KbffConfiguration` (such as `environment(false)` or `enableCsrf = false`) after registering routes and plugins, and confirm active endpoints still enforce the original validated snapshot.
+- [x] Mutate `KbffConfiguration` (such as `environment(false)` or `enableCsrf = false`) after registering routes and plugins, and confirm active endpoints still enforce the original validated snapshot.
 
 #### Done criteria
-- [ ] Runtime mutation of `KbffConfiguration` cannot alter active auth, proxy, or security middleware behavior.
+- [x] Runtime mutation of `KbffConfiguration` cannot alter active auth, proxy, or security middleware behavior.
 
 ### Workstream 11: RFC 9207 `iss` Validation & Error-Callback Cleanup (Medium — M-3)
 
@@ -457,7 +457,7 @@ Dependencies:
 - [x] Finding H-7 -> Workstream 7 -> `Cache-Control: no-store` on `/bff/login`, `/signin-oidc`, and `/bff/user` evidence.
 - [x] Finding H-8 -> Workstream 8 -> fail-fast production cookie attributes and `SessionStorage` match evidence.
 - [x] Finding M-1 -> Workstream 9 -> default omission of `id_token_hint` on logout evidence.
-- [ ] Finding M-2 -> Workstream 10 -> immutable `KbffConfiguration` snapshot enforcement evidence.
+- [x] Finding M-2 -> Workstream 10 -> immutable `KbffConfiguration` snapshot enforcement evidence.
 - [ ] Finding M-3 -> Workstream 11 -> RFC 9207 `iss` verification and error-callback cleanup evidence.
 - [ ] Finding M-4 -> Workstream 12 -> ID-token `at_hash` verification evidence.
 - [ ] Finding M-5 -> Workstream 13 -> missing/invalid/overflowing `expires_in` rejection evidence.

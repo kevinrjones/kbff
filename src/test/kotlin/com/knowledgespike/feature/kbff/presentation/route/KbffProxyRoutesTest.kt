@@ -2237,6 +2237,39 @@ class KbffProxyRoutesTest {
         assertEquals(0, upstreamHits.get())
     }
 
+    @Test
+    fun `mutating KbffConfiguration after route registration does not weaken active CSRF enforcement`() = testApplication {
+        val session = newActiveSession().copy(csrfToken = "expected-csrf")
+        val upstreamHits = AtomicInteger(0)
+        val httpClient = HttpClient(MockEngine {
+            upstreamHits.incrementAndGet()
+            respond("ok")
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api") }
+            security { enableCsrf = true }
+        }
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+        startApplication()
+
+        // Mutate configuration after registration
+        config.security { enableCsrf = false }
+
+        val response = client.post("/api/items") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+        assertEquals(HttpStatusCode.Forbidden, response.status)
+        assertEquals(0, upstreamHits.get())
+    }
+
 
 }
 

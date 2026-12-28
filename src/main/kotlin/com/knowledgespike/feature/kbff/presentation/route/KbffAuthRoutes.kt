@@ -238,9 +238,9 @@ fun Route.kbffAuthRoutes(
 ) {
     val loginBindingCoordinator = LoginBindingCoordinator()
     val loginAdmission = LoginAdmissionController()
-    configuration.validate()
-    validateKbffSessionConfiguration(application, configuration, sessionStorage)
-    application.installKbffCsrfProtection(configuration)
+    val config = configuration.snapshot().apply { validate() }
+    validateKbffSessionConfiguration(application, config, sessionStorage)
+    application.installKbffCsrfProtection(config)
     application.monitor.subscribe(ApplicationStopped) {
         oidcService.close()
     }
@@ -285,8 +285,8 @@ fun Route.kbffAuthRoutes(
                 returnUrl = returnUrl,
                 csrfToken = oidcService.generateState()
             )
-            val cookieName = loginBindingCookieName(configuration)
-            val browserCookieName = browserGenerationCookieName(configuration)
+            val cookieName = loginBindingCookieName(config)
+            val browserCookieName = browserGenerationCookieName(config)
             val existingBrowserId = call.cookieValues(browserCookieName).singleOrNull()
                 ?.takeIf(::isValidLoginBindingId)
                 ?.takeIf(loginBindingCoordinator::isTrackedActive)
@@ -327,8 +327,8 @@ fun Route.kbffAuthRoutes(
 
                     is arrow.core.Either.Right -> authorizationResult.value
                 }
-            call.setLoginBindingCookie(cookieName, bindingId, configuration)
-            call.setBrowserGenerationCookie(browserCookieName, browserId, configuration)
+            call.setLoginBindingCookie(cookieName, bindingId, config)
+            call.setBrowserGenerationCookie(browserCookieName, browserId, config)
             call.respondRedirect(authUrl)
         }
     }
@@ -350,8 +350,8 @@ fun Route.kbffAuthRoutes(
                 return@get
             }
 
-            val cookieName = loginBindingCookieName(configuration)
-            val browserCookieName = browserGenerationCookieName(configuration)
+            val cookieName = loginBindingCookieName(config)
+            val browserCookieName = browserGenerationCookieName(config)
             val bindingIds = call.cookieValues(cookieName)
             val bindingId = bindingIds.singleOrNull()?.takeIf(::isValidLoginBindingId)
             val browserId = call.cookieValues(browserCookieName).singleOrNull()?.takeIf(::isValidLoginBindingId)
@@ -489,7 +489,7 @@ fun Route.kbffAuthRoutes(
                     }
                     call.attributes.put(KTOR_SESSION_ID_ATTRIBUTE, rotatedTransportId)
                     call.sessions.set(finalSession)
-                    call.clearLoginBindingCookie(cookieName, configuration)
+                    call.clearLoginBindingCookie(cookieName, config)
                     call.respondRedirect(redirectUrl)
                 }
                 if (!committed) call.respondInvalidLoginTransaction()
@@ -512,13 +512,13 @@ fun Route.kbffAuthRoutes(
                 return@post
             }
             val session = logoutContext.session
-            if (!call.verifyCsrfToken(configuration.security, session)) {
+            if (!call.verifyCsrfToken(config.security, session)) {
                 logger.warn("Logout failed: Missing or invalid CSRF header")
                 call.respond(HttpStatusCode.Forbidden, KbffErrorResponse("forbidden", "Missing or invalid CSRF header"))
                 return@post
             }
-            val cookieName = loginBindingCookieName(configuration)
-            val browserCookieName = browserGenerationCookieName(configuration)
+            val cookieName = loginBindingCookieName(config)
+            val browserCookieName = browserGenerationCookieName(config)
             val bindingId = call.cookieValues(cookieName).singleOrNull()?.takeIf(::isValidLoginBindingId)
             val browserId = call.cookieValues(browserCookieName).singleOrNull()?.takeIf(::isValidLoginBindingId)
             val currentSessionId = logoutContext.transportId
@@ -562,8 +562,8 @@ fun Route.kbffAuthRoutes(
             session?.sessionId?.let { sessionId ->
                 call.application.attributes.getOrNull(KbffRefreshCoordinatorKey)?.invalidate(sessionId)
             }
-            call.clearLoginBindingCookie(cookieName, configuration)
-            call.clearBrowserGenerationCookie(browserCookieName, configuration)
+            call.clearLoginBindingCookie(cookieName, config)
+            call.clearBrowserGenerationCookie(browserCookieName, config)
             val logoutUrl = when (val logoutResult = oidcService.getLogoutUrl(session?.idToken)) {
                 is arrow.core.Either.Left -> {
                     call.sessions.clear<KbffSession>()
@@ -591,7 +591,7 @@ fun Route.kbffAuthRoutes(
             call.disableAuthCaching()
             val session = call.requireAuthenticatedSession() ?: return@get
 
-            val exposedClaimTypes = configuration.security.exposedClaims.toSet()
+            val exposedClaimTypes = config.security.exposedClaims.toSet()
             val mergedClaims = (session.claims + session.userInfoClaims)
                 .filter { it.type in exposedClaimTypes && !it.type.startsWith("bff:", ignoreCase = true) }
                 .distinctBy { it.type to it.value }

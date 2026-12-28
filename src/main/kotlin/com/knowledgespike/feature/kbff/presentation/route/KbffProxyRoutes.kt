@@ -108,8 +108,8 @@ fun Route.kbffProxyRoutes(
     httpClient: HttpClient,
     oidcService: OidcService,
 ) {
-    configuration.validate()
-    val concurrencyLimiter = Semaphore(configuration.proxy.maxConcurrentRequests)
+    val config = configuration.snapshot().apply { validate() }
+    val concurrencyLimiter = Semaphore(config.proxy.maxConcurrentRequests)
     val refreshCoordinator = application.attributes.computeIfAbsent(KbffRefreshCoordinatorKey) {
         SessionRefreshCoordinator()
     }
@@ -120,12 +120,12 @@ fun Route.kbffProxyRoutes(
         proxyHttpClient.close()
     }
 
-    configuration.proxy.endpoints.forEach { endpoint ->
+    config.proxy.endpoints.forEach { endpoint ->
         val path = endpoint.path.removePrefix("/")
         route("/$path/{proxy...}") {
             handle {
                 call.handleProxyRequest(
-                    configuration,
+                    config,
                     endpoint,
                     proxyHttpClient,
                     oidcService,
