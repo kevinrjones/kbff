@@ -239,6 +239,7 @@ fun Route.kbffAuthRoutes(
     val loginBindingCoordinator = LoginBindingCoordinator()
     val loginAdmission = LoginAdmissionController()
     configuration.validate()
+    validateKbffSessionConfiguration(application, configuration, sessionStorage)
     application.installKbffCsrfProtection(configuration)
     application.monitor.subscribe(ApplicationStopped) {
         oidcService.close()
@@ -666,6 +667,60 @@ private suspend fun ApplicationCall.resolveLogoutSessionContext(
         return null
     }
     return LogoutSessionContext(storage, transportId, claimedSession, snapshot)
+}
+
+@OptIn(InternalAPI::class)
+internal fun validateKbffSessionConfiguration(
+    application: Application,
+    configuration: KbffConfiguration,
+    sessionStorage: KbffSessionStorage?
+) {
+    val provider = application.attributes.getOrNull(SessionProvidersKey)
+        ?.singleOrNull { it.type == KbffSession::class }
+
+    if (sessionStorage != null) {
+        if (provider == null) {
+            throw IllegalStateException("Ktor Sessions plugin must register cookie<KbffSession>(..., sessionStorage) before kbffAuthRoutes")
+        }
+        val tracker = provider.tracker as? SessionTrackerById<*>
+            ?: throw IllegalStateException("Server-side SessionTrackerById storage is required for KbffSession")
+        if (tracker.storage !== sessionStorage) {
+            throw IllegalStateException("kbffAuthRoutes sessionStorage must be the exact same instance registered in Ktor Sessions")
+        }
+    }
+
+    if (!configuration.isProduction) return
+
+    if (sessionStorage == null || provider == null) {
+        throw IllegalStateException("Production mode requires server-side KbffSession storage registered in Ktor Sessions")
+    }
+    if (provider.tracker !is SessionTrackerById<*>) {
+        throw IllegalStateException("Production mode requires server-side SessionTrackerById for KbffSession")
+    }
+    val cookieTransport = provider.transport as? SessionTransportCookie
+        ?: throw IllegalStateException("Production mode requires cookie-based SessionTransportCookie for KbffSession")
+    if (!cookieTransport.name.startsWith("__Host-")) {
+        throw IllegalStateException("Production KbffSession cookie name must use the '__Host-' prefix")
+    }
+    val cookie = cookieTransport.configuration
+    if (!cookie.httpOnly) {
+        throw IllegalStateException("Production KbffSession cookie must set httpOnly = true")
+    }
+    if (!cookie.secure) {
+        throw IllegalStateException("Production KbffSession cookie must set secure = true")
+    }
+    if (cookie.path != "/") {
+        throw IllegalStateException("Production KbffSession cookie must set path = \"/\"")
+    }
+    if (cookie.domain != null) {
+        throw IllegalStateException("Production KbffSession cookie must not set domain")
+    }
+    val sameSite = cookie.extensions.entries
+        .firstOrNull { (k, _) -> k.equals("SameSite", ignoreCase = true) }
+        ?.value
+    if (sameSite == null || (!sameSite.equals("Lax", ignoreCase = true) && !sameSite.equals("Strict", ignoreCase = true))) {
+        throw IllegalStateException("Production KbffSession cookie must set SameSite=Lax or SameSite=Strict")
+    }
 }
 
 private fun ApplicationCall.disableAuthCaching() {

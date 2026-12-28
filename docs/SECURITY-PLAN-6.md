@@ -15,14 +15,14 @@ Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src
 
 ### Execution Order & Milestones
 
-- [ ] Milestone 1 (High): Workstreams 1–8 complete and verified.
+- [x] Milestone 1 (High): Workstreams 1–8 complete and verified.
 - [ ] Milestone 2 (Medium): Workstreams 9–19 complete and verified.
 - [ ] Milestone 3 (Hardening): Workstream 20 complete and verified.
 - [ ] Milestone 4 (Release Gate): all findings have evidence and are ready for release.
 
 Dependencies:
 
-- [ ] Coordinate Workstreams 4, 5, and 6 so session refresh claims, revocation tombstones, and login-binding cleanup share one consistent lifecycle.
+- [x] Coordinate Workstreams 4, 5, and 6 so session refresh claims, revocation tombstones, and login-binding cleanup share one consistent lifecycle.
 - [ ] Coordinate Workstream 8 and Workstream 10 so route startup validates and snapshots configuration and session storage together.
 - [ ] Coordinate Workstream 2, Workstream 3, and Workstream 15 so proxy path validation, redirect rewriting, and header filtering are tested together.
 - [ ] Coordinate Workstream 13, Workstream 14, and Workstream 20 so `README.md` reflects the final OIDC and proxy behavior.
@@ -178,22 +178,22 @@ Dependencies:
 ### Workstream 8: Production Session-Cookie & Storage Consistency Enforcement (High — H-8)
 
 #### Objective
-- [ ] Fail fast at startup when production session cookies lack required security flags or when routes and Ktor `Sessions` use different storage instances.
+- [x] Fail fast at startup when production session cookies lack required security flags or when routes and Ktor `Sessions` use different storage instances.
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt`, `presentation/auth/KbffOidcAuthenticationProvider.kt`, and auth/configuration tests.
+- [x] `presentation/route/KbffAuthRoutes.kt`, `presentation/auth/KbffOidcAuthenticationProvider.kt`, and auth/configuration tests.
 
 #### Implementation steps
-- [ ] At route and provider registration, inspect `SessionProvidersKey` to verify `SessionTrackerById` is configured and its `storage === sessionStorage`.
-- [ ] When `configuration.isProduction` is `true`, verify `SessionTransportCookie` enforces `httpOnly = true`, `secure = true`, `SameSite` in `{"Lax", "Strict"}`, `path = "/"`, `domain = null`, and a `__Host-` cookie name prefix.
-- [ ] Throw `IllegalStateException` immediately when any required attribute or storage match is missing.
+- [x] At route and provider registration, inspect `SessionProvidersKey` to verify `SessionTrackerById` is configured and its `storage === sessionStorage`.
+- [x] When `configuration.isProduction` is `true`, verify `SessionTransportCookie` enforces `httpOnly = true`, `secure = true`, `SameSite` in `{"Lax", "Strict"}`, `path = "/"`, `domain = null`, and a `__Host-` cookie name prefix.
+- [x] Throw `IllegalStateException` immediately when any required attribute or storage match is missing.
 
 #### Test updates
-- [ ] Add startup tests for production mode that reject cookies missing `Secure`, `HttpOnly`, `SameSite`, `Path=/`, `domain == null`, or `__Host-`.
-- [ ] Add a startup test that rejects mismatched `SessionStorage` instances before serving `/bff/login`.
+- [x] Add startup tests for production mode that reject cookies missing `Secure`, `HttpOnly`, `SameSite`, `Path=/`, `domain == null`, or `__Host-`.
+- [x] Add a startup test that rejects mismatched `SessionStorage` instances before serving `/bff/login`.
 
 #### Done criteria
-- [ ] Insecure production cookie setups and mismatched session storage configurations fail fast at startup.
+- [x] Insecure production cookie setups and mismatched session storage configurations fail fast at startup.
 
 ### Workstream 9: Default `id_token_hint` Exposure on Logout (Medium — M-1)
 
@@ -455,7 +455,7 @@ Dependencies:
 - [x] Finding H-5 -> Workstream 5 -> revocation tombstone overflow and unknown-ID non-lockout evidence.
 - [x] Finding H-6 -> Workstream 6 -> reverse-proxy login admission isolation and `LoginBindingCoordinator` cleanup evidence.
 - [x] Finding H-7 -> Workstream 7 -> `Cache-Control: no-store` on `/bff/login`, `/signin-oidc`, and `/bff/user` evidence.
-- [ ] Finding H-8 -> Workstream 8 -> fail-fast production cookie attributes and `SessionStorage` match evidence.
+- [x] Finding H-8 -> Workstream 8 -> fail-fast production cookie attributes and `SessionStorage` match evidence.
 - [ ] Finding M-1 -> Workstream 9 -> default omission of `id_token_hint` on logout evidence.
 - [ ] Finding M-2 -> Workstream 10 -> immutable `KbffConfiguration` snapshot enforcement evidence.
 - [ ] Finding M-3 -> Workstream 11 -> RFC 9207 `iss` verification and error-callback cleanup evidence.

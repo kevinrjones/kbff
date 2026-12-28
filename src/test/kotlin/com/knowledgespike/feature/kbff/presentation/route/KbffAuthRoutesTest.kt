@@ -125,47 +125,27 @@ class KbffAuthRoutesTest {
     )
 
     @Test
-    fun `logout rejects a storage instance different from the Ktor session provider`() = testApplication {
+    fun `logout rejects a storage instance different from the Ktor session provider`() {
         val oidcService = mockk<OidcService>(relaxed = true)
-        coEvery { oidcService.getLogoutUrl(any()) } returns null.right()
         val providerStorage = InMemoryKbffSessionStorage()
         val routeStorage = InMemoryKbffSessionStorage()
-        val session = KbffSession(
-            sessionId = "provider-session",
-            csrfToken = "csrf-token"
-        ).asActiveTestSession()
 
-        application {
-            install(ContentNegotiation) { json() }
-            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", providerStorage) }
-            routing {
-                get("/seed-session") {
-                    call.sessions.set(session)
-                    call.respondText("ok")
+        assertFailsWith<IllegalStateException> {
+            testApplication {
+                application {
+                    install(ContentNegotiation) { json() }
+                    install(Sessions) { cookie<KbffSession>("KBFF_SESSION", providerStorage) }
+                    routing {
+                        kbffAuthRoutes(
+                            oidcService,
+                            testAuthConfiguration(),
+                            sessionStorage = routeStorage
+                        )
+                    }
                 }
-                kbffAuthRoutes(
-                    oidcService,
-                    testAuthConfiguration(),
-                    sessionStorage = routeStorage
-                )
+                startApplication()
             }
         }
-
-        val client = createClient { followRedirects = false }
-        val sessionCookie = client.get("/seed-session").headers[HttpHeaders.SetCookie]!!.substringBefore(';')
-        val response = client.post("/bff/logout") {
-            header(HttpHeaders.Cookie, sessionCookie)
-            header("X-CSRF", "csrf-token")
-            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-        }
-
-        assertEquals(HttpStatusCode.InternalServerError, response.status)
-        val transportId = sessionCookie.substringAfter('=')
-        val storedSession = providerStorage.readSession(transportId).fold(
-            ifLeft = { fail(it.message) },
-            ifRight = { Json.decodeFromString<KbffSession>(it) }
-        )
-        assertEquals("csrf-token", storedSession.csrfToken)
     }
 
     @Test
@@ -936,6 +916,100 @@ class KbffAuthRoutesTest {
     }
 
     @Test
+    fun `route registration fails fast when sessionStorage does not match Ktor Sessions storage`() {
+        val storageA = InMemoryKbffSessionStorage()
+        val storageB = InMemoryKbffSessionStorage()
+        val failure = assertFailsWith<IllegalStateException> {
+            testApplication {
+                application {
+                    install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storageA) }
+                    routing {
+                        kbffAuthRoutes(mockk(relaxed = true), testAuthConfiguration(), sessionStorage = storageB)
+                    }
+                }
+                startApplication()
+            }
+        }
+        assertTrue(failure.message.orEmpty().contains("exact same instance"))
+    }
+
+    @Test
+    fun `production mode fails fast when session cookie misses required security attributes`() {
+        fun validProdConfig() = KbffConfiguration().apply {
+            environment(isProduction = true)
+            oidc {
+                authority = "https://idp.example.com"
+                clientId = "client-id"
+                clientSecret = "client-secret"
+                redirectUri = "https://app.example.com/signin-oidc"
+            }
+        }
+
+        val cases: List<Pair<String, SessionsConfig.(InMemoryKbffSessionStorage) -> Unit>> = listOf(
+            "missing __Host- prefix" to { s ->
+                cookie<KbffSession>("KBFF_SESSION", s) {
+                    cookie.httpOnly = true; cookie.secure = true; cookie.path = "/"; cookie.extensions["SameSite"] = "Lax"
+                }
+            },
+            "missing httpOnly" to { s ->
+                cookie<KbffSession>("__Host-KBFF_SESSION", s) {
+                    cookie.httpOnly = false; cookie.secure = true; cookie.path = "/"; cookie.extensions["SameSite"] = "Lax"
+                }
+            },
+            "missing secure" to { s ->
+                cookie<KbffSession>("__Host-KBFF_SESSION", s) {
+                    cookie.httpOnly = true; cookie.secure = false; cookie.path = "/"; cookie.extensions["SameSite"] = "Lax"
+                }
+            },
+            "invalid path" to { s ->
+                cookie<KbffSession>("__Host-KBFF_SESSION", s) {
+                    cookie.httpOnly = true; cookie.secure = true; cookie.path = "/app"; cookie.extensions["SameSite"] = "Lax"
+                }
+            },
+            "domain set" to { s ->
+                cookie<KbffSession>("__Host-KBFF_SESSION", s) {
+                    cookie.httpOnly = true; cookie.secure = true; cookie.path = "/"; cookie.domain = "example.com"; cookie.extensions["SameSite"] = "Lax"
+                }
+            },
+            "missing SameSite" to { s ->
+                cookie<KbffSession>("__Host-KBFF_SESSION", s) {
+                    cookie.httpOnly = true; cookie.secure = true; cookie.path = "/"
+                }
+            }
+        )
+
+        cases.forEach { (label, configureSessions) ->
+            val storage = InMemoryKbffSessionStorage()
+            assertFailsWith<IllegalStateException>("Expected startup failure for $label") {
+                testApplication {
+                    application {
+                        install(Sessions) { configureSessions(storage) }
+                        routing { kbffAuthRoutes(mockk(relaxed = true), validProdConfig(), sessionStorage = storage) }
+                    }
+                    startApplication()
+                }
+            }
+        }
+
+        // Valid production cookie configuration starts cleanly
+        val validStorage = InMemoryKbffSessionStorage()
+        testApplication {
+            application {
+                install(Sessions) {
+                    cookie<KbffSession>("__Host-KBFF_SESSION", validStorage) {
+                        cookie.httpOnly = true
+                        cookie.secure = true
+                        cookie.path = "/"
+                        cookie.extensions["SameSite"] = "Lax"
+                    }
+                }
+                routing { kbffAuthRoutes(mockk(relaxed = true), validProdConfig(), sessionStorage = validStorage) }
+            }
+            startApplication()
+        }
+    }
+
+    @Test
     fun `anonymous login expires old server session before capacity is reused`() = testApplication {
         val now = AtomicLong(1_000)
         val storage = InMemoryKbffSessionStorage(
@@ -1287,7 +1361,7 @@ class KbffAuthRoutesTest {
             install(ContentNegotiation) {
                 json()
             }
-            val config = testAuthConfiguration()
+            val config = testAuthConfiguration().apply { environment(isProduction = true) }
             install(Koin) {
                 modules(module {
                     single { oidcService }
@@ -1295,7 +1369,7 @@ class KbffAuthRoutesTest {
                 })
             }
             install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION", storage) {
+                cookie<KbffSession>("__Host-KBFF_SESSION", storage) {
                     cookie.path = "/"
                     cookie.httpOnly = true
                     cookie.secure = true
@@ -1324,7 +1398,7 @@ class KbffAuthRoutesTest {
         }
         val setCookies = callbackResponse.headers.getAll(HttpHeaders.SetCookie).orEmpty()
         val authenticatedCookie = setCookies
-            .firstOrNull { it.startsWith("KBFF_SESSION=") }
+            .firstOrNull { it.startsWith("__Host-KBFF_SESSION=") }
             ?.substringBefore(";")
             ?: error("Callback response did not set a session cookie")
         val clearedBindingCookie = setCookies
@@ -1976,12 +2050,12 @@ class KbffAuthRoutesTest {
         }
 
         assertNotEquals(
-            cookieValue(firstResponse, "__Host-KBFF_LOGIN_BINDING"),
-            cookieValue(secondResponse, "__Host-KBFF_LOGIN_BINDING")
+            cookieValue(firstResponse, "KBFF_LOGIN_BINDING"),
+            cookieValue(secondResponse, "KBFF_LOGIN_BINDING")
         )
         assertEquals(
-            cookieValue(firstResponse, "__Host-KBFF_BROWSER_GENERATION"),
-            cookieValue(secondResponse, "__Host-KBFF_BROWSER_GENERATION")
+            cookieValue(firstResponse, "KBFF_BROWSER_GENERATION"),
+            cookieValue(secondResponse, "KBFF_BROWSER_GENERATION")
         )
     }
 
@@ -2050,6 +2124,7 @@ class KbffAuthRoutesTest {
 }
 
 private fun testAuthConfiguration(): KbffConfiguration = KbffConfiguration().apply {
+    environment(isProduction = false)
     oidc {
         authority = "https://auth.example.com"
         clientId = "test-client"
