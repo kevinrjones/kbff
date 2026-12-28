@@ -62,6 +62,12 @@ dependencies {
     testImplementation(libs.mockk)
     testImplementation(libs.strikt.core)
     testRuntimeOnly(libs.junit.jupiter.engine)
+
+    constraints {
+        testImplementation(libs.objenesis) {
+            because("Fix CVE-2026-116486 in transitive dependency of io.mockk:mockk")
+        }
+    }
 }
 
 tasks.test {

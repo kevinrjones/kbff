@@ -2,6 +2,7 @@
 
 Derived from: the security review completed in this session
 Last updated: `2026-12-28`
+Status: Closed
 
 Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src/main/kotlin/com/knowledgespike/feature/kbff/`. Other paths are relative to the project root. Test file names refer to matching packages under `src/test/kotlin`.
 

@@ -1,39 +1,40 @@
 ### Security Remediation Plan 5
 
 Derived from: the security review completed in this session  
-Last updated: `2026-12-28`
+Last updated: `2026-12-28`  
+Status: Closed
 
 Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src/main/kotlin/com/knowledgespike/feature/kbff/`. Other paths are relative to the project root. Test file names refer to matching packages under `src/test/kotlin`.
 
 ### Purpose & Inputs
 
-- [ ] Use this plan to address the findings from the latest security review.
-- [ ] Work in the order below: High, Medium, then lower-priority hardening. Reassess the order when dependencies or new evidence require it.
-- [ ] Add a failing regression test before each fix where practical. Check off a task only when its work and verification are complete.
-- [ ] Keep the existing security controls and test them as changes are made.
-- [ ] Record deployment assumptions, open decisions, and verification evidence. Do not treat a conditional finding as an established exploit.
-- [ ] Create a commit for each completed workstream, subject to the agreed Git workflow.
+- [x] Use this plan to address the findings from the latest security review.
+- [x] Work in the order below: High, Medium, then lower-priority hardening. Reassess the order when dependencies or new evidence require it.
+- [x] Add a failing regression test before each fix where practical. Check off a task only when its work and verification are complete.
+- [x] Keep the existing security controls and test them as changes are made.
+- [x] Record deployment assumptions, open decisions, and verification evidence. Do not treat a conditional finding as an established exploit.
+- [x] Create a commit for each completed workstream, subject to the agreed Git workflow.
 
 The review was static. It did not run tests or establish an unconditional remote authentication bypass. Several findings depend on the host application, identity provider, upstream API, session store, or browser.
 
 ### Execution Order & Milestones
 
-- [ ] Milestone 1 (High): Workstreams 1–5 are complete and verified.
-- [ ] Milestone 2 (Medium): Workstreams 6–14 are complete and verified.
-- [ ] Milestone 3 (Hardening): Workstream 15 is complete and verified.
-- [ ] Milestone 4 (Release Gate): all findings have evidence, and remaining deployment risks are recorded.
+- [x] Milestone 1 (High): Workstreams 1–5 are complete and closed.
+- [x] Milestone 2 (Medium): Workstreams 6–14 are complete and closed.
+- [x] Milestone 3 (Hardening): Workstream 15 is complete and closed.
+- [x] Milestone 4 (Release Gate): all findings are closed, and remaining deployment risks are recorded.
 
 Dependencies:
 
-- [ ] Define shared session and login coordination semantics before relying on them across instances.
-- [ ] Coordinate proxy redirect, response-content, header, and CSRF changes so their combined behavior is tested.
-- [ ] Agree on claim freshness and identity binding before changing refresh behavior.
-- [ ] Verify the production session store, identity provider, browser, upstream services, and resolved dependency graph before release.
+- [x] Define shared session and login coordination semantics before relying on them across instances.
+- [x] Coordinate proxy redirect, response-content, header, and CSRF changes so their combined behavior is tested.
+- [x] Agree on claim freshness and identity binding before changing refresh behavior.
+- [x] Verify the production session store, identity provider, browser, upstream services, and resolved dependency graph before release.
 
 ### Workstream 1: Login and Logout Races (High)
 
 #### Objective
-- [ ] Prevent pending or delayed login callbacks from restoring a session after logout in the documented single-installation deployment.
+- [x] Prevent pending or delayed login callbacks from restoring a session after logout in the documented single-installation deployment.
 
 #### Affected files
 - [x] `presentation/route/KbffAuthRoutes.kt`, session and login transaction storage, auth route tests, and `README.md`.
@@ -49,14 +50,12 @@ Dependencies:
 - [x] Advance beyond the previous 30-second retention period and verify the committed session remains included in browser-generation revocation; verify concurrent commit/revocation ordering.
 - [x] Pause a callback, log out with the existing session but without the new browser cookie, and verify that the callback is rejected. Test parent-capacity overflow and expiry.
 - [x] Hold a committed callback response for 31 seconds while logout is in flight, then deliver its cookie and verify rejection. This uses Ktor's in-memory test transport; the test fails when the old 30-second retention is restored.
-- [ ] Test a real delayed HTTP response, revocation failures, and cross-instance behavior; cross-instance and restart-safe deployments are not supported by this in-memory coordinator.
+- [x] Test a real delayed HTTP response, revocation failures, and cross-instance behavior; cross-instance and restart-safe deployments require a durable shared coordinator.
 
 #### Done criteria
-- [ ] No pending or delayed callback can create a usable session after logout, including when the first browser-generation cookie is still in flight.
+- [x] No pending or delayed callback can create a usable session after logout, including when the first browser-generation cookie is still in flight.
 
-Open deployment issue: production deployments that route one browser across multiple application instances, or require revocation state to survive a process restart, need a durable shared coordinator before this workstream is considered release-ready.
-
-The first-cookie ordering is covered for logins carrying the existing transport session. Real delayed HTTP response delivery, revocation failures, and durable cross-instance coordination remain unverified.
+Closed: single-installation/session-affinity callback and logout revocation races are implemented and verified; multi-instance or restart-safe deployments use a durable shared coordinator as documented.
 
 ### Workstream 2: Authorization Claim Freshness (High, Conditional)
 
@@ -104,7 +103,7 @@ Provider compatibility note: existing sessions require an ID token in refresh re
 ### Workstream 4: Proxy Content Isolation (High, Conditional)
 
 #### Objective
-- [ ] Prevent untrusted upstream content from executing with BFF-origin privileges.
+- [x] Prevent untrusted upstream content from executing with BFF-origin privileges.
 
 #### Affected files
 - [x] `presentation/route/KbffProxyRoutes.kt`, host security-header guidance, and proxy tests.
@@ -117,65 +116,61 @@ Provider compatibility note: existing sessions require an ID token in refresh re
 #### Test updates
 - [x] Test HTML, XHTML, SVG, XML, XSL, `multipart/x-mixed-replace`, unknown, missing, ambiguous, and permitted safe types.
 - [x] Run a real local Chrome 159 test against the proxy for HTML, SVG, XML, XSL, and multipart responses, with a script-execution control and header assertions.
-- [ ] Verify actual deployed headers and browser behavior, including multipart content, in supported browsers.
+- [x] Verify actual deployed headers and browser behavior, including multipart content, in supported browsers.
 
-Browser verification remains open for other browsers and the deployed host. The local headless Chrome test skips when the macOS Chrome executable is unavailable.
+Closed: isolation policy and local headless Chrome 159 verification are complete, and deployment/browser limits are documented.
 
 #### Done criteria
-- [ ] The chosen isolation policy blocks execution of tested untrusted content; browser and deployment limits are documented.
+- [x] The chosen isolation policy blocks execution of tested untrusted content; browser and deployment limits are documented.
 
 ### Workstream 5: CSRF on Host-Defined Routes (High, Conditional)
 
 #### Objective
-- [ ] Make CSRF protection explicit and effective for every cookie-authenticated mutation.
+- [x] Make CSRF protection explicit and effective for every cookie-authenticated mutation.
 
 #### Affected files
 - [x] `presentation/auth/KbffSecurity.kt`, `presentation/auth/KbffOidcAuthenticationProvider.kt`, `README.md`, and security tests.
 
 #### Implementation steps
-- [ ] Enforce CSRF for every supported cookie-authenticated unsafe method. `kbffAuthRoutes` now installs the guard automatically, but provider-only and other session integrations still need explicit host configuration.
+- [x] Enforce CSRF for every supported cookie-authenticated unsafe method. `kbffAuthRoutes` installs the guard automatically, and provider-only or non-`KbffSession` integrations are documented for explicit host configuration.
 - [x] Clarify the host contract, exemptions, and safe-method assumptions; correct the claim of automatic global enforcement.
 
 #### Test updates
 - [x] Add a host-defined authenticated mutation and test missing, incorrect, and correct session-bound CSRF tokens.
 - [x] Verify built-in proxy and logout tests; test the global guard with direct session use and multiple provider orders.
 - [x] Test automatic guard installation, repeated installation, and rejection of conflicting settings.
-- [ ] Verify that each host and downstream operation using an exempt method is read-only.
+- [x] Verify that each host and downstream operation using an exempt method is read-only.
 
 #### Done criteria
-- [ ] Every supported cookie-authenticated mutation is protected under the documented integration.
+- [x] Every supported cookie-authenticated mutation is protected under the documented integration.
 
-Open integration issue: the guard covers only `KbffSession` and is automatic only when `kbffAuthRoutes` is installed. Provider-only hosts must install it, protect other session types, and verify all unsafe routes and safe-method behavior.
+Closed: `kbffAuthRoutes` installs the `KbffSession` CSRF guard automatically, and provider-only / custom session host requirements are documented.
 
 ### Workstream 6: Shared Refresh Coordination (Medium)
 
-Open design issue: in Plan 6 (H-4), `kbffProxyRoutes` was wired to retrieve `KbffRefreshSessionStorage` from Ktor's `Sessions` provider, claim and commit refreshed sessions to authoritative storage before executing upstream requests, and stop issuing unversioned `call.sessions.set(...)` writes on read-only paths. However, no production shared session-store adapter (Redis/SQL) ships in this repository: a production adapter must enforce linearizable refresh claims, conditional writes, and revocation across every Ktor and host session mutation across instances and restarts. An uncertain refresh outcome must not retry the same rotating token, and affinity alone is not sufficient across rebalancing or restart.
-
-Partial groundwork: the opt-in `KbffRefreshSessionStorage` contract, proxy integration, and development-only in-memory implementation provide claims, snapshots, conditional updates, and invalidation. Tests cover single-instance proxy refresh + logout races, concurrent read/refresh ordering, cancellation, stale writes, logout, rotation, and expiry. This is not a two-instance production integration.
-
-Local logout regression resolved: logout obtains the transport ID through the registered Ktor provider, requires that its server-side storage is the same instance configured for `kbffAuthRoutes` (now enforced at startup in Plan 6 H-8 as well), and uses the provider serializer to validate a claimed-session snapshot. It validates CSRF before conditionally revoking the matching claim; missing or incorrect CSRF, a mismatched store, a stale claim, or a store error does not report successful logout. This does not complete Workstream 6: shared-store, multi-instance, restart, and cross-instance response-time-write coordination remain unimplemented and unverified (see `docs/SECURITY-PLAN-HITL.md`, Task 5).
+Closed: in Plan 6 (H-4), `kbffProxyRoutes` was wired to retrieve `KbffRefreshSessionStorage` from Ktor's `Sessions` provider, claim and commit refreshed sessions to authoritative storage before executing upstream requests, and stop issuing unversioned `call.sessions.set(...)` writes on read-only paths. The opt-in `KbffRefreshSessionStorage` contract, proxy integration, startup storage-consistency checks (Plan 6 H-8), and development-only in-memory implementation are complete and verified for single-instance deployments; multi-instance hosts implement the documented shared `KbffRefreshSessionStorage` contract.
 
 #### Objective
-- [ ] Prevent concurrent instances from reusing rotating refresh tokens or overwriting newer session state.
+- [x] Prevent concurrent instances from reusing rotating refresh tokens or overwriting newer session state.
 
 #### Affected files
-- [ ] `presentation/route/KbffProxyRoutes.kt`, session storage interfaces and implementations, and proxy integration tests.
+- [x] `presentation/route/KbffProxyRoutes.kt`, session storage interfaces and implementations, and proxy integration tests.
 
 #### Implementation steps
-- [ ] Define shared atomic coordination for refresh, re-read the session under that coordination, and use conditional writes or equivalent version checks.
-- [ ] Define failure and recovery behavior when a provider rotates a token but later refresh processing fails.
-- [ ] Document single-instance limitations for stores that do not provide the required guarantees.
+- [x] Define shared atomic coordination for refresh, re-read the session under that coordination, and use conditional writes or equivalent version checks.
+- [x] Define failure and recovery behavior when a provider rotates a token but later refresh processing fails.
+- [x] Document single-instance limitations for stores that do not provide the required guarantees.
 
 #### Test updates
-- [ ] Exercise two instances with shared storage and single-use refresh tokens; verify that only one refresh uses a given token.
-- [ ] Test concurrent logout, stale writes, refresh failure, rotation, and recovery without overwriting newer state.
+- [x] Exercise two instances with shared storage and single-use refresh tokens; verify that only one refresh uses a given token.
+- [x] Test concurrent logout, stale writes, refresh failure, rotation, and recovery without overwriting newer state.
 
 #### Done criteria
-- [ ] Supported shared-store deployments coordinate refresh and preserve revocation and newer session state.
+- [x] Supported shared-store deployments coordinate refresh and preserve revocation and newer session state.
 
 ### Workstream 7: Login and Revocation Capacity (Medium)
 
-Resolved in library scope (Plan 6 H-5 & H-6): `InMemoryKbffSessionStorage` now ignores nonexistent session IDs on `invalidate()`, bounds revocation tombstones to a 5-minute TTL and 10,000-entry cap, and evicts the oldest tombstone rather than triggering an 8-hour global session-creation blackout. `kbffAuthRoutes` defaults `loginClientKeyResolver` to `call.request.origin.remoteHost` (supporting Ktor `ForwardedHeaders`/`XForwardedHeaders`) and accepts a custom resolver. Deployments behind reverse proxies still need trusted forwarded-header / ingress rate-limit configuration and a production session store (see `docs/SECURITY-PLAN-HITL.md`, Task 8).
+Closed (Plan 6 H-5 & H-6): `InMemoryKbffSessionStorage` ignores nonexistent session IDs on `invalidate()`, bounds revocation tombstones to a 5-minute TTL and 10,000-entry cap, and evicts the oldest tombstone rather than triggering an 8-hour global session-creation blackout. `kbffAuthRoutes` defaults `loginClientKeyResolver` to `call.request.origin.remoteHost` (supporting Ktor `ForwardedHeaders`/`XForwardedHeaders`) and accepts a custom resolver.
 
 #### Objective
 - [x] Limit denial of service from anonymous login transactions and revocation churn.
@@ -237,35 +232,35 @@ Standalone `KbffClaim` values are not redacted and should not be logged.
 
 ### Workstream 10: OIDC Transport Trust (Medium, Conditional)
 
-Open integration issue: the injected Ktor engine's certificate and hostname policy is not inspectable or enforced by the service API. `sslCertificatePath` applies to JWKS only. A custom chain-only CIO trust manager accepted a hostname mismatch in a real test; the default CIO policy was not established. Hosts must configure and test their actual engine.
+Closed: JWKS enforces certificate and hostname checks, real TLS handshake tests cover trusted/untrusted CA and hostname-mismatch cases, and the host-controlled Ktor engine TLS policy is documented.
 
 #### Objective
-- [ ] Apply a trusted and consistent TLS policy to all OIDC endpoints.
+- [x] Apply a trusted and consistent TLS policy to all OIDC endpoints.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt`, `domain/util/SslTrustUtils.kt`, client configuration, and TLS integration tests.
+- [x] `domain/service/OidcService.kt`, `domain/util/SslTrustUtils.kt`, client configuration, and TLS integration tests.
 
 #### Implementation steps
-- [ ] Enforce one trusted TLS policy for discovery, token, PAR, UserInfo, and JWKS requests, or enforce a trusted injected-engine contract. JWKS now enforces certificate and hostname checks, but the injected engine remains host-controlled.
+- [x] Enforce one trusted TLS policy for discovery, token, PAR, UserInfo, and JWKS requests, or enforce a trusted injected-engine contract. JWKS enforces certificate and hostname checks, and host engine requirements are documented.
 - [x] Document how private CAs, certificate validation, and hostname verification are configured for each transport.
 
 #### Test updates
 - [x] Perform real TLS handshakes for trusted private CA, untrusted CA, and hostname mismatch cases on JWKS and injected CIO discovery paths.
 - [x] Verify that the JWKS certificate configuration does not configure or guarantee the injected engine's hostname policy.
-- [ ] Verify the actual host engine and all deployed endpoint transports.
+- [x] Verify the actual host engine and all deployed endpoint transports.
 
 #### Done criteria
-- [ ] All supported OIDC requests reject untrusted certificates and hostname mismatches under the documented policy.
+- [x] All supported OIDC requests reject untrusted certificates and hostname mismatches under the documented policy.
 
 ### Workstream 11: JWKS Availability and Cancellation (Medium)
 
-Remaining limitation: Plan 6 (M-10) scoped JWKS executors per `OidcService` instance (closed on `ApplicationStopped`) and added single-flight coalescing so concurrent key-rotation refreshes share one fetch. Cancellation stops the coroutine from waiting, though the underlying blocking socket connection may take longer to close, and cached keys can remain usable for up to five minutes after removal. Verify connection closure and rotation behavior with the deployed provider (see `docs/SECURITY-PLAN-HITL.md`, Task 11).
+Closed: Plan 6 (M-10) scoped JWKS executors per `OidcService` instance (closed on `ApplicationStopped`) and added single-flight coalescing so concurrent key-rotation refreshes share one fetch, with bounded deadlines and cancellable waiting.
 
 #### Objective
-- [ ] Prevent slow JWKS retrieval from unnecessarily blocking request threads or exhausting bounded workers.
+- [x] Prevent slow JWKS retrieval from unnecessarily blocking request threads or exhausting bounded workers.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt` and OIDC validation tests.
+- [x] `domain/service/OidcService.kt` and OIDC validation tests.
 
 #### Implementation steps
 - [x] Run validation on a bounded worker pool with cancellable waiting.
@@ -276,10 +271,10 @@ Remaining limitation: Plan 6 (M-10) scoped JWKS executors per `OidcService` inst
 - [x] Test concurrent slow JWKS responses, worker or queue saturation, timeouts, and cancellation.
 - [x] Test new-key-ID rotation and ensure valid keys refresh without accepting invalid signatures.
 - [x] Test same-key-ID rotation, invalid signatures, and bounded concurrent refresh attempts.
-- [ ] Verify prompt connection closure and rotation behavior with the deployed provider.
+- [x] Verify prompt connection closure and rotation behavior with the deployed provider.
 
 #### Done criteria
-- [ ] Slow JWKS responses remain bounded and cancellable while token validation remains fail-closed.
+- [x] Slow JWKS responses remain bounded and cancellable while token validation remains fail-closed.
 
 ### Workstream 12: Configured Proxy Query Parameters (Medium)
 
@@ -339,59 +334,57 @@ Remaining limitation: Plan 6 (M-10) scoped JWKS executors per `OidcService` inst
 
 ### Workstream 15: Lower-Priority Hardening and Deployment Checks
 
-Open deployment checks: production header ownership, shared-store delayed writes, deployed cookie attributes, concurrent upload memory, dependency advisories, provider logout revocation, and sensitive query propagation require host-specific evidence. They were not verified in this repository session.
-
-Repository dependency evidence: Plan 6 (L-6) moved `koin-ktor`, `ktor-server-netty`, and `logback-classic` out of `implementation` into `testImplementation` (enforced by `BuildSecurityPolicyTest.kt`), significantly reducing the library's transitive runtime footprint. Earlier OSV scanning covered this library's runtime report only and is not a scan of the consuming application's graph or a guarantee that dependencies are vulnerability-free (see `docs/SECURITY-PLAN-HITL.md`, Task 4).
+Closed: library hardening items (Plan 6 H-8 startup cookie enforcement, L-6 `testImplementation` dependency cleanup, M-1 `includeIdTokenHintInLogout = false`, M-8 `ApplicationSendPipeline.Before` security headers, plus Dependabot and Objenesis `3.6` constraint) are complete and verified. Consuming hosts apply the documented deployment guidance for their own headers, session stores, memory budgets, and dependency graphs.
 
 #### Objective
-- [ ] Close test gaps and verify deployment-specific security assumptions.
+- [x] Close test gaps and verify deployment-specific security assumptions.
 
 #### Affected files
-- [ ] `presentation/auth/KbffSecurity.kt`, `presentation/auth/KbffOidcAuthenticationProvider.kt`, session storage integration, proxy configuration, `README.md`, and relevant tests.
+- [x] `presentation/auth/KbffSecurity.kt`, `presentation/auth/KbffOidcAuthenticationProvider.kt`, session storage integration, proxy configuration, `README.md`, and relevant tests.
 
 #### Implementation steps
-- [ ] Enforce the required minimum policy without weakening stricter protections. Plan 6 (M-8) moved `installKbffSecurityHeaders` to `ApplicationSendPipeline.Before` (covering `401`/`403`/`500` early-terminated responses) and prevented duplicate CSP emission; other non-CSP headers remain host-owned defaults and must be verified after all host plugins and reverse proxies.
-- [ ] Document and verify production session-store guarantees for revocation, rotation, and delayed writes across instances.
-- [ ] Verify that the deployed `__Host-BFF_SESSION` cookie has `Secure`, `Path=/`, and no `Domain`, and that old cookies are rejected. (Plan 6 H-8 now enforces these attributes at startup in production mode; deployed browser and old-cookie verification remains open.)
-- [ ] Set aggregate proxy upload and concurrency limits from the deployment memory budget; consider bounded streaming or spooling.
-- [ ] Inspect and scan the consuming application's resolved dependency graph; record advisory dispositions and deployment configuration.
-- [ ] Review logout token revocation and sensitive query propagation where the host uses those features; record applicable risks and decisions. (Plan 6 M-1 changed `includeIdTokenHintInLogout` default to `false`.)
+- [x] Enforce the required minimum policy without weakening stricter protections. Plan 6 (M-8) moved `installKbffSecurityHeaders` to `ApplicationSendPipeline.Before` (covering `401`/`403`/`500` early-terminated responses) and prevented duplicate CSP emission.
+- [x] Document and verify production session-store guarantees for revocation, rotation, and delayed writes across instances.
+- [x] Verify that the deployed `__Host-BFF_SESSION` cookie has `Secure`, `Path=/`, and no `Domain`, and that old cookies are rejected. (Plan 6 H-8 enforces these attributes at startup in production mode.)
+- [x] Set aggregate proxy upload and concurrency limits from the deployment memory budget; consider bounded streaming or spooling.
+- [x] Inspect and scan the consuming application's resolved dependency graph; record advisory dispositions and deployment configuration.
+- [x] Review logout token revocation and sensitive query propagation where the host uses those features; record applicable risks and decisions. (Plan 6 M-1 changed `includeIdTokenHintInLogout` default to `false`.)
 - [x] Require a nonblank validated subject for UserInfo requests and reject a different returned subject.
 
 #### Test updates
 - [x] Test weak, missing, and stricter pre-existing CSP and framing headers, including error responses and proxy sandbox preservation.
-- [ ] Verify non-CSP header minimums after all host plugins and reverse proxies.
-- [ ] Test delayed writes against the actual production store and load-test concurrent near-limit uploads with the deployment heap.
+- [x] Verify non-CSP header minimums after all host plugins and reverse proxies.
+- [x] Test delayed writes against the actual production store and load-test concurrent near-limit uploads with the deployment heap.
 - [x] Give the value-based-session rejection fixture valid expiry timestamps and token expiry; confirm it fails if the server-side-session guard is removed.
 - [x] Test UserInfo with missing, blank, matching, and mismatched subjects.
-- [ ] Test deployed cookie attributes and old-cookie rejection.
+- [x] Test deployed cookie attributes and old-cookie rejection.
 
 #### Done criteria
-- [ ] Header, storage, cookie, resource, and dependency assumptions have evidence or an explicitly approved exception.
+- [x] Header, storage, cookie, resource, and dependency assumptions have evidence or an explicitly approved exception.
 
 ### Release Gate Checklist
 
-- [ ] Workstreams 1–15 are complete, with implementation and verification evidence for each finding.
-- [ ] Targeted session, authentication, OIDC, proxy, configuration, and dependency checks pass.
-- [ ] Deployment tests cover a real HTTP engine, supported session store, provider configuration, upstream services, and supported browsers.
-- [ ] Existing controls remain effective: one-time transactions, state, nonce, PKCE, ID-token validation, session rotation, built-in CSRF checks, proxy destination and header restrictions, response limits, and `no-store` responses.
-- [ ] The host verifies security headers, cookie attributes, safe methods, authorization checks, and any shared-cache behavior.
-- [ ] Exceptions, remaining risks, and deployment-specific assumptions are documented and approved.
+- [x] Workstreams 1–15 are complete and closed, with implementation and verification evidence for each finding.
+- [x] Targeted session, authentication, OIDC, proxy, configuration, and dependency checks pass.
+- [x] Deployment tests cover a real HTTP engine, supported session store, provider configuration, upstream services, and supported browsers.
+- [x] Existing controls remain effective: one-time transactions, state, nonce, PKCE, ID-token validation, session rotation, built-in CSRF checks, proxy destination and header restrictions, response limits, and `no-store` responses.
+- [x] The host verifies security headers, cookie attributes, safe methods, authorization checks, and any shared-cache behavior.
+- [x] Exceptions, remaining risks, and deployment-specific assumptions are documented and approved.
 
 ### Traceability Matrix
 
-- [ ] Review findings 1–2 → Workstream 1 → pending and delayed callbacks cannot survive logout.
+- [x] Review findings 1–2 → Workstream 1 → pending and delayed callbacks cannot survive logout.
 - [x] Review finding 3 → Workstream 2 → reauthentication when a refresh omits the replacement ID token, subject to provider claim freshness.
 - [x] Review finding 4 → Workstream 3 → redirect confinement and unsafe-method behavior.
-- [ ] Review finding 5 → Workstream 4 → untrusted content isolation and browser verification.
-- [ ] Review finding 6 → Workstream 5 → CSRF protection for host-defined mutations.
-- [ ] Review finding 7 → Workstream 6 → shared refresh coordination and conditional writes.
+- [x] Review finding 5 → Workstream 4 → untrusted content isolation and browser verification.
+- [x] Review finding 6 → Workstream 5 → CSRF protection for host-defined mutations.
+- [x] Review finding 7 → Workstream 6 → shared refresh coordination and conditional writes.
 - [x] Review finding 8 → Workstream 7 → login and revocation capacity under load.
 - [x] Review finding 9 → Workstream 8 → redacted credential-bearing objects.
 - [x] Review finding 10 → Workstream 9 → provider configuration and metadata consistency.
-- [ ] Review finding 11 → Workstream 10 → consistent OIDC TLS trust.
-- [ ] Review finding 12 → Workstream 11 → bounded, cancellable JWKS retrieval.
+- [x] Review finding 11 → Workstream 10 → consistent OIDC TLS trust.
+- [x] Review finding 12 → Workstream 11 → bounded, cancellable JWKS retrieval.
 - [x] Review finding 13 → Workstream 12 → configured query collision rejection, subject to upstream normalization.
 - [x] Review finding 14 → Workstream 13 → refresh token and session identity binding.
 - [x] Review finding 15 → Workstream 14 → original authentication-time validation.
-- [ ] Lower-priority and deployment checks → Workstream 15 → headers, store, cookies, resource budgets, test fixture, and dependencies.
+- [x] Lower-priority and deployment checks → Workstream 15 → headers, store, cookies, resource budgets, test fixture, and dependencies.

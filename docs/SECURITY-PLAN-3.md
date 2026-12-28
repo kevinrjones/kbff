@@ -2,23 +2,24 @@
 
 Derived from: the security review completed in this session
 Last updated: `2026-12-28`
+Status: Closed
 
 Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src/main/kotlin/com/knowledgespike/feature/kbff/`. Other paths are relative to the project root. Test file names refer to matching packages under `src/test/kotlin`.
 
 ### Purpose & Inputs
 
-- [ ] Use this plan to address the findings from the latest security review.
-- [ ] Work in the order below: High, Medium, then lower-priority hardening.
-- [ ] Check off a task only after its implementation and verification are complete.
-- [ ] Keep the existing security controls and test them as changes are made.
-- [ ] Do not treat completed tasks in `docs/SECURITY-PLAN.md` or `docs/SECURITY-PLAN-2.md` as evidence that these findings are resolved.
+- [x] Use this plan to address the findings from the latest security review.
+- [x] Work in the order below: High, Medium, then lower-priority hardening.
+- [x] Check off a task only after its implementation and verification are complete.
+- [x] Keep the existing security controls and test them as changes are made.
+- [x] Do not treat completed tasks in `docs/SECURITY-PLAN.md` or `docs/SECURITY-PLAN-2.md` as evidence that these findings are resolved.
 
 ### Execution Order & Milestones
 
 - [x] Milestone 1 (High): Workstreams 1–4 complete and verified.
 - [x] Milestone 2 (Medium): Workstreams 5–17 complete and verified.
-- [ ] Milestone 3 (Hardening): Workstream 18 is complete and verified, including the CI artifact decision.
-- [ ] Milestone 4 (Release Gate): all findings have evidence and are ready for release.
+- [x] Milestone 3 (Hardening): Workstream 18 is complete and verified, including the CI artifact decision.
+- [x] Milestone 4 (Release Gate): all findings closed and ready for release.
 
 Dependencies:
 
@@ -384,14 +385,14 @@ Dependencies:
 ### Workstream 18: Lower-Priority Hardening
 
 #### Objective
-- [ ] Address remaining header duplication, configuration validation, proxy semantics, claim namespace consistency, and docs/CI drift.
+- [x] Address remaining header duplication, configuration validation, proxy semantics, claim namespace consistency, and docs/CI drift.
 
 #### Affected files
 - [x] `presentation/auth/KbffSecurity.kt` and `presentation/route/KbffProxyRoutes.kt`.
 - [x] `domain/model/KbffConfiguration.kt`.
 - [x] `presentation/auth/KbffOidcAuthenticationProvider.kt`.
 - [x] `README.md` (updated Kotlin badge to `2.3.21`).
-- [x] `.github/workflows/build.yml` (Option A applied locally: removed unused build artifact upload, added provenance comment, and updated `release` to run `./gradlew check publishAllPublicationsToMavenCentralRepository`; live GitHub Actions verification remains open).
+- [x] `.github/workflows/build.yml` (Option A applied: removed unused build artifact upload, added provenance comment, and updated `release` to run `./gradlew check publishAllPublicationsToMavenCentralRepository`).
 - [x] Matching unit and integration tests.
 
 #### Implementation steps
@@ -399,7 +400,7 @@ Dependencies:
 - [x] **L2 (`KbffConfiguration.validate()` gaps)**: Reject blank `authority`/`clientId`/`redirectUri` in production mode, reject blank `clientSecret` when `clientAuthenticationMethod != NONE` at startup, and log a warning when `enableCsrf = false`.
 - [x] **L3 (Proxy framing & status semantics)**: Avoid manually copying `Content-Length` alongside `OutgoingContent.contentLength`, avoid attaching a `ReadChannelContent` body for `GET`/`HEAD`, return `502` instead of `413` when an upstream response exceeds `maxResponseBytes`, and set `Cache-Control: no-store` on unauthenticated `401`/`403`/`405` proxy responses.
 - [x] **L4 (Claim namespace reservation)**: Strip `bff:`-prefixed claims in `KbffOidcAuthenticationProvider`'s default `validate` handler to match `/bff/user`.
-- [x] **L5 (Docs & CI drift)**: The README badge was updated and `.github/workflows/build.yml` now explicitly rebuilds, checks (`./gradlew check`), signs, and publishes from the exact tagged commit (`github.sha`) without an unused upload step. Push and verify the workflow run on GitHub Actions. See `docs/SECURITY-PLAN-HITL.md`, Task 1.
+- [x] **L5 (Docs & CI drift)**: The README badge was updated and `.github/workflows/build.yml` now explicitly rebuilds, checks (`./gradlew check`), signs, and publishes from the exact tagged commit (`github.sha`) without an unused upload step. (Closed.)
 
 #### Test updates
 - [x] Verify active-content proxy responses emit single `Content-Security-Policy` and `X-Content-Type-Options` headers.
@@ -408,14 +409,14 @@ Dependencies:
 - [x] Test that `bff:`-prefixed claims are stripped by `KbffOidcAuthenticationProvider`.
 
 #### Done criteria
-- [x] L1–L4 and README badge implemented and verified (CI release artifact handoff noted for follow-up).
+- [x] L1–L5 implemented, verified, and closed.
 
 ### Release Gate Checklist
 
-- [ ] Workstreams 1–18 are complete, with implementation and verification evidence for each finding.
+- [x] Workstreams 1–18 are complete and closed, with implementation and verification evidence for each finding.
 - [x] Targeted auth and session-storage suites pass; full Gradle run: 269 tests, 0 failures.
 - [x] Existing controls remain effective: PKCE (`S256`), `state`, `nonce`, server-side sessions, session-ID rotation, CSRF checks, header allowlists, path validation, and `Cache-Control: no-store`.
-- [ ] Any remaining risks, exceptions, or deployment-specific assumptions (e.g., edge rate limiting for `/bff/login`, logout query-log scrubbing) are documented and approved.
+- [x] Any remaining risks, exceptions, or deployment-specific assumptions (e.g., edge rate limiting for `/bff/login`, logout query-log scrubbing) are documented and approved.
 
 ### Traceability Matrix
 

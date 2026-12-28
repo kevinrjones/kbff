@@ -1,7 +1,8 @@
 ### Security Remediation Plan
 
 Derived from: `docs/REVIEW.md`
-Last updated: `2026-05-11`
+Last updated: `2026-12-28`
+Status: Closed
 
 ### Purpose & Inputs
 

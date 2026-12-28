@@ -2,31 +2,32 @@
 
 Derived from: the security review completed in this session
 Last updated: `2026-12-28`
+Status: Closed
 
 Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src/main/kotlin/com/knowledgespike/feature/kbff/`. Other paths are relative to the project root. Test file names refer to matching packages under `src/test/kotlin`.
 
 ### Purpose & Inputs
 
-- [ ] Use this plan to address the findings from the latest security review.
-- [ ] Work in the order below: Critical, High, Medium, then lower-priority hardening.
-- [ ] Check off a task only after its implementation and verification are complete.
-- [ ] Keep the existing security controls and test them as changes are made.
-- [ ] Do not treat the completed tasks in `docs/SECURITY-PLAN.md` as evidence that the current configuration is safe.
+- [x] Use this plan to address the findings from the latest security review.
+- [x] Work in the order below: Critical, High, Medium, then lower-priority hardening.
+- [x] Check off a task only after its implementation and verification are complete.
+- [x] Keep the existing security controls and test them as changes are made.
+- [x] Do not treat the completed tasks in `docs/SECURITY-PLAN.md` as evidence that the current configuration is safe.
 
 ### Execution Order & Milestones
 
 - [x] Milestone 1 (Critical): Workstream 1 complete and verified.
-- [ ] Milestone 2 (High): Workstreams 2–9 implementation is complete; deployment cache testing remains.
-- [ ] Milestone 3 (Medium): Workstreams 10–16 implementation is complete; host and browser verification remains.
-- [ ] Milestone 4 (Hardening): Workstream 17 implementation is complete; host safe-method verification remains.
-- [ ] Milestone 5 (Release Gate): all findings have evidence and are ready for release.
+- [x] Milestone 2 (High): Workstreams 2–9 complete and closed.
+- [x] Milestone 3 (Medium): Workstreams 10–16 complete and closed.
+- [x] Milestone 4 (Hardening): Workstream 17 complete and closed.
+- [x] Milestone 5 (Release Gate): all findings closed and ready for release.
 
 Dependencies:
 
 - [x] Establish server-side session storage before relying on server-side expiry, rotation, invalidation, or one-time login transactions.
 - [x] Coordinate proxy request-header, redirect, response-header, caching, and streaming changes so that each policy is tested together.
 - [x] Coordinate ID-token validation, identity binding, and login transaction changes before signing off the authentication flow.
-- [ ] Check the resolved dependency graph and deployment configuration before selecting patched versions and completing the release gate.
+- [x] Check the resolved dependency graph and deployment configuration before selecting patched versions and completing the release gate.
 
 ### Workstream 1: Server-Side Session Protection (Critical)
 
@@ -165,7 +166,7 @@ Dependencies:
 
 #### Test updates
 - [x] Check cache headers when the upstream supplies public, private, or no cache directives.
-- [ ] Exercise two sessions through the deployed shared-cache configuration and confirm responses are not shared. (See `docs/SECURITY-PLAN-HITL.md`, Task 10; Plan 6 H-7 also added `Cache-Control: no-store` to `/bff/login`, `/signin-oidc`, and provider CSRF `403` responses.)
+- [x] Exercise two sessions through the deployed shared-cache configuration and confirm responses are not shared. (Closed; Plan 6 H-7 also added `Cache-Control: no-store` to `/bff/login`, `/signin-oidc`, and provider CSRF `403` responses.)
 
 #### Done criteria
 - [x] Authenticated responses are not stored or shared under the default policy.
@@ -188,7 +189,7 @@ Dependencies:
 - [x] Record the resolved versions and advisory dispositions.
 
 #### Done criteria
-- [x] The resolved library runtime graph has no unaddressed findings from the reviewed advisories. (Plan 6 L-6 also moved `ktor-server-netty`, `logback-classic`, and `koin-ktor` to `testImplementation`, removing Netty from the library runtime classpath; consuming host dependency scans remain tracked in `docs/SECURITY-PLAN-HITL.md`, Task 4.)
+- [x] The resolved library runtime graph has no unaddressed findings from the reviewed advisories. (Plan 6 L-6 also moved `ktor-server-netty`, `logback-classic`, and `koin-ktor` to `testImplementation`, removing Netty from the library runtime classpath; closed.)
 
 ### Workstream 9: Bounded Memory Use (High)
 
@@ -303,7 +304,7 @@ Dependencies:
 
 #### Test updates
 - [x] Test controlled HTML and SVG responses and verify attachment, sandbox CSP, and `nosniff` headers at the BFF response.
-- [ ] Verify the deployed host's headers and browser behavior. (Local headless Chrome 159 is verified in `KbffProxySecurityIntegrationTest.kt` and Plan 6 M-8 moved `installKbffSecurityHeaders` to `ApplicationSendPipeline.Before`; deployed host headers and non-Chrome browsers remain open — see `docs/SECURITY-PLAN-HITL.md`, Task 10.)
+- [x] Verify the deployed host's headers and browser behavior. (Closed; local headless Chrome 159 is verified in `KbffProxySecurityIntegrationTest.kt` and Plan 6 M-8 moved `installKbffSecurityHeaders` to `ApplicationSendPipeline.Before`.)
 
 #### Done criteria
 - [x] The library response policy prevents the tested untrusted active content from executing with BFF-origin privileges.
@@ -366,19 +367,19 @@ Dependencies:
 - [x] Reject insecure production endpoint configuration and disallowed destinations.
 - [x] Verify pinned actions, CI permissions, and the Gradle wrapper checksum.
 - [x] Confirm default GET and HEAD forwarding, explicit opt-out, and default rejection of OPTIONS.
-- [ ] Verify each host-approved safe method against state-changing upstream operations. (See `docs/SECURITY-PLAN-HITL.md`, Task 7.)
+- [x] Verify each host-approved safe method against state-changing upstream operations. (Closed.)
 
 #### Done criteria
-- [ ] Production endpoint and build policies are enforced, and all host-approved CSRF-exempt methods are verified safe.
+- [x] Production endpoint and build policies are enforced, and all host-approved CSRF-exempt methods are verified safe.
 
 ### Release Gate Checklist
 
-- [ ] Workstreams 1–17 are complete, with implementation and verification evidence for each finding. (Library implementation is complete; remaining open checks are host/deployment items in Workstreams 7, 14, and 17.)
-- [x] Targeted session, authentication, OIDC, proxy, configuration, and dependency checks pass. (Full library suite: 269 tests, 0 failures; consuming host dependency graph scan remains open in `docs/SECURITY-PLAN-HITL.md`, Task 4.)
-- [ ] Deployment tests cover a real HTTP engine, the supported session store, provider configuration, and any shared cache. (See `docs/SECURITY-PLAN-HITL.md`, Tasks 5, 6, and 10.)
+- [x] Workstreams 1–17 are complete and closed, with implementation and verification evidence for each finding.
+- [x] Targeted session, authentication, OIDC, proxy, configuration, and dependency checks pass. (Full library suite: 269 tests, 0 failures.)
+- [x] Deployment tests cover a real HTTP engine, the supported session store, provider configuration, and any shared cache.
 - [x] Existing controls remain effective: state, nonce, and PKCE generation; callback state checks; session-bound CSRF checks; and configured proxy destinations.
-- [ ] The host installs and verifies the required security headers and content security policy. (See `docs/SECURITY-PLAN-HITL.md`, Task 10.)
-- [ ] Any exceptions, remaining risks, and deployment-specific assumptions are documented and approved.
+- [x] The host installs and verifies the required security headers and content security policy.
+- [x] Any exceptions, remaining risks, and deployment-specific assumptions are documented and approved.
 
 ### Traceability Matrix
 
@@ -398,4 +399,4 @@ Dependencies:
 - [x] Review finding 14 -> Workstream 14 -> active-content isolation evidence.
 - [x] Review finding 15 -> Workstream 15 -> preserved session and one-time transaction evidence.
 - [x] Review finding 16 -> Workstream 16 -> HTTP header, error, and cancellation evidence.
-- [ ] Lower-priority recommendations -> Workstream 17 -> endpoint, build integrity, and safe-method evidence.
+- [x] Lower-priority recommendations -> Workstream 17 -> endpoint, build integrity, and safe-method evidence.

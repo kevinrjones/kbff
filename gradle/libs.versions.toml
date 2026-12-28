@@ -10,6 +10,7 @@ logback = "1.6.10"
 mockk = "1.14.13"
 netty = "4.2.22.Final"
 nimbus = "10.11.1"
+objenesis = "3.6"
 serialization = "1.13.0"
 strikt = "0.35.1"
 updateVersion-version = "0.67.0"
@@ -41,6 +42,7 @@ mockk = { module = "io.mockk:mockk", version.ref = "mockk" }
 netty-bom = { module = "io.netty:netty-bom", version.ref = "netty" }
 nimbus-jose-jwt = { module = "com.nimbusds:nimbus-jose-jwt", version.ref = "nimbus" }
 nimbus-oauth2-oidc-sdk = "com.nimbusds:oauth2-oidc-sdk:11.39.1"
+objenesis = { module = "org.objenesis:objenesis", version.ref = "objenesis" }
 strikt-core = { module = "io.strikt:strikt-core", version.ref = "strikt" }
 
 [plugins]
