@@ -11,16 +11,21 @@ import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.sessions.*
 import io.ktor.util.AttributeKey
+import io.ktor.util.pipeline.PipelinePhase
 import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("com.knowledgespike.feature.kbff.presentation.auth.KbffSecurity")
 private val CSRF_CONFIGURATION = AttributeKey<SecurityConfiguration>("KbffCsrfConfiguration")
+private val KbffCsrfPhase = PipelinePhase("KbffCsrfProtection")
 
 /**
  * Adds the configured CSP alongside existing policies, preserving recognized framing
  * restrictions visible at send time. Other headers are defaults: Ktor's response headers
  * are append-only, so the host must prevent conflicting existing or later values and verify
  * the final headers after all plugins and any reverse proxy have run.
+ *
+ * When deployed behind a TLS-terminating reverse proxy, install Ktor's `ForwardedHeaders` or
+ * `XForwardedHeaders` plugin so `HSTS` observes `origin.scheme == "https"`.
  */
 @Suppress("unused")
 fun Application.installKbffSecurityHeaders(configuration: KbffConfiguration) {
@@ -32,35 +37,40 @@ fun Application.installKbffSecurityHeaders(configuration: KbffConfiguration) {
         }
     }
 
-    intercept(ApplicationCallPipeline.Plugins) {
-        call.response.pipeline.intercept(ApplicationSendPipeline.Before) {
-            if (security.csp.isNotEmpty() && security.csp !in call.response.headers.values("Content-Security-Policy").orEmpty()) {
-                call.response.header("Content-Security-Policy", security.csp)
+    sendPipeline.intercept(ApplicationSendPipeline.Before) {
+        val existingCsps = call.response.headers.values("Content-Security-Policy").orEmpty()
+        if (security.csp.isNotEmpty() && security.csp !in existingCsps) {
+            call.response.header("Content-Security-Policy", security.csp)
+        }
+        if (security.frameOptions.isNotEmpty() && call.response.headers["X-Frame-Options"] == null) {
+            call.response.header("X-Frame-Options", security.frameOptions)
+        }
+        if (security.csp.isNotEmpty()) {
+            val framePolicy = when (call.response.headers.values("X-Frame-Options").orEmpty().singleOrNull()?.trim()?.uppercase()) {
+                "DENY" -> "frame-ancestors 'none'"
+                "SAMEORIGIN" -> "frame-ancestors 'self'"
+                else -> null
             }
-            if (security.frameOptions.isNotEmpty() && call.response.headers["X-Frame-Options"] == null) {
-                call.response.header("X-Frame-Options", security.frameOptions)
-            }
-            if (security.csp.isNotEmpty()) {
-                val framePolicy = when (call.response.headers.values("X-Frame-Options").orEmpty().singleOrNull()?.trim()?.uppercase()) {
-                    "DENY" -> "frame-ancestors 'none'"
-                    "SAMEORIGIN" -> "frame-ancestors 'self'"
-                    else -> null
+            if (framePolicy != null) {
+                val updatedCsps = call.response.headers.values("Content-Security-Policy").orEmpty()
+                val alreadyEnforced = updatedCsps.any { policy ->
+                    policy.split(';').any { directive -> directive.trim().equals(framePolicy, ignoreCase = true) }
                 }
-                if (framePolicy != null && framePolicy !in call.response.headers.values("Content-Security-Policy").orEmpty()) {
+                if (!alreadyEnforced) {
                     call.response.header("Content-Security-Policy", framePolicy)
                 }
             }
-            if (security.contentTypeOptions.isNotEmpty() && call.response.headers["X-Content-Type-Options"] == null) {
-                call.response.header("X-Content-Type-Options", security.contentTypeOptions)
+        }
+        if (security.contentTypeOptions.isNotEmpty() && call.response.headers["X-Content-Type-Options"] == null) {
+            call.response.header("X-Content-Type-Options", security.contentTypeOptions)
+        }
+        security.permissionsPolicy?.let {
+            if (it.isNotEmpty() && call.response.headers["Permissions-Policy"] == null) {
+                call.response.header("Permissions-Policy", it)
             }
-            security.permissionsPolicy?.let {
-                if (it.isNotEmpty() && call.response.headers["Permissions-Policy"] == null) {
-                    call.response.header("Permissions-Policy", it)
-                }
-            }
-            if (call.response.headers["Referrer-Policy"] == null) {
-                call.response.header("Referrer-Policy", "strict-origin-when-cross-origin")
-            }
+        }
+        if (call.response.headers["Referrer-Policy"] == null) {
+            call.response.header("Referrer-Policy", "strict-origin-when-cross-origin")
         }
     }
 }
@@ -73,7 +83,8 @@ fun Application.installKbffCsrfProtection(configuration: KbffConfiguration) {
         if (existing != null) return
         attributes.put(CSRF_CONFIGURATION, security)
     }
-    intercept(ApplicationCallPipeline.Plugins) {
+    insertPhaseAfter(ApplicationCallPipeline.Plugins, KbffCsrfPhase)
+    intercept(KbffCsrfPhase) {
         if (this@installKbffCsrfProtection.pluginOrNull(Sessions) == null) return@intercept
         val session = try {
             call.sessions.get<KbffSession>()

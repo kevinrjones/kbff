@@ -7,6 +7,7 @@ import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
 import com.knowledgespike.feature.kbff.domain.model.ValidationError
 import com.knowledgespike.feature.kbff.domain.service.OidcService
+import com.knowledgespike.feature.kbff.presentation.auth.installKbffCsrfProtection
 import com.knowledgespike.feature.kbff.presentation.auth.installKbffSecurityHeaders
 import io.ktor.server.plugins.contentnegotiation.*
 import kotlinx.serialization.json.Json
@@ -79,7 +80,7 @@ class KbffProxyRoutesTest {
         val response = client.get("/weak")
 
         assertEquals(HttpStatusCode.OK, response.status)
-        assertEquals(listOf(weakPolicy, configuredPolicy, "frame-ancestors 'none'"), response.headers.getAll("Content-Security-Policy"))
+        assertEquals(listOf(weakPolicy, configuredPolicy), response.headers.getAll("Content-Security-Policy"))
     }
 
     @Test
@@ -94,7 +95,7 @@ class KbffProxyRoutesTest {
 
         val response = client.get("/missing")
 
-        assertEquals(listOf(config.security.csp, "frame-ancestors 'none'"), response.headers.getAll("Content-Security-Policy"))
+        assertEquals(listOf(config.security.csp), response.headers.getAll("Content-Security-Policy"))
         assertEquals(listOf("DENY"), response.headers.getAll("X-Frame-Options"))
         assertEquals(listOf("nosniff"), response.headers.getAll("X-Content-Type-Options"))
         assertEquals(listOf("camera=()"), response.headers.getAll("Permissions-Policy"))
@@ -217,7 +218,7 @@ class KbffProxyRoutesTest {
 
         assertEquals(HttpStatusCode.Forbidden, response.status)
         assertEquals(
-            listOf("default-src *", config.security.csp, "frame-ancestors 'none'"),
+            listOf("default-src *", config.security.csp),
             response.headers.getAll("Content-Security-Policy")
         )
     }
@@ -1795,7 +1796,7 @@ class KbffProxyRoutesTest {
         assertEquals(HttpStatusCode.MethodNotAllowed, methodNotAllowed.status)
         assertEquals("no-store", methodNotAllowed.headers[HttpHeaders.CacheControl])
         listOf(unauthenticated, csrfRejected, methodNotAllowed).forEach { response ->
-            assertEquals(listOf(config.security.csp, "frame-ancestors 'none'"), response.headers.getAll("Content-Security-Policy"))
+            assertEquals(listOf(config.security.csp), response.headers.getAll("Content-Security-Policy"))
             assertEquals(listOf("DENY"), response.headers.getAll("X-Frame-Options"))
             assertEquals(listOf("nosniff"), response.headers.getAll("X-Content-Type-Options"))
         }
@@ -1828,7 +1829,7 @@ class KbffProxyRoutesTest {
         assertEquals(HttpStatusCode.OK, response.status)
         assertEquals(listOf("nosniff"), response.headers.getAll("X-Content-Type-Options"))
         assertEquals(
-            listOf("default-src 'none'; sandbox", config.security.csp, "frame-ancestors 'none'"),
+            listOf("default-src 'none'; sandbox", config.security.csp),
             response.headers.getAll("Content-Security-Policy")
         )
     }
@@ -2343,6 +2344,42 @@ class KbffProxyRoutesTest {
         }
         assertEquals(HttpStatusCode.Found, optionsRes.status)
         assertEquals(null, lastOptionsBody)
+    }
+
+    @Test
+    fun `security headers apply to early 403 CSRF responses and CSRF works when installed before Sessions`() = testApplication {
+        val session = newActiveSession().copy(csrfToken = "valid-csrf")
+        val config = testProxyConfiguration().apply {
+            security { enableCsrf = true; hsts = false }
+        }
+        application {
+            // Deliberately install CSRF BEFORE Sessions and BEFORE SecurityHeaders
+            installKbffCsrfProtection(config)
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            installKbffSecurityHeaders(config)
+            routing {
+                post("/mutate") { call.respondText("ok") }
+            }
+        }
+
+        val forbidden = client.post("/mutate") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+        assertEquals(HttpStatusCode.Forbidden, forbidden.status)
+        assertEquals(listOf(config.security.csp), forbidden.headers.getAll("Content-Security-Policy"))
+        assertEquals("DENY", forbidden.headers["X-Frame-Options"])
+        assertEquals("nosniff", forbidden.headers["X-Content-Type-Options"])
+        assertEquals("strict-origin-when-cross-origin", forbidden.headers["Referrer-Policy"])
+
+        val allowed = client.post("/mutate") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            header("X-CSRF", "valid-csrf")
+        }
+        assertEquals(HttpStatusCode.OK, allowed.status)
     }
 
 

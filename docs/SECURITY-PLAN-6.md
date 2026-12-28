@@ -332,24 +332,24 @@ Dependencies:
 ### Workstream 16: Security Headers, HSTS & CSRF Plugin Ordering (Medium — M-8)
 
 #### Objective
-- [ ] Ensure security headers apply to all responses (including early-terminated errors) and prevent silent CSRF/HSTS misconfiguration from plugin ordering.
+- [x] Ensure security headers apply to all responses (including early-terminated errors) and prevent silent CSRF/HSTS misconfiguration from plugin ordering.
 
 #### Affected files
-- [ ] `presentation/auth/KbffSecurity.kt` and security middleware tests.
+- [x] `presentation/auth/KbffSecurity.kt` and security middleware tests.
 
 #### Implementation steps
-- [ ] Register security headers directly on `sendPipeline.intercept(ApplicationSendPipeline.Before)` (or `ApplicationCallPipeline.Setup`) so responses terminated in `Plugins` still receive headers.
-- [ ] Check for an existing `frame-ancestors` directive before appending a second `Content-Security-Policy` header.
-- [ ] Validate at `installKbffCsrfProtection` registration time that `Sessions` is installed (or run CSRF checks in a phase after `Sessions`).
-- [ ] Document and support `ForwardedHeaders`/`XForwardedHeaders` so HSTS works behind TLS-terminating reverse proxies.
+- [x] Register security headers directly on `sendPipeline.intercept(ApplicationSendPipeline.Before)` (or `ApplicationCallPipeline.Setup`) so responses terminated in `Plugins` still receive headers.
+- [x] Check for an existing `frame-ancestors` directive before appending a second `Content-Security-Policy` header.
+- [x] Validate at `installKbffCsrfProtection` registration time that `Sessions` is installed (or run CSRF checks in a phase after `Sessions`).
+- [x] Document and support `ForwardedHeaders`/`XForwardedHeaders` so HSTS works behind TLS-terminating reverse proxies.
 
 #### Test updates
-- [ ] Install `installKbffCsrfProtection` before `installKbffSecurityHeaders` and confirm `403` CSRF rejections include `CSP`, `X-Frame-Options`, `X-Content-Type-Options`, and `Referrer-Policy`.
-- [ ] Confirm normal responses emit one `Content-Security-Policy` header without redundant duplicates.
-- [ ] Confirm misordered `installKbffCsrfProtection` before `install(Sessions)` fails cleanly or runs after `Sessions` without breaking authenticated requests.
+- [x] Install `installKbffCsrfProtection` before `installKbffSecurityHeaders` and confirm `403` CSRF rejections include `CSP`, `X-Frame-Options`, `X-Content-Type-Options`, and `Referrer-Policy`.
+- [x] Confirm normal responses emit one `Content-Security-Policy` header without redundant duplicates.
+- [x] Confirm misordered `installKbffCsrfProtection` before `install(Sessions)` fails cleanly or runs after `Sessions` without breaking authenticated requests.
 
 #### Done criteria
-- [ ] Security headers protect early-terminated error responses, CSP is not duplicated, and plugin ordering cannot break CSRF or HSTS silently.
+- [x] Security headers protect early-terminated error responses, CSP is not duplicated, and plugin ordering cannot break CSRF or HSTS silently.
 
 ### Workstream 17: Per-Session Proxy Concurrency Isolation (Medium — M-9)
 
@@ -463,7 +463,7 @@ Dependencies:
 - [x] Finding M-5 -> Workstream 13 -> missing/invalid/overflowing `expires_in` rejection evidence.
 - [x] Finding M-6 -> Workstream 14 -> malformed discovery/token JSON and network-exception containment evidence.
 - [x] Finding M-7 -> Workstream 15 -> proxy `Content-Type`, `Content-Encoding`, `WWW-Authenticate`, `Expires`, `Location`, and `OPTIONS` hardening evidence.
-- [ ] Finding M-8 -> Workstream 16 -> early-response security headers, single CSP, HSTS, and CSRF ordering evidence.
+- [x] Finding M-8 -> Workstream 16 -> early-response security headers, single CSP, HSTS, and CSRF ordering evidence.
 - [ ] Finding M-9 -> Workstream 17 -> per-session proxy concurrency isolation evidence.
 - [ ] Finding M-10 -> Workstream 18 -> instance-scoped JWKS executors and single-flight refresh evidence.
 - [ ] Finding M-11 -> Workstream 19 -> expired-session logout cleanup and non-null `refreshTokens` API evidence.
