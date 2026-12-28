@@ -354,20 +354,20 @@ Dependencies:
 ### Workstream 17: Per-Session Proxy Concurrency Isolation (Medium — M-9)
 
 #### Objective
-- [ ] Prevent one authenticated user from exhausting the global proxy concurrency semaphore for all other users.
+- [x] Prevent one authenticated user from exhausting the global proxy concurrency semaphore for all other users.
 
 #### Affected files
-- [ ] `presentation/route/KbffProxyRoutes.kt`, `domain/model/KbffConfiguration.kt`, and proxy concurrency tests.
+- [x] `presentation/route/KbffProxyRoutes.kt`, `domain/model/KbffConfiguration.kt`, and proxy concurrency tests.
 
 #### Implementation steps
-- [ ] Add a configurable per-session (or per-user) concurrency limit alongside the global proxy semaphore.
-- [ ] Acquire proxy permits after `ensureValidSession()` (or isolate refresh concurrency from active API proxying) so slow IdP refreshes do not starve active proxy calls.
+- [x] Add a configurable per-session (or per-user) concurrency limit alongside the global proxy semaphore.
+- [x] Acquire proxy permits after `ensureValidSession()` (or isolate refresh concurrency from active API proxying) so slow IdP refreshes do not starve active proxy calls.
 
 #### Test updates
-- [ ] Saturate User A's per-session concurrency quota on a slow upstream endpoint and confirm User B's proxy requests continue returning `200 OK`.
+- [x] Saturate User A's per-session concurrency quota on a slow upstream endpoint and confirm User B's proxy requests continue returning `200 OK`.
 
 #### Done criteria
-- [ ] One user's slow proxied requests cannot deny proxy service to other active sessions.
+- [x] One user's slow proxied requests cannot deny proxy service to other active sessions.
 
 ### Workstream 18: Instance-Scoped JWKS Executors & Single-Flight Refresh (Medium — M-10)
 
@@ -464,7 +464,7 @@ Dependencies:
 - [x] Finding M-6 -> Workstream 14 -> malformed discovery/token JSON and network-exception containment evidence.
 - [x] Finding M-7 -> Workstream 15 -> proxy `Content-Type`, `Content-Encoding`, `WWW-Authenticate`, `Expires`, `Location`, and `OPTIONS` hardening evidence.
 - [x] Finding M-8 -> Workstream 16 -> early-response security headers, single CSP, HSTS, and CSRF ordering evidence.
-- [ ] Finding M-9 -> Workstream 17 -> per-session proxy concurrency isolation evidence.
+- [x] Finding M-9 -> Workstream 17 -> per-session proxy concurrency isolation evidence.
 - [ ] Finding M-10 -> Workstream 18 -> instance-scoped JWKS executors and single-flight refresh evidence.
 - [ ] Finding M-11 -> Workstream 19 -> expired-session logout cleanup and non-null `refreshTokens` API evidence.
 - [ ] Findings L-1 to L-6 -> Workstream 20 -> session artifact cleanup, clock skew, Host port, entropy, validation/IPv6, and dependency/README evidence.

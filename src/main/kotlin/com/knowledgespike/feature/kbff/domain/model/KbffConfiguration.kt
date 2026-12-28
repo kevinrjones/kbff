@@ -86,13 +86,15 @@ data class ProxyConfiguration(
     val maxResponseBytes: Long = 25L * 1024 * 1024,
     val maxRequestBytes: Long = 1024L * 1024,
     val requestTimeoutMillis: Long = 30_000,
-    val maxConcurrentRequests: Int = 100
+    val maxConcurrentRequests: Int = 100,
+    val maxConcurrentRequestsPerSession: Int = 10
 ) {
     init {
         require(maxResponseBytes > 0) { "maxResponseBytes must be positive" }
         require(maxRequestBytes in 1..Int.MAX_VALUE.toLong()) { "maxRequestBytes must be between 1 byte and ${Int.MAX_VALUE} bytes" }
         require(requestTimeoutMillis > 0) { "requestTimeoutMillis must be positive" }
         require(maxConcurrentRequests > 0) { "maxConcurrentRequests must be positive" }
+        require(maxConcurrentRequestsPerSession > 0) { "maxConcurrentRequestsPerSession must be positive" }
     }
 }
 
@@ -172,6 +174,7 @@ class ProxyConfigurationBuilder {
     var maxRequestBytes: Long = 1024L * 1024
     var requestTimeoutMillis: Long = 30_000
     var maxConcurrentRequests: Int = 100
+    var maxConcurrentRequestsPerSession: Int = 10
 
     fun endpoint(
         path: String,
@@ -194,7 +197,8 @@ class ProxyConfigurationBuilder {
         maxResponseBytes = maxResponseBytes,
         maxRequestBytes = maxRequestBytes,
         requestTimeoutMillis = requestTimeoutMillis,
-        maxConcurrentRequests = maxConcurrentRequests
+        maxConcurrentRequests = maxConcurrentRequests,
+        maxConcurrentRequestsPerSession = maxConcurrentRequestsPerSession
     )
 }
 

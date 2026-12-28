@@ -2382,6 +2382,60 @@ class KbffProxyRoutesTest {
         assertEquals(HttpStatusCode.OK, allowed.status)
     }
 
+    @Test
+    fun `per-session concurrency quota prevents one user from starving another user`() = testApplication {
+        val storage = InMemoryKbffSessionStorage()
+        val serializer = jsonSessionSerializer()
+        val sessionA = newActiveSession().copy(sessionId = "user-a-session", accessToken = "token-a")
+        val sessionB = newActiveSession().copy(sessionId = "user-b-session", accessToken = "token-b")
+        storage.write("cookie-a", serializer.serialize(sessionA))
+        storage.write("cookie-b", serializer.serialize(sessionB))
+
+        val slowStarted = CompletableDeferred<Unit>()
+        val releaseSlow = CompletableDeferred<Unit>()
+        val httpClient = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath.endsWith("/slow")) {
+                slowStarted.complete(Unit)
+                releaseSlow.await()
+            }
+            respond("ok")
+        })
+        val config = testProxyConfiguration().apply {
+            proxy {
+                endpoint("/api", "https://downstream.com/api")
+                maxConcurrentRequests = 10
+                maxConcurrentRequestsPerSession = 1
+            }
+            security { enableCsrf = false }
+        }
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage) {
+                    this.serializer = serializer
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+
+        coroutineScope {
+            val userASlow = async {
+                client.get("/api/slow") { header(HttpHeaders.Cookie, "KBFF_SESSION=cookie-a") }
+            }
+            slowStarted.await()
+
+            // User A's second concurrent request is throttled with 429
+            val userASecond = client.get("/api/fast") { header(HttpHeaders.Cookie, "KBFF_SESSION=cookie-a") }
+            assertEquals(HttpStatusCode.TooManyRequests, userASecond.status)
+
+            // User B is unaffected and succeeds with 200 OK
+            val userBResponse = client.get("/api/fast") { header(HttpHeaders.Cookie, "KBFF_SESSION=cookie-b") }
+            assertEquals(HttpStatusCode.OK, userBResponse.status)
+
+            releaseSlow.complete(Unit)
+            assertEquals(HttpStatusCode.OK, userASlow.await().status)
+        }
+    }
+
 
 }
 
