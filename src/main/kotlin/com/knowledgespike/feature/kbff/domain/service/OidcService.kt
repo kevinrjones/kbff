@@ -487,6 +487,9 @@ class OidcService(
             idToken = idToken,
             refreshToken = refreshToken,
             expiresAt = expiresAt,
+            codeVerifier = null,
+            state = null,
+            returnUrl = null,
             claims = claims,
             userInfoClaims = userInfoClaims
         ).right()
@@ -1117,7 +1120,10 @@ class OidcService(
         return "$scheme://$formattedHost${port?.let { ":$it" }.orEmpty()}"
     }
 
-    private fun String.isLoopbackHost(): Boolean = this == "localhost" || this == "127.0.0.1" || this == "::1"
+    private fun String.isLoopbackHost(): Boolean {
+        val normalized = removePrefix("[").removeSuffix("]")
+        return normalized == "localhost" || normalized == "127.0.0.1" || normalized == "::1"
+    }
 
     private fun hasRefreshIdentity(claims: List<KbffClaim>): Boolean =
         claims.singleOrNull { it.type == "iss" }?.value == configuration.oidc.authority.trim() &&

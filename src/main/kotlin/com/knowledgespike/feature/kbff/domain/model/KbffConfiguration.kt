@@ -263,6 +263,18 @@ class KbffConfiguration {
         if (!security.enableCsrf) {
             logger.warn("CSRF protection is disabled (security.enableCsrf=false). Keep CSRF enabled for browser sessions.")
         }
+        require(security.csrfHeaderName.isNotBlank() && HTTP_TOKEN_REGEX.matches(security.csrfHeaderName)) {
+            "security.csrfHeaderName must be a valid non-blank HTTP header name"
+        }
+        require("openid" in oidc.scopes) {
+            "oidc.scopes must include 'openid'"
+        }
+        if (oidc.authority.isNotBlank()) {
+            val authorityUri = runCatching { URI.create(oidc.authority.trim()) }.getOrNull()
+            require(authorityUri != null && authorityUri.rawQuery == null && authorityUri.rawFragment == null) {
+                "oidc.authority must be a valid URI without query or fragment"
+            }
+        }
         proxy.endpoints.forEach { endpoint ->
             validateProxyEndpointPath(endpoint.path)
         }
@@ -325,5 +337,9 @@ class KbffConfiguration {
             throw IllegalStateException("$name must use HTTPS and a valid host")
         }
         return uri
+    }
+
+    private companion object {
+        val HTTP_TOKEN_REGEX = Regex("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
     }
 }

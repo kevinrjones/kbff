@@ -39,10 +39,12 @@ class InMemoryKbffSessionStorage(
         val protected: Boolean = false,
         val claimId: String? = null
     ) {
-        fun isExpired(now: Long, idleTimeoutMillis: Long, absoluteTimeoutMillis: Long): Boolean =
-            now < createdAt || now < lastAccessedAt ||
+        fun isExpired(now: Long, idleTimeoutMillis: Long, absoluteTimeoutMillis: Long): Boolean {
+            val skew = KbffSession.CLOCK_SKEW_TOLERANCE_MILLIS
+            return createdAt - now > skew || lastAccessedAt - now > skew ||
                 now - createdAt >= absoluteTimeoutMillis ||
                 now - lastAccessedAt >= idleTimeoutMillis
+        }
     }
 
     private val sessions = mutableMapOf<String, StoredSession>()

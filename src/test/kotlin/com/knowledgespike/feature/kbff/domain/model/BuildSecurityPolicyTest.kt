@@ -40,4 +40,12 @@ class BuildSecurityPolicyTest {
         assertNotNull(checksum)
         assertEquals("60ea723356d81263e8002fec0fcf9e2b0eee0c0850c7a3d7ab0a63f2ccc601f3", checksum)
     }
+
+    @Test
+    fun `published library runtime dependencies exclude netty, logback, and koin`() {
+        val build = Files.readString(Path.of("build.gradle.kts"))
+        assertFalse(build.contains("implementation(libs.ktor.server.netty)"))
+        assertFalse(build.contains("implementation(libs.logback)"))
+        assertFalse(build.contains("implementation(libs.koin.ktor)"))
+    }
 }

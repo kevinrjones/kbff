@@ -275,4 +275,25 @@ class KbffConfigurationSecurityTest {
             }
         }
     }
+
+    @Test
+    fun `configuration rejects missing openid scope, query in authority, and invalid csrfHeaderName`() {
+        val noOpenId = KbffConfiguration().apply {
+            environment(isProduction = false)
+            oidc { scopes = listOf("profile", "email") }
+        }
+        assertFailsWith<IllegalArgumentException> { noOpenId.validate() }
+
+        val queryInAuthority = KbffConfiguration().apply {
+            environment(isProduction = false)
+            oidc { authority = "https://idp.example.com?foo=bar" }
+        }
+        assertFailsWith<IllegalArgumentException> { queryInAuthority.validate() }
+
+        val badCsrfHeader = KbffConfiguration().apply {
+            environment(isProduction = false)
+            security { csrfHeaderName = "Bad Header\r\n" }
+        }
+        assertFailsWith<IllegalArgumentException> { badCsrfHeader.validate() }
+    }
 }

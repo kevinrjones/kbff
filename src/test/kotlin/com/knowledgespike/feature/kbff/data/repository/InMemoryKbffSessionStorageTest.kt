@@ -2,6 +2,7 @@ package com.knowledgespike.feature.kbff.data.repository
 
 import arrow.core.Either
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import com.knowledgespike.feature.kbff.domain.model.isExpired
 import com.knowledgespike.feature.kbff.domain.repository.KbffRefreshClaim
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -348,5 +349,24 @@ class InMemoryKbffSessionStorageTest {
 
         assertEquals("transaction-value", storage.consume("login-transaction").getOrNull())
         assertTrue(storage.consume("login-transaction") is Either.Left<*>)
+    }
+
+    @Test
+    fun `small backward NTP clock skew does not invalidate sessions while large skew fails closed`() = runBlocking {
+        val now = AtomicLong(100_000L)
+        val storage = InMemoryKbffSessionStorage(clockMillis = now::get)
+        storage.write("s1", "payload")
+
+        // 50ms backward NTP skew is tolerated
+        now.set(99_950L)
+        assertEquals("payload", storage.read("s1"))
+
+        val session = KbffSession(sessionId = "s1", createdAt = 100_000L, lastAccessedAt = 100_000L)
+        assertTrue(!session.isExpired(nowMillis = 99_950L))
+
+        // Large backward skew (60s) fails closed
+        assertTrue(session.isExpired(nowMillis = 40_000L))
+        now.set(40_000L)
+        assertTrue(storage.readSession("s1") is Either.Left<*>)
     }
 }

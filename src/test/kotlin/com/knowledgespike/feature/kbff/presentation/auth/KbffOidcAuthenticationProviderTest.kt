@@ -139,7 +139,7 @@ class KbffOidcAuthenticationProviderTest {
     }
 
     @Test
-    fun `redirect uses request non-standard port when login path is absolute without port`() = testApplication {
+    fun `redirect does not reflect untrusted Host port into absolute login path`() = testApplication {
         application {
             install(Authentication) {
                 kbffOidc("kbff") {
@@ -168,7 +168,7 @@ class KbffOidcAuthenticationProviderTest {
         assertEquals(HttpStatusCode.Found, response.status)
         val location = response.headers[HttpHeaders.Location]
         assertEquals(
-            "http://localhost:44410/bff/login?returnUrl=%2Fuser",
+            "http://localhost/bff/login?returnUrl=%2Fuser",
             location
         )
     }
@@ -307,6 +307,7 @@ class KbffOidcAuthenticationProviderTest {
         val storage = InMemoryKbffSessionStorage()
         var mutations = 0
         val config = KbffConfiguration().apply {
+            environment(isProduction = false)
             security { csrfHeaderName = "X-Custom-CSRF" }
         }
         application {

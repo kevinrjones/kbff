@@ -33,13 +33,17 @@ data class KbffSession(
     companion object {
         const val IDLE_TIMEOUT_MILLIS = 30 * 60 * 1000L
         const val ABSOLUTE_TIMEOUT_MILLIS = 8 * 60 * 60 * 1000L
+        const val CLOCK_SKEW_TOLERANCE_MILLIS = 5_000L
     }
 }
 
 fun KbffSession.isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean {
     val createdAt = createdAt ?: return true
     val lastAccessedAt = lastAccessedAt ?: return true
-    return createdAt > nowMillis || lastAccessedAt < createdAt || lastAccessedAt > nowMillis ||
+    val skew = KbffSession.CLOCK_SKEW_TOLERANCE_MILLIS
+    return createdAt - nowMillis > skew ||
+        lastAccessedAt - nowMillis > skew ||
+        createdAt - lastAccessedAt > skew ||
         nowMillis - createdAt >= KbffSession.ABSOLUTE_TIMEOUT_MILLIS ||
         nowMillis - lastAccessedAt >= KbffSession.IDLE_TIMEOUT_MILLIS
 }

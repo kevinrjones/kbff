@@ -7,25 +7,25 @@ Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src
 
 ### Purpose & Inputs
 
-- [ ] Use this plan to address all findings from Security Review 6.
-- [ ] Work in the order below: High, Medium, then lower-priority hardening.
-- [ ] Check off a task only after its implementation and verification are complete.
-- [ ] Keep all existing security controls and test them as changes are made.
-- [ ] Write failing regression tests first for each vulnerability before applying the fix.
+- [x] Use this plan to address all findings from Security Review 6.
+- [x] Work in the order below: High, Medium, then lower-priority hardening.
+- [x] Check off a task only after its implementation and verification are complete.
+- [x] Keep all existing security controls and test them as changes are made.
+- [x] Write failing regression tests first for each vulnerability before applying the fix.
 
 ### Execution Order & Milestones
 
 - [x] Milestone 1 (High): Workstreams 1–8 complete and verified.
 - [x] Milestone 2 (Medium): Workstreams 9–19 complete and verified.
-- [ ] Milestone 3 (Hardening): Workstream 20 complete and verified.
-- [ ] Milestone 4 (Release Gate): all findings have evidence and are ready for release.
+- [x] Milestone 3 (Hardening): Workstream 20 complete and verified.
+- [x] Milestone 4 (Release Gate): all findings have evidence and are ready for release.
 
 Dependencies:
 
 - [x] Coordinate Workstreams 4, 5, and 6 so session refresh claims, revocation tombstones, and login-binding cleanup share one consistent lifecycle.
 - [x] Coordinate Workstream 8 and Workstream 10 so route startup validates and snapshots configuration and session storage together.
 - [x] Coordinate Workstream 2, Workstream 3, and Workstream 15 so proxy path validation, redirect rewriting, and header filtering are tested together.
-- [ ] Coordinate Workstream 13, Workstream 14, and Workstream 20 so `README.md` reflects the final OIDC and proxy behavior.
+- [x] Coordinate Workstream 13, Workstream 14, and Workstream 20 so `README.md` reflects the final OIDC and proxy behavior.
 
 ### Workstream 1: Open Redirect via Encoded Slashes in `normalizeReturnUrl` (High — H-1)
 
@@ -409,42 +409,42 @@ Dependencies:
 ### Workstream 20: Lower-Priority Hardening (Low — L-1 to L-6)
 
 #### Objective
-- [ ] Clean up residual session artifacts, clock-skew fragility, Host-port reflection, token entropy, configuration validation gaps, dependency bloat, and documentation drift.
+- [x] Clean up residual session artifacts, clock-skew fragility, Host-port reflection, token entropy, configuration validation gaps, dependency bloat, and documentation drift.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt` and `presentation/route/KbffAuthRoutes.kt` (L-1, L-4, L-5).
-- [ ] `domain/model/KbffSession.kt` and `data/repository/InMemoryKbffSessionStorage.kt` (L-2).
-- [ ] `presentation/auth/KbffOidcAuthenticationProvider.kt` (L-3, L-4).
-- [ ] `domain/model/KbffConfiguration.kt` (L-5).
-- [ ] `build.gradle.kts`, `gradle/libs.versions.toml`, and `README.md` (L-6).
+- [x] `domain/service/OidcService.kt` and `presentation/route/KbffAuthRoutes.kt` (L-1, L-4, L-5).
+- [x] `domain/model/KbffSession.kt` and `data/repository/InMemoryKbffSessionStorage.kt` (L-2).
+- [x] `presentation/auth/KbffOidcAuthenticationProvider.kt` (L-3, L-4).
+- [x] `domain/model/KbffConfiguration.kt` (L-5).
+- [x] `build.gradle.kts`, `gradle/libs.versions.toml`, and `README.md` (L-6).
 
 #### Implementation steps
-- [ ] (L-1) Clear `codeVerifier`, `state`, and `returnUrl` (`null`) when constructing `finalSession` after `/signin-oidc`.
-- [ ] (L-2) Use a monotonic clock or a small bounded clock-skew tolerance for idle and absolute session checks so minor backward NTP steps do not invalidate all active sessions.
-- [ ] (L-3) Stop substituting untrusted `Host`-header ports into absolute `loginPath` URLs in `KbffOidcAuthenticationProvider.resolveLoginPath()`.
-- [ ] (L-4) Generate `rotatedTransportId` and `browserId` with 256-bit `SecureRandom` (Base64URL), and add `Cache-Control: no-store` on `KbffOidcAuthenticationProvider` `403` responses.
-- [ ] (L-5) Extend `KbffConfiguration.validate()` to check `"openid"` in `oidc.scopes`, reject query strings on `oidc.authority`, validate `security.csrfHeaderName`, and validate `ProxyEndpoint.path`; normalize IPv6 brackets (`"[::1]"`) in `isLoopbackHost()`; document or control proxy selection on JWKS `url.openConnection()`.
-- [ ] (L-6) Remove unused `koin-ktor`, move `ktor-server-netty` and `logback` to `testImplementation` (use `slf4j-api` in `implementation`), and update `README.md` so documented status codes, expiry behavior, and error JSON fields (`details`) match the implementation.
+- [x] (L-1) Clear `codeVerifier`, `state`, and `returnUrl` (`null`) when constructing `finalSession` after `/signin-oidc`.
+- [x] (L-2) Use a monotonic clock or a small bounded clock-skew tolerance for idle and absolute session checks so minor backward NTP steps do not invalidate all active sessions.
+- [x] (L-3) Stop substituting untrusted `Host`-header ports into absolute `loginPath` URLs in `KbffOidcAuthenticationProvider.resolveLoginPath()`.
+- [x] (L-4) Generate `rotatedTransportId` and `browserId` with 256-bit `SecureRandom` (Base64URL), and add `Cache-Control: no-store` on `KbffOidcAuthenticationProvider` `403` responses.
+- [x] (L-5) Extend `KbffConfiguration.validate()` to check `"openid"` in `oidc.scopes`, reject query strings on `oidc.authority`, validate `security.csrfHeaderName`, and validate `ProxyEndpoint.path`; normalize IPv6 brackets (`"[::1]"`) in `isLoopbackHost()`; document or control proxy selection on JWKS `url.openConnection()`.
+- [x] (L-6) Remove unused `koin-ktor`, move `ktor-server-netty` and `logback` to `testImplementation` (use `slf4j-api` in `implementation`), and update `README.md` so documented status codes, expiry behavior, and error JSON fields (`details`) match the implementation.
 
 #### Test updates
-- [ ] (L-1) Assert `finalSession.codeVerifier == null && finalSession.state == null && finalSession.returnUrl == null` after `/signin-oidc`.
-- [ ] (L-2) Test backward clock steps of 50ms (tolerated) vs. 60 seconds (rejected).
-- [ ] (L-3) Test `Host: app.example.com:9999` with `loginPath = "https://app.example.com/bff/login"` and confirm port `9999` is not reflected.
-- [ ] (L-4) Assert 256-bit random token format for transport/browser IDs and `Cache-Control: no-store` on provider `403` responses.
-- [ ] (L-5) Add validation tests in `KbffConfigurationSecurityTest` and an IPv6 loopback (`http://[::1]:8080`) test in `OidcServiceTest`.
-- [ ] (L-6) Inspect `./gradlew dependencies` to verify published runtime dependencies exclude Netty, Logback, and Koin, and review `README.md` against actual responses.
+- [x] (L-1) Assert `finalSession.codeVerifier == null && finalSession.state == null && finalSession.returnUrl == null` after `/signin-oidc`.
+- [x] (L-2) Test backward clock steps of 50ms (tolerated) vs. 60 seconds (rejected).
+- [x] (L-3) Test `Host: app.example.com:9999` with `loginPath = "https://app.example.com/bff/login"` and confirm port `9999` is not reflected.
+- [x] (L-4) Assert 256-bit random token format for transport/browser IDs and `Cache-Control: no-store` on provider `403` responses.
+- [x] (L-5) Add validation tests in `KbffConfigurationSecurityTest` and an IPv6 loopback (`http://[::1]:8080`) test in `OidcServiceTest`.
+- [x] (L-6) Inspect `./gradlew dependencies` to verify published runtime dependencies exclude Netty, Logback, and Koin, and review `README.md` against actual responses.
 
 #### Done criteria
-- [ ] All six low-severity items (L-1 through L-6) are implemented, tested, and verified in build and documentation checks.
+- [x] All six low-severity items (L-1 through L-6) are implemented, tested, and verified in build and documentation checks.
 
 ### Release Gate Checklist
 
-- [ ] Workstreams 1–20 are complete, with implementation and verification evidence for every finding.
-- [ ] Full `./gradlew test` suite passes with new regression tests covering H-1 through H-8, M-1 through M-11, and L-1 through L-6.
-- [ ] Published library dependency graph (`./gradlew dependencies`) excludes unused server/DI/logging runtime dependencies.
-- [ ] Production deployment checks verify `__Host-` session cookies, reverse-proxy `XForwardedHeaders`/HSTS behavior, and non-cacheable auth responses.
-- [ ] Existing controls remain effective: PKCE `S256`, PAR, `RS256`-pinned JWKS validation, active-content sandboxing, and constant-time token checks.
-- [ ] Any accepted risks, configuration prerequisites, or breaking API changes are documented in `README.md` and `docs/project_memory.md`.
+- [x] Workstreams 1–20 are complete, with implementation and verification evidence for every finding.
+- [x] Full `./gradlew test` suite passes with new regression tests covering H-1 through H-8, M-1 through M-11, and L-1 through L-6.
+- [x] Published library dependency graph (`./gradlew dependencies`) excludes unused server/DI/logging runtime dependencies.
+- [x] Production deployment checks verify `__Host-` session cookies, reverse-proxy `XForwardedHeaders`/HSTS behavior, and non-cacheable auth responses.
+- [x] Existing controls remain effective: PKCE `S256`, PAR, `RS256`-pinned JWKS validation, active-content sandboxing, and constant-time token checks.
+- [x] Any accepted risks, configuration prerequisites, or breaking API changes are documented in `README.md` and `docs/project_memory.md`.
 
 ### Traceability Matrix
 
@@ -467,4 +467,4 @@ Dependencies:
 - [x] Finding M-9 -> Workstream 17 -> per-session proxy concurrency isolation evidence.
 - [x] Finding M-10 -> Workstream 18 -> instance-scoped JWKS executors and single-flight refresh evidence.
 - [x] Finding M-11 -> Workstream 19 -> expired-session logout cleanup and non-null `refreshTokens` API evidence.
-- [ ] Findings L-1 to L-6 -> Workstream 20 -> session artifact cleanup, clock skew, Host port, entropy, validation/IPv6, and dependency/README evidence.
+- [x] Findings L-1 to L-6 -> Workstream 20 -> session artifact cleanup, clock skew, Host port, entropy, validation/IPv6, and dependency/README evidence.

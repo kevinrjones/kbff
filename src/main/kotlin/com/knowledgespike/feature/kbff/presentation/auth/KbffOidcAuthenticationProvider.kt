@@ -246,33 +246,7 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
          * @return The fully resolved login path as a string. If the login path is invalid or cannot
          *         be parsed, the original `loginPath` value is returned.
          */
-        private fun ApplicationCall.resolveLoginPath(): String {
-            val localScheme = request.origin.scheme
-            val localHost = request.host()
-            val localPort = request.port()
-
-            val parsed = runCatching { URI(loginPath) }.getOrNull() ?: return loginPath
-
-            if (parsed.isAbsolute) {
-                if (parsed.host == null || parsed.port != -1) {
-                    return loginPath
-                }
-
-                val requestUsesDefaultPort = isDefaultPort(localScheme, localPort)
-                val sameHost = parsed.host.equals(localHost, ignoreCase = true)
-                val sameScheme = parsed.scheme.equals(localScheme, ignoreCase = true)
-
-                if (!sameHost || !sameScheme || requestUsesDefaultPort) {
-                    return loginPath
-                }
-
-                return URLBuilder(loginPath).apply {
-                    port = localPort
-                }.buildString()
-            } else {
-                return loginPath
-            }
-        }
+        private fun ApplicationCall.resolveLoginPath(): String = loginPath
 
         /**
          * Constructs a relative URL for the current request, preserving path and query.
@@ -334,6 +308,7 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
         }
 
         if (!context.call.verifyCsrfToken(security)) {
+            context.call.response.header(HttpHeaders.CacheControl, "no-store")
             context.call.respond(HttpStatusCode.Forbidden, "CSRF verification failed")
             return
         }

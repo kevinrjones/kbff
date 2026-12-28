@@ -290,7 +290,7 @@ fun Route.kbffAuthRoutes(
             val existingBrowserId = call.cookieValues(browserCookieName).singleOrNull()
                 ?.takeIf(::isValidLoginBindingId)
                 ?.takeIf(loginBindingCoordinator::isTrackedActive)
-            val browserId = existingBrowserId ?: java.util.UUID.randomUUID().toString()
+            val browserId = existingBrowserId ?: generateSecureToken()
             val bindingId = oidcService.generateState()
             val parentSessionId = call.kbffSessionTransportId()?.takeIf { it.isNotBlank() }
             if (!loginBindingCoordinator.register(bindingId, browserId, parentSessionId)) {
@@ -501,7 +501,10 @@ fun Route.kbffAuthRoutes(
                     userInfoClaims = userInfoClaims,
                     csrfToken = oidcService.generateState(),
                     createdAt = loginSession.createdAt,
-                    lastAccessedAt = callbackNow
+                    lastAccessedAt = callbackNow,
+                    codeVerifier = null,
+                    state = null,
+                    returnUrl = null
                 )
 
                 val redirectUrl = normalizeReturnUrl(
@@ -510,7 +513,7 @@ fun Route.kbffAuthRoutes(
                     disallowedPaths = listOf(loginPath, logoutPath)
                 )
                 logger.info("Successfully authenticated user")
-                val rotatedTransportId = java.util.UUID.randomUUID().toString()
+                val rotatedTransportId = generateSecureToken()
                 committed = loginBindingCoordinator.commit(bindingId, rotatedTransportId) {
                     when {
                         transportSessionId != null -> configuredStorage.invalidate(transportSessionId)
@@ -760,6 +763,14 @@ internal fun validateKbffSessionConfiguration(
     if (sameSite == null || (!sameSite.equals("Lax", ignoreCase = true) && !sameSite.equals("Strict", ignoreCase = true))) {
         throw IllegalStateException("Production KbffSession cookie must set SameSite=Lax or SameSite=Strict")
     }
+}
+
+private val AUTH_SECURE_RANDOM = java.security.SecureRandom()
+
+private fun generateSecureToken(): String {
+    val bytes = ByteArray(32)
+    AUTH_SECURE_RANDOM.nextBytes(bytes)
+    return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 }
 
 private fun ApplicationCall.isSameOriginExpiredSessionLogout(security: SecurityConfiguration): Boolean {
