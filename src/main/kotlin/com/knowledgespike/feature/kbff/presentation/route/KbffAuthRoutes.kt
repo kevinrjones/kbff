@@ -246,6 +246,7 @@ fun Route.kbffAuthRoutes(
 
     route(loginPath) {
         get {
+            call.disableAuthCaching()
             if (!loginAdmission.allow(loginClientKeyResolver(call))) {
                 call.response.headers.append(HttpHeaders.RetryAfter, (LOGIN_ADMISSION_WINDOW_MILLIS / 1_000).toString())
                 call.respond(HttpStatusCode.TooManyRequests, KbffErrorResponse("rate_limited", "Too many login requests"))
@@ -333,6 +334,7 @@ fun Route.kbffAuthRoutes(
 
     route(callbackPath) {
         get {
+            call.disableAuthCaching()
             val code = call.parameters["code"]
             val state = call.parameters["state"]
             logger.debug("Handling OIDC callback request")
@@ -501,7 +503,7 @@ fun Route.kbffAuthRoutes(
     route(logoutPath) {
         post {
             logger.debug("Handling logout request")
-            call.response.headers.append(HttpHeaders.CacheControl, "no-store")
+            call.disableAuthCaching()
             val logoutContext = call.resolveLogoutSessionContext(sessionStorage)
             if (logoutContext == null) {
                 logger.warn("Logout failed: server-side session provider configuration is unavailable")
@@ -585,8 +587,8 @@ fun Route.kbffAuthRoutes(
 
     route("/bff/user") {
         get {
+            call.disableAuthCaching()
             val session = call.requireAuthenticatedSession() ?: return@get
-            call.response.headers.append(HttpHeaders.CacheControl, "no-store")
 
             val exposedClaimTypes = configuration.security.exposedClaims.toSet()
             val mergedClaims = (session.claims + session.userInfoClaims)
@@ -664,6 +666,11 @@ private suspend fun ApplicationCall.resolveLogoutSessionContext(
         return null
     }
     return LogoutSessionContext(storage, transportId, claimedSession, snapshot)
+}
+
+private fun ApplicationCall.disableAuthCaching() {
+    response.headers.append(HttpHeaders.CacheControl, "no-store")
+    response.headers.append(HttpHeaders.Pragma, "no-cache")
 }
 
 private fun ApplicationCall.hasServerSideKbffSessionProvider(): Boolean =

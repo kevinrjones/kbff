@@ -160,20 +160,20 @@ Dependencies:
 ### Workstream 7: `Cache-Control: no-store` on Auth Endpoints (High — H-7)
 
 #### Objective
-- [ ] Prevent shared caches and browsers from storing responses from cookie-issuing auth endpoints and `401` user-info responses.
+- [x] Prevent shared caches and browsers from storing responses from cookie-issuing auth endpoints and `401` user-info responses.
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt` and `KbffAuthRoutesTest.kt`.
+- [x] `presentation/route/KbffAuthRoutes.kt` and `KbffAuthRoutesTest.kt`.
 
 #### Implementation steps
-- [ ] Set `Cache-Control: no-store` and `Pragma: no-cache` at the start of `GET /bff/login` and `GET /signin-oidc` (covering all success and error paths).
-- [ ] Set `Cache-Control: no-store` before `requireAuthenticatedSession()` on `GET /bff/user` so unauthenticated `401` responses are also non-cacheable.
+- [x] Set `Cache-Control: no-store` and `Pragma: no-cache` at the start of `GET /bff/login` and `GET /signin-oidc` (covering all success and error paths).
+- [x] Set `Cache-Control: no-store` before `requireAuthenticatedSession()` on `GET /bff/user` so unauthenticated `401` responses are also non-cacheable.
 
 #### Test updates
-- [ ] Assert `Cache-Control` includes `no-store` on success and error responses from `/bff/login`, `/signin-oidc`, `/bff/logout`, and `/bff/user`.
+- [x] Assert `Cache-Control` includes `no-store` on success and error responses from `/bff/login`, `/signin-oidc`, `/bff/logout`, and `/bff/user`.
 
 #### Done criteria
-- [ ] Every response from all BFF auth endpoints carries `Cache-Control: no-store`.
+- [x] Every response from all BFF auth endpoints carries `Cache-Control: no-store`.
 
 ### Workstream 8: Production Session-Cookie & Storage Consistency Enforcement (High — H-8)
 
@@ -454,7 +454,7 @@ Dependencies:
 - [x] Finding H-4 -> Workstream 4 -> post-logout refresh abort and concurrent refresh-token integrity evidence.
 - [x] Finding H-5 -> Workstream 5 -> revocation tombstone overflow and unknown-ID non-lockout evidence.
 - [x] Finding H-6 -> Workstream 6 -> reverse-proxy login admission isolation and `LoginBindingCoordinator` cleanup evidence.
-- [ ] Finding H-7 -> Workstream 7 -> `Cache-Control: no-store` on `/bff/login`, `/signin-oidc`, and `/bff/user` evidence.
+- [x] Finding H-7 -> Workstream 7 -> `Cache-Control: no-store` on `/bff/login`, `/signin-oidc`, and `/bff/user` evidence.
 - [ ] Finding H-8 -> Workstream 8 -> fail-fast production cookie attributes and `SessionStorage` match evidence.
 - [ ] Finding M-1 -> Workstream 9 -> default omission of `id_token_hint` on logout evidence.
 - [ ] Finding M-2 -> Workstream 10 -> immutable `KbffConfiguration` snapshot enforcement evidence.

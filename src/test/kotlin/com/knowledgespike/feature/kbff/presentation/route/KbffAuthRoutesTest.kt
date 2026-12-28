@@ -900,6 +900,42 @@ class KbffAuthRoutesTest {
     }
 
     @Test
+    fun `all auth endpoints emit Cache-Control no-store on success and error responses`() = testApplication {
+        val oidcService = mockk<OidcService>(relaxed = true)
+        every { oidcService.generateState() } answers { java.util.UUID.randomUUID().toString() }
+        every { oidcService.generateNonce() } returns "nonce"
+        every { oidcService.generateCodeVerifier() } returns "verifier"
+        every { oidcService.generateCodeChallenge(any()) } returns "challenge"
+        coEvery { oidcService.getAuthorizationUrl(any(), any(), any()) } returns "https://auth.example.com/authorize".right()
+        val storage = InMemoryKbffSessionStorage()
+        val config = testAuthConfiguration()
+
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            routing { kbffAuthRoutes(oidcService, config, sessionStorage = storage) }
+        }
+
+        val noRedirectClient = createClient { followRedirects = false }
+        val loginRes = noRedirectClient.get("/bff/login")
+        assertEquals(HttpStatusCode.Found, loginRes.status)
+        assertEquals("no-store", loginRes.headers[HttpHeaders.CacheControl])
+        assertEquals("no-cache", loginRes.headers[HttpHeaders.Pragma])
+
+        val callbackErrorRes = noRedirectClient.get("/signin-oidc")
+        assertEquals(HttpStatusCode.BadRequest, callbackErrorRes.status)
+        assertEquals("no-store", callbackErrorRes.headers[HttpHeaders.CacheControl])
+
+        val userUnauthorizedRes = noRedirectClient.get("/bff/user")
+        assertEquals(HttpStatusCode.Unauthorized, userUnauthorizedRes.status)
+        assertEquals("no-store", userUnauthorizedRes.headers[HttpHeaders.CacheControl])
+
+        val logoutForbiddenRes = noRedirectClient.post("/bff/logout")
+        assertEquals(HttpStatusCode.Forbidden, logoutForbiddenRes.status)
+        assertEquals("no-store", logoutForbiddenRes.headers[HttpHeaders.CacheControl])
+    }
+
+    @Test
     fun `anonymous login expires old server session before capacity is reused`() = testApplication {
         val now = AtomicLong(1_000)
         val storage = InMemoryKbffSessionStorage(
