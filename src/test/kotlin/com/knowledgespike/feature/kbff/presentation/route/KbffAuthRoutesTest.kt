@@ -470,6 +470,7 @@ class KbffAuthRoutesTest {
             stateHolder.set(firstArg())
             "https://auth.example.com/authorize".right()
         }
+        coEvery { oidcService.validateCallbackIssuer(any()) } returns Unit.right()
         coEvery { oidcService.exchangeCodeForTokens("relogin-code", any(), any()) } returns KbffSession(
             sessionId = "new-session",
             accessToken = "new-access",
@@ -530,6 +531,7 @@ class KbffAuthRoutesTest {
             states += firstArg<String>()
             "https://auth.example.com/authorize".right()
         }
+        coEvery { oidcService.validateCallbackIssuer(any()) } returns Unit.right()
         coEvery { oidcService.exchangeCodeForTokens("code-a", any(), any()) } coAnswers {
             exchangeStarted.complete(Unit)
             releaseExchange.await()
@@ -616,6 +618,7 @@ class KbffAuthRoutesTest {
             state.set(firstArg())
             "https://auth.example.com/authorize".right()
         }
+        coEvery { oidcService.validateCallbackIssuer(any()) } returns Unit.right()
         coEvery { oidcService.exchangeCodeForTokens(any(), any(), any()) } coAnswers {
             exchangeStarted.complete(Unit)
             releaseExchange.await()
@@ -680,6 +683,7 @@ class KbffAuthRoutesTest {
             state.set(firstArg())
             "https://auth.example.com/authorize".right()
         }
+        coEvery { oidcService.validateCallbackIssuer(any()) } returns Unit.right()
         coEvery { oidcService.exchangeCodeForTokens(any(), any(), any()) } returns KbffSession(
             sessionId = "new", accessToken = "new-access", expiresAt = now + 120_000,
             claims = listOf(KbffClaim("sub", "user-123"))
@@ -913,6 +917,57 @@ class KbffAuthRoutesTest {
         val logoutForbiddenRes = noRedirectClient.post("/bff/logout")
         assertEquals(HttpStatusCode.Forbidden, logoutForbiddenRes.status)
         assertEquals("no-store", logoutForbiddenRes.headers[HttpHeaders.CacheControl])
+    }
+
+    @Test
+    fun `callback rejects mismatched iss before exchanging authorization code`() = testApplication {
+        val oidcService = mockk<OidcService>()
+        configureLogin(oidcService)
+        coEvery { oidcService.validateCallbackIssuer("https://evil.example.com") } returns
+            ValidationError("Issuer mismatch").left()
+        val storage = InMemoryKbffSessionStorage()
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            routing { kbffAuthRoutes(oidcService, testAuthConfiguration(), sessionStorage = storage) }
+        }
+
+        val noRedirectClient = createClient { followRedirects = false }
+        val loginCookie = noRedirectClient.startLogin()
+        val response = noRedirectClient.get("/signin-oidc?code=code123&state=state123&iss=https://evil.example.com") {
+            header(HttpHeaders.Cookie, loginCookie)
+        }
+        assertEquals(HttpStatusCode.BadRequest, response.status)
+        coVerify(exactly = 0) { oidcService.exchangeCodeForTokens(any(), any(), any()) }
+    }
+
+    @Test
+    fun `error callback consumes login transaction and clears binding cookie`() = testApplication {
+        val oidcService = mockk<OidcService>()
+        configureLogin(oidcService)
+        val storage = InMemoryKbffSessionStorage()
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            routing { kbffAuthRoutes(oidcService, testAuthConfiguration(), sessionStorage = storage) }
+        }
+
+        val noRedirectClient = createClient { followRedirects = false }
+        val loginCookie = noRedirectClient.startLogin()
+        val errorResponse = noRedirectClient.get("/signin-oidc?error=access_denied&state=state123") {
+            header(HttpHeaders.Cookie, loginCookie)
+        }
+        assertEquals(HttpStatusCode.BadRequest, errorResponse.status)
+        val cleared = errorResponse.headers.getAll(HttpHeaders.SetCookie).orEmpty()
+            .firstOrNull { it.startsWith("KBFF_LOGIN_BINDING=") }
+        assertTrue(cleared != null && cleared.contains("Max-Age=0"))
+
+        // Attempting to replay the consumed state must fail before token exchange
+        val replayResponse = noRedirectClient.get("/signin-oidc?code=code123&state=state123") {
+            header(HttpHeaders.Cookie, loginCookie)
+        }
+        assertEquals(HttpStatusCode.BadRequest, replayResponse.status)
+        coVerify(exactly = 0) { oidcService.exchangeCodeForTokens(any(), any(), any()) }
     }
 
     @Test
@@ -2166,6 +2221,7 @@ private fun configureLogin(
     every { oidcService.generateCodeVerifier() } returns verifier
     every { oidcService.generateCodeChallenge(any()) } returns "challenge012"
     coEvery { oidcService.getAuthorizationUrl(any(), any(), any()) } returns "https://auth.example.com/authorize".right()
+    coEvery { oidcService.validateCallbackIssuer(any()) } returns Unit.right()
 }
 
 private suspend fun io.ktor.client.HttpClient.startLogin(

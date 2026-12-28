@@ -191,6 +191,22 @@ class OidcService(
         }.buildString().right()
     }
 
+    suspend fun validateCallbackIssuer(receivedIssuer: String?): Either<OidcFlowError, Unit> {
+        val metadata = when (val metadataResult = getProviderMetadata()) {
+            is Either.Left -> return metadataResult.value.left()
+            is Either.Right -> metadataResult.value
+        }
+        val expectedIssuer = metadata.issuer.toString()
+        val requiresIss = metadata.supportsAuthorizationResponseIssuerParam()
+        if (requiresIss || receivedIssuer != null) {
+            if (receivedIssuer.isNullOrBlank() || !constantTimeEquals(receivedIssuer, expectedIssuer)) {
+                logger.warn("Authorization callback issuer validation failed")
+                return ValidationError("Authorization callback issuer mismatch or missing iss parameter").left()
+            }
+        }
+        return Unit.right()
+    }
+
     suspend fun exchangeCodeForTokens(
         code: String,
         codeVerifier: String,

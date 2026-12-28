@@ -235,21 +235,21 @@ Dependencies:
 ### Workstream 11: RFC 9207 `iss` Validation & Error-Callback Cleanup (Medium — M-3)
 
 #### Objective
-- [ ] Prevent OAuth mix-up attacks via RFC 9207 `iss` checks and clean up login transactions on IdP error callbacks.
+- [x] Prevent OAuth mix-up attacks via RFC 9207 `iss` checks and clean up login transactions on IdP error callbacks.
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt`, `domain/service/OidcService.kt`, and auth callback tests.
+- [x] `presentation/route/KbffAuthRoutes.kt`, `domain/service/OidcService.kt`, and auth callback tests.
 
 #### Implementation steps
-- [ ] When discovery metadata sets `supportsAuthorizationResponseIssuerParam() == true` (or whenever `iss` is present on `/signin-oidc`), verify `call.parameters["iss"] == metadata.issuer.toString()` before token exchange.
-- [ ] When `/signin-oidc` receives an `error` parameter with a valid bound `state`, consume the login transaction, clear `KBFF_LOGIN_BINDING`, and remove `bindingId` from `loginBindingCoordinator`.
+- [x] When discovery metadata sets `supportsAuthorizationResponseIssuerParam() == true` (or whenever `iss` is present on `/signin-oidc`), verify `call.parameters["iss"] == metadata.issuer.toString()` before token exchange.
+- [x] When `/signin-oidc` receives an `error` parameter with a valid bound `state`, consume the login transaction, clear `KBFF_LOGIN_BINDING`, and remove `bindingId` from `loginBindingCoordinator`.
 
 #### Test updates
-- [ ] Add callback tests for missing and mismatched `iss` when the provider advertises RFC 9207 support, and confirm rejection before token exchange.
-- [ ] Send `?error=access_denied&state=...` with a valid login binding cookie and confirm the transaction is consumed and cannot be replayed.
+- [x] Add callback tests for missing and mismatched `iss` when the provider advertises RFC 9207 support, and confirm rejection before token exchange.
+- [x] Send `?error=access_denied&state=...` with a valid login binding cookie and confirm the transaction is consumed and cannot be replayed.
 
 #### Done criteria
-- [ ] Callback issuer validation enforces RFC 9207 when advertised, and error callbacks do not leave live login transactions behind.
+- [x] Callback issuer validation enforces RFC 9207 when advertised, and error callbacks do not leave live login transactions behind.
 
 ### Workstream 12: ID-Token `at_hash` Validation (Medium — M-4)
 
@@ -458,7 +458,7 @@ Dependencies:
 - [x] Finding H-8 -> Workstream 8 -> fail-fast production cookie attributes and `SessionStorage` match evidence.
 - [x] Finding M-1 -> Workstream 9 -> default omission of `id_token_hint` on logout evidence.
 - [x] Finding M-2 -> Workstream 10 -> immutable `KbffConfiguration` snapshot enforcement evidence.
-- [ ] Finding M-3 -> Workstream 11 -> RFC 9207 `iss` verification and error-callback cleanup evidence.
+- [x] Finding M-3 -> Workstream 11 -> RFC 9207 `iss` verification and error-callback cleanup evidence.
 - [ ] Finding M-4 -> Workstream 12 -> ID-token `at_hash` verification evidence.
 - [ ] Finding M-5 -> Workstream 13 -> missing/invalid/overflowing `expires_in` rejection evidence.
 - [ ] Finding M-6 -> Workstream 14 -> malformed discovery/token JSON and network-exception containment evidence.

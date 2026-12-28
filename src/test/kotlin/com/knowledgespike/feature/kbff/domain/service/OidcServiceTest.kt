@@ -1360,4 +1360,23 @@ class OidcServiceTest {
             assertTrue(result is Either.Left<*>, "Expected postLogoutRedirectUri '$invalid' to be rejected")
         }
     }
+
+    @Test
+    fun `validateCallbackIssuer enforces RFC 9207 iss when provider advertises support`(): Unit = runBlocking {
+        val metadataWithIss = metadataResponse.replace(
+            """"end_session_endpoint": "https://auth.example.com/connect/logout"""",
+            """"end_session_endpoint": "https://auth.example.com/connect/logout", "authorization_response_iss_parameter_supported": true"""
+        )
+        val service = createService(MockEngine { request ->
+            if (request.url.encodedPath == "/.well-known/openid-configuration") {
+                respond(metadataWithIss, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            } else {
+                respondError(HttpStatusCode.NotFound)
+            }
+        })
+
+        assertTrue(service.validateCallbackIssuer(null) is Either.Left)
+        assertTrue(service.validateCallbackIssuer("https://evil.example.com") is Either.Left)
+        assertTrue(service.validateCallbackIssuer("https://auth.example.com") is Either.Right)
+    }
 }

@@ -338,7 +338,36 @@ fun Route.kbffAuthRoutes(
             call.disableAuthCaching()
             val code = call.parameters["code"]
             val state = call.parameters["state"]
+            val errorParam = call.parameters["error"]
+            val receivedIssuer = call.parameters["iss"]
             logger.debug("Handling OIDC callback request")
+
+            val cookieName = loginBindingCookieName(config)
+            val browserCookieName = browserGenerationCookieName(config)
+            val bindingIds = call.cookieValues(cookieName)
+            val bindingId = bindingIds.singleOrNull()?.takeIf(::isValidLoginBindingId)
+            val browserId = call.cookieValues(browserCookieName).singleOrNull()?.takeIf(::isValidLoginBindingId)
+
+            if (!errorParam.isNullOrBlank()) {
+                if (!state.isNullOrBlank() && bindingId != null && browserId != null) {
+                    val errKey = loginTransactionKey(state)
+                    val errTxJson = loginTransactionStorage.readSession(errKey).getOrNull()
+                    val errTx = errTxJson?.let { runCatching { Json.decodeFromString<StoredLoginTransaction>(it) }.getOrNull() }
+                    if (
+                        errTx != null &&
+                        constantTimeEquals(errTx.bindingId, bindingId) &&
+                        constantTimeEquals(errTx.browserId, browserId) &&
+                        constantTimeEquals(errTx.session.state, state)
+                    ) {
+                        loginTransactionStorage.consume(errKey)
+                        loginBindingCoordinator.remove(bindingId)
+                        call.clearLoginBindingCookie(cookieName, config)
+                    }
+                }
+                call.respondInvalidLoginTransaction()
+                return@get
+            }
+
             if (code.isNullOrBlank() || state.isNullOrBlank()) {
                 call.respondInvalidLoginTransaction()
                 return@get
@@ -350,11 +379,6 @@ fun Route.kbffAuthRoutes(
                 return@get
             }
 
-            val cookieName = loginBindingCookieName(config)
-            val browserCookieName = browserGenerationCookieName(config)
-            val bindingIds = call.cookieValues(cookieName)
-            val bindingId = bindingIds.singleOrNull()?.takeIf(::isValidLoginBindingId)
-            val browserId = call.cookieValues(browserCookieName).singleOrNull()?.takeIf(::isValidLoginBindingId)
             if (bindingId == null || browserId == null) {
                 call.respondInvalidLoginTransaction()
                 return@get
@@ -426,6 +450,16 @@ fun Route.kbffAuthRoutes(
 
             var committed = false
             try {
+                when (val issuerValidation = oidcService.validateCallbackIssuer(receivedIssuer)) {
+                    is arrow.core.Either.Left -> {
+                        logger.warn("OIDC callback issuer validation failed")
+                        call.respondOidcError(issuerValidation.value)
+                        return@get
+                    }
+
+                    is arrow.core.Either.Right -> Unit
+                }
+
                 val codeVerifier = loginSession.codeVerifier
                 val updatedSession = when (
                     val tokenResult = oidcService.exchangeCodeForTokens(code, codeVerifier, loginSession)
