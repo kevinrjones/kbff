@@ -299,7 +299,13 @@ class OidcService(
         return mapJsonToSession(json, session, idToken, claims)
     }
 
-    suspend fun refreshTokens(refreshToken: String, session: KbffSession? = null): Either<OidcFlowError, KbffSession> {
+    suspend fun refreshTokens(refreshToken: String, session: KbffSession): Either<OidcFlowError, KbffSession> =
+        refreshTokensInternal(refreshToken, session)
+
+    internal suspend fun refreshTokensWithoutSessionValidation(refreshToken: String): Either<OidcFlowError, KbffSession> =
+        refreshTokensInternal(refreshToken, null)
+
+    private suspend fun refreshTokensInternal(refreshToken: String, session: KbffSession?): Either<OidcFlowError, KbffSession> {
         if (refreshToken.isBlank()) return ValidationError("Missing refresh token").left()
         if (session != null) {
             if (session.refreshToken.isNullOrBlank() || !constantTimeEquals(session.refreshToken, refreshToken)) {

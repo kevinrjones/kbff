@@ -252,7 +252,7 @@ class OidcServiceTest {
                 clientSecret = "new-secret"
                 redirectUri = "https://app.example.com/callback"
             }
-            val requests = List(10) { async { service.refreshTokens("refresh-token", null) } }
+            val requests = List(10) { async { service.refreshTokensWithoutSessionValidation("refresh-token") } }
             requests.forEach { assertTrue(it.await() is Either.Right) }
             val expected = java.util.Base64.getEncoder().encodeToString("old-client:old-secret".toByteArray())
             assertEquals(List(10) { "Basic $expected" }, credentials.toList())
@@ -387,7 +387,7 @@ class OidcServiceTest {
         }
         
         val service = createService(mockEngine)
-        val sessionResult = service.refreshTokens("old-refresh-token")
+        val sessionResult = service.refreshTokensWithoutSessionValidation("old-refresh-token")
         val session = when (sessionResult) {
             is Either.Left -> error("Expected refreshed session, got ${sessionResult.value.message}")
             is Either.Right -> sessionResult.value
@@ -940,7 +940,7 @@ class OidcServiceTest {
         }
         val service = OidcService(HttpClient(mockEngine), config)
 
-        service.refreshTokens("refresh-token")
+        service.refreshTokensWithoutSessionValidation("refresh-token")
         service.getAuthorizationUrl("state123", "nonce456", "challenge789")
 
         expectThat(seenHeaders).containsExactly(expectedHeader, expectedHeader)
@@ -1171,7 +1171,7 @@ class OidcServiceTest {
             }
         })
 
-        val result = service.refreshTokens("old-refresh")
+        val result = service.refreshTokensWithoutSessionValidation("old-refresh")
         assertTrue(result is Either.Left<*>)
     }
 
@@ -1395,7 +1395,7 @@ class OidcServiceTest {
                     else -> respondError(HttpStatusCode.NotFound)
                 }
             })
-            val result = service.refreshTokens("old-refresh")
+            val result = service.refreshTokensWithoutSessionValidation("old-refresh")
             assertTrue(result is Either.Left, "Expected rejection for $body")
         }
 
@@ -1408,7 +1408,7 @@ class OidcServiceTest {
             }
         })
         val before = System.currentTimeMillis()
-        val overflowResult = overflowService.refreshTokens("old-refresh")
+        val overflowResult = overflowService.refreshTokensWithoutSessionValidation("old-refresh")
         assertTrue(overflowResult is Either.Right)
         val expiresAt = overflowResult.value.expiresAt!!
         assertTrue(expiresAt > before)
@@ -1457,7 +1457,7 @@ class OidcServiceTest {
                 else -> respondError(HttpStatusCode.NotFound)
             }
         })
-        val dnsResult = dnsFailureService.refreshTokens("old-refresh")
+        val dnsResult = dnsFailureService.refreshTokensWithoutSessionValidation("old-refresh")
         assertTrue(dnsResult is Either.Left && dnsResult.value is com.knowledgespike.feature.kbff.domain.model.NetworkError)
     }
 }

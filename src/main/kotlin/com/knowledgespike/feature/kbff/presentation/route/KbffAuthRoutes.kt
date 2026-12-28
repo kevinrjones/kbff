@@ -546,7 +546,12 @@ fun Route.kbffAuthRoutes(
                 return@post
             }
             val session = logoutContext.session
-            if (!call.verifyCsrfToken(config.security, session)) {
+            val csrfValid = if (session != null) {
+                call.verifyCsrfToken(config.security, session)
+            } else {
+                !config.security.enableCsrf || call.isSameOriginExpiredSessionLogout(config.security)
+            }
+            if (!csrfValid) {
                 logger.warn("Logout failed: Missing or invalid CSRF header")
                 call.respond(HttpStatusCode.Forbidden, KbffErrorResponse("forbidden", "Missing or invalid CSRF header"))
                 return@post
@@ -755,6 +760,12 @@ internal fun validateKbffSessionConfiguration(
     if (sameSite == null || (!sameSite.equals("Lax", ignoreCase = true) && !sameSite.equals("Strict", ignoreCase = true))) {
         throw IllegalStateException("Production KbffSession cookie must set SameSite=Lax or SameSite=Strict")
     }
+}
+
+private fun ApplicationCall.isSameOriginExpiredSessionLogout(security: SecurityConfiguration): Boolean {
+    val fetchSite = request.headers["Sec-Fetch-Site"]?.trim()
+    val hasCustomCsrfHeader = !request.headers[security.csrfHeaderName].isNullOrBlank()
+    return fetchSite.equals("same-origin", ignoreCase = true) && hasCustomCsrfHeader
 }
 
 private fun ApplicationCall.disableAuthCaching() {

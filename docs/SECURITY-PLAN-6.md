@@ -16,7 +16,7 @@ Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src
 ### Execution Order & Milestones
 
 - [x] Milestone 1 (High): Workstreams 1–8 complete and verified.
-- [ ] Milestone 2 (Medium): Workstreams 9–19 complete and verified.
+- [x] Milestone 2 (Medium): Workstreams 9–19 complete and verified.
 - [ ] Milestone 3 (Hardening): Workstream 20 complete and verified.
 - [ ] Milestone 4 (Release Gate): all findings have evidence and are ready for release.
 
@@ -390,21 +390,21 @@ Dependencies:
 ### Workstream 19: Expired-Session Logout Cleanup & Safer `refreshTokens` API (Medium — M-11)
 
 #### Objective
-- [ ] Allow clean cookie teardown on expired-session logout without reintroducing logout CSRF, and remove the unsafe `session = null` default on `OidcService.refreshTokens`.
+- [x] Allow clean cookie teardown on expired-session logout without reintroducing logout CSRF, and remove the unsafe `session = null` default on `OidcService.refreshTokens`.
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt`, `domain/service/OidcService.kt`, `KbffAuthRoutesTest.kt`, and `OidcServiceTest.kt`.
+- [x] `presentation/route/KbffAuthRoutes.kt`, `domain/service/OidcService.kt`, `KbffAuthRoutesTest.kt`, and `OidcServiceTest.kt`.
 
 #### Implementation steps
-- [ ] Define safe handling for `POST /bff/logout` when the server-side session is already expired or absent (for example, require same-origin `Sec-Fetch-Site` or a custom header to clear stale cookies while still rejecting cross-site logout attempts).
-- [ ] Require a non-null `KbffSession` on the public `OidcService.refreshTokens` method, and make any sessionless refresh overload internal or explicitly named.
+- [x] Define safe handling for `POST /bff/logout` when the server-side session is already expired or absent (for example, require same-origin `Sec-Fetch-Site` or a custom header to clear stale cookies while still rejecting cross-site logout attempts).
+- [x] Require a non-null `KbffSession` on the public `OidcService.refreshTokens` method, and make any sessionless refresh overload internal or explicitly named.
 
 #### Test updates
-- [ ] Test `POST /bff/logout` after session expiration and confirm stale BFF cookies are cleared while forged cross-origin requests are still rejected.
-- [ ] Confirm callers of `OidcService.refreshTokens` must supply a `KbffSession`.
+- [x] Test `POST /bff/logout` after session expiration and confirm stale BFF cookies are cleared while forged cross-origin requests are still rejected.
+- [x] Confirm callers of `OidcService.refreshTokens` must supply a `KbffSession`.
 
 #### Done criteria
-- [ ] Expired sessions can log out cleanly without cross-site logout CSRF, and `refreshTokens` cannot be called without session validation by accident.
+- [x] Expired sessions can log out cleanly without cross-site logout CSRF, and `refreshTokens` cannot be called without session validation by accident.
 
 ### Workstream 20: Lower-Priority Hardening (Low — L-1 to L-6)
 
@@ -466,5 +466,5 @@ Dependencies:
 - [x] Finding M-8 -> Workstream 16 -> early-response security headers, single CSP, HSTS, and CSRF ordering evidence.
 - [x] Finding M-9 -> Workstream 17 -> per-session proxy concurrency isolation evidence.
 - [x] Finding M-10 -> Workstream 18 -> instance-scoped JWKS executors and single-flight refresh evidence.
-- [ ] Finding M-11 -> Workstream 19 -> expired-session logout cleanup and non-null `refreshTokens` API evidence.
+- [x] Finding M-11 -> Workstream 19 -> expired-session logout cleanup and non-null `refreshTokens` API evidence.
 - [ ] Findings L-1 to L-6 -> Workstream 20 -> session artifact cleanup, clock skew, Host port, entropy, validation/IPv6, and dependency/README evidence.

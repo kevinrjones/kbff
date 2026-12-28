@@ -971,6 +971,39 @@ class KbffAuthRoutesTest {
     }
 
     @Test
+    fun `expired session logout clears stale cookies for same-origin requests while rejecting cross-site requests`() = testApplication {
+        val oidcService = mockk<OidcService>(relaxed = true)
+        coEvery { oidcService.getLogoutUrl(any()) } returns null.right()
+        val storage = InMemoryKbffSessionStorage()
+        val config = testAuthConfiguration().apply { security { enableCsrf = true } }
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            routing { kbffAuthRoutes(oidcService, config, sessionStorage = storage) }
+        }
+
+        val noRedirectClient = createClient { followRedirects = false }
+        // Cross-site forged logout without same-origin signal is rejected with 403
+        val crossSite = noRedirectClient.post("/bff/logout") {
+            header("Sec-Fetch-Site", "cross-site")
+            header("X-CSRF", "stale-token")
+            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+        }
+        assertEquals(HttpStatusCode.Forbidden, crossSite.status)
+
+        // Same-origin SPA logout after session expiry succeeds and clears stale cookies
+        val sameOrigin = noRedirectClient.post("/bff/logout") {
+            header("Sec-Fetch-Site", "same-origin")
+            header("X-CSRF", "stale-token")
+            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+        }
+        assertEquals(HttpStatusCode.OK, sameOrigin.status)
+        val setCookies = sameOrigin.headers.getAll(HttpHeaders.SetCookie).orEmpty()
+        assertTrue(setCookies.any { it.startsWith("KBFF_LOGIN_BINDING=") && it.contains("Max-Age=0") })
+        assertTrue(setCookies.any { it.startsWith("KBFF_BROWSER_GENERATION=") && it.contains("Max-Age=0") })
+    }
+
+    @Test
     fun `route registration fails fast when sessionStorage does not match Ktor Sessions storage`() {
         val storageA = InMemoryKbffSessionStorage()
         val storageB = InMemoryKbffSessionStorage()
