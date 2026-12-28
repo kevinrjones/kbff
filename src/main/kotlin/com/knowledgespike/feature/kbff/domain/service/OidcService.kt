@@ -84,7 +84,9 @@ import kotlin.coroutines.resume
  */
 class OidcService(
     httpClient: HttpClient,
-    configuration: KbffConfiguration
+    configuration: KbffConfiguration,
+    jwksPoolSize: Int = DEFAULT_JWKS_POOL_SIZE,
+    jwksQueueCapacity: Int = DEFAULT_JWKS_QUEUE_CAPACITY
 ) {
     private val configuration = configuration.snapshot()
     private val logger = LoggerFactory.getLogger(OidcService::class.java)
@@ -96,13 +98,45 @@ class OidcService(
     )
 
     private val jwksSslSocketFactory: SSLSocketFactory
+    private val jwksValidationExecutor: ThreadPoolExecutor
+    private val jwksRequestExecutor: ThreadPoolExecutor
+    private val jwksDisconnectExecutor: ThreadPoolExecutor
 
     init {
+        require(jwksPoolSize > 0) { "jwksPoolSize must be positive" }
+        require(jwksQueueCapacity > 0) { "jwksQueueCapacity must be positive" }
         this.configuration.validate()
         val customTrustManager = this.configuration.oidc.sslCertificatePath
             ?.takeIf { it.isNotBlank() }
             ?.let(::loadCombinedTrustManager)
         jwksSslSocketFactory = createSslSocketFactory(customTrustManager)
+        jwksValidationExecutor = ThreadPoolExecutor(
+            jwksPoolSize,
+            jwksPoolSize,
+            0L,
+            TimeUnit.MILLISECONDS,
+            ArrayBlockingQueue(jwksQueueCapacity),
+            { runnable -> Thread(runnable, "kbff-jwks-validation").apply { isDaemon = true } },
+            ThreadPoolExecutor.AbortPolicy()
+        )
+        jwksRequestExecutor = ThreadPoolExecutor(
+            jwksPoolSize,
+            jwksPoolSize,
+            0L,
+            TimeUnit.MILLISECONDS,
+            ArrayBlockingQueue(jwksQueueCapacity),
+            { runnable -> Thread(runnable, "kbff-jwks-request").apply { isDaemon = true } },
+            ThreadPoolExecutor.AbortPolicy()
+        )
+        jwksDisconnectExecutor = ThreadPoolExecutor(
+            jwksPoolSize,
+            jwksPoolSize,
+            0L,
+            TimeUnit.MILLISECONDS,
+            ArrayBlockingQueue(jwksQueueCapacity),
+            { runnable -> Thread(runnable, "kbff-jwks-disconnect").apply { isDaemon = true } },
+            ThreadPoolExecutor.DiscardPolicy()
+        )
         if (this.configuration.oidc.sslTrustAll) {
             logger.warn("sslTrustAll=true does not configure TLS; the injected engine must be configured separately.")
         }
@@ -131,12 +165,16 @@ class OidcService(
 
     @Volatile
     private var validatorCache: CachedValidator? = null
+    private val jwksRefreshLock = Any()
     private val lastJwksRequestNanos = AtomicLong(
         System.nanoTime() - TimeUnit.MILLISECONDS.toNanos(JWKS_REFRESH_INTERVAL_MILLIS)
     )
 
     fun close() {
         oidcHttpClient.close()
+        jwksValidationExecutor.shutdownNow()
+        jwksRequestExecutor.shutdownNow()
+        jwksDisconnectExecutor.shutdownNow()
     }
 
     fun generateState(): String = generateRandomString(32)
@@ -596,10 +634,16 @@ class OidcService(
                 val claims = try {
                     cached.validator.validate(token, validationNonce)
                 } catch (_: BadJWSException) {
-                    cached.source.jwkSetSource.getJWKSet(
-                        JWKSetCacheRefreshEvaluator.forceRefresh(), System.currentTimeMillis(), null
-                    )
-                    cached.validator.validate(token, validationNonce)
+                    synchronized(jwksRefreshLock) {
+                        try {
+                            cached.validator.validate(token, validationNonce)
+                        } catch (_: BadJWSException) {
+                            cached.source.jwkSetSource.getJWKSet(
+                                JWKSetCacheRefreshEvaluator.forceRefresh(), System.currentTimeMillis(), null
+                            )
+                            cached.validator.validate(token, validationNonce)
+                        }
+                    }
                 }
                 continuation.resume(claims)
             } catch (error: Exception) {
@@ -608,11 +652,11 @@ class OidcService(
         }
         continuation.invokeOnCancellation {
             task.cancel(true)
-            JWKS_VALIDATION_EXECUTOR.remove(task)
+            jwksValidationExecutor.remove(task)
         }
         try {
-            JWKS_VALIDATION_EXECUTOR.execute(task)
-            if (task.isCancelled) JWKS_VALIDATION_EXECUTOR.remove(task)
+            jwksValidationExecutor.execute(task)
+            if (task.isCancelled) jwksValidationExecutor.remove(task)
         } catch (error: RejectedExecutionException) {
             continuation.resumeWithException(error)
         }
@@ -956,7 +1000,7 @@ class OidcService(
         if (endpoint == null || !isTrustedEndpoint(endpoint)) {
             throw IOException("JWKS endpoint is outside the configured trust policy")
         }
-        reserveJwksRequest()
+        checkJwksRateLimit()
 
         val oidc = configuration.oidc
         val connection = url.openConnection() as? HttpURLConnection
@@ -978,13 +1022,14 @@ class OidcService(
                 if (content.size > MAX_JWKS_BYTES) {
                     throw IOException("JWKS response exceeds the configured size limit")
                 }
+                lastJwksRequestNanos.set(System.nanoTime())
                 Resource(String(content, StandardCharsets.UTF_8), connection.contentType)
             } finally {
                 connection.disconnect()
             }
         }
         try {
-            JWKS_REQUEST_EXECUTOR.execute(request)
+            jwksRequestExecutor.execute(request)
         } catch (_: RejectedExecutionException) {
             connection.disconnect()
             throw IOException("JWKS retrieval capacity is full")
@@ -993,12 +1038,12 @@ class OidcService(
             request.get(oidc.requestTimeoutMillis, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
             request.cancel(true)
-            JWKS_REQUEST_EXECUTOR.remove(request)
+            jwksRequestExecutor.remove(request)
             disconnectJwksConnection(connection)
             throw IOException("JWKS request exceeded its total deadline")
         } catch (interrupted: InterruptedException) {
             request.cancel(true)
-            JWKS_REQUEST_EXECUTOR.remove(request)
+            jwksRequestExecutor.remove(request)
             disconnectJwksConnection(connection)
             Thread.currentThread().interrupt()
             throw IOException("JWKS request was interrupted", interrupted)
@@ -1007,14 +1052,11 @@ class OidcService(
         }
     }
 
-    private fun reserveJwksRequest() {
-        while (true) {
-            val previous = lastJwksRequestNanos.get()
-            val now = System.nanoTime()
-            if (now - previous < TimeUnit.MILLISECONDS.toNanos(JWKS_REFRESH_INTERVAL_MILLIS)) {
-                throw IOException("JWKS retrieval rate limit reached")
-            }
-            if (lastJwksRequestNanos.compareAndSet(previous, now)) return
+    private fun checkJwksRateLimit() {
+        val previous = lastJwksRequestNanos.get()
+        val now = System.nanoTime()
+        if (now - previous < TimeUnit.MILLISECONDS.toNanos(JWKS_REFRESH_INTERVAL_MILLIS)) {
+            throw IOException("JWKS retrieval rate limit reached")
         }
     }
 
@@ -1027,7 +1069,7 @@ class OidcService(
 
     private fun disconnectJwksConnection(connection: HttpURLConnection) {
         runCatching {
-            JWKS_DISCONNECT_EXECUTOR.execute { connection.disconnect() }
+            jwksDisconnectExecutor.execute { connection.disconnect() }
         }
     }
 
@@ -1095,33 +1137,8 @@ class OidcService(
         private const val JWKS_CACHE_TTL_MILLIS = 300_000L
         private const val JWKS_REFRESH_INTERVAL_MILLIS = 1_000L
         private const val DEFAULT_READ_BUFFER_SIZE = 8192
-        private val JWKS_VALIDATION_EXECUTOR = ThreadPoolExecutor(
-            4,
-            4,
-            0L,
-            TimeUnit.MILLISECONDS,
-            ArrayBlockingQueue(32),
-            { runnable -> Thread(runnable, "kbff-jwks-validation").apply { isDaemon = true } },
-            ThreadPoolExecutor.AbortPolicy()
-        )
-        private val JWKS_REQUEST_EXECUTOR = ThreadPoolExecutor(
-            4,
-            4,
-            0L,
-            TimeUnit.MILLISECONDS,
-            ArrayBlockingQueue(32),
-            { runnable -> Thread(runnable, "kbff-jwks-request").apply { isDaemon = true } },
-            ThreadPoolExecutor.AbortPolicy()
-        )
-        private val JWKS_DISCONNECT_EXECUTOR = ThreadPoolExecutor(
-            4,
-            4,
-            0L,
-            TimeUnit.MILLISECONDS,
-            ArrayBlockingQueue(32),
-            { runnable -> Thread(runnable, "kbff-jwks-disconnect").apply { isDaemon = true } },
-            ThreadPoolExecutor.DiscardPolicy()
-        )
+        private const val DEFAULT_JWKS_POOL_SIZE = 4
+        private const val DEFAULT_JWKS_QUEUE_CAPACITY = 64
 
         fun clampTimeoutMillis(millis: Long): Int =
             millis.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()

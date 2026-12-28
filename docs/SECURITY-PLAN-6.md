@@ -372,20 +372,20 @@ Dependencies:
 ### Workstream 18: Instance-Scoped JWKS Executors & Single-Flight Refresh (Medium — M-10)
 
 #### Objective
-- [ ] Prevent cross-instance thread-pool starvation and pre-fetch JWKS rate-limit exhaustion during key rotation.
+- [x] Prevent cross-instance thread-pool starvation and pre-fetch JWKS rate-limit exhaustion during key rotation.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt` and `OidcServiceIdTokenValidationTest.kt`.
+- [x] `domain/service/OidcService.kt` and `OidcServiceIdTokenValidationTest.kt`.
 
 #### Implementation steps
-- [ ] Replace process-wide static `JWKS_VALIDATION_EXECUTOR` and `JWKS_REQUEST_EXECUTOR` with instance-scoped executors closed in `OidcService.close()`, with configurable sizing.
-- [ ] Coalesce concurrent JWKS refreshes (single-flight) and avoid consuming the refresh rate-limit slot before a fetch succeeds.
+- [x] Replace process-wide static `JWKS_VALIDATION_EXECUTOR` and `JWKS_REQUEST_EXECUTOR` with instance-scoped executors closed in `OidcService.close()`, with configurable sizing.
+- [x] Coalesce concurrent JWKS refreshes (single-flight) and avoid consuming the refresh rate-limit slot before a fetch succeeds.
 
 #### Test updates
-- [ ] Run >36 simultaneous ID-token validations during a simulated key rotation with a 500ms JWKS delay and confirm no `RejectedExecutionException` or false lockout occurs.
+- [x] Run >36 simultaneous ID-token validations during a simulated key rotation with a 500ms JWKS delay and confirm no `RejectedExecutionException` or false lockout occurs.
 
 #### Done criteria
-- [ ] JWKS validation and key-rotation bursts remain isolated per `OidcService` instance and coalesce cleanly under load.
+- [x] JWKS validation and key-rotation bursts remain isolated per `OidcService` instance and coalesce cleanly under load.
 
 ### Workstream 19: Expired-Session Logout Cleanup & Safer `refreshTokens` API (Medium — M-11)
 
@@ -465,6 +465,6 @@ Dependencies:
 - [x] Finding M-7 -> Workstream 15 -> proxy `Content-Type`, `Content-Encoding`, `WWW-Authenticate`, `Expires`, `Location`, and `OPTIONS` hardening evidence.
 - [x] Finding M-8 -> Workstream 16 -> early-response security headers, single CSP, HSTS, and CSRF ordering evidence.
 - [x] Finding M-9 -> Workstream 17 -> per-session proxy concurrency isolation evidence.
-- [ ] Finding M-10 -> Workstream 18 -> instance-scoped JWKS executors and single-flight refresh evidence.
+- [x] Finding M-10 -> Workstream 18 -> instance-scoped JWKS executors and single-flight refresh evidence.
 - [ ] Finding M-11 -> Workstream 19 -> expired-session logout cleanup and non-null `refreshTokens` API evidence.
 - [ ] Findings L-1 to L-6 -> Workstream 20 -> session artifact cleanup, clock skew, Host port, entropy, validation/IPv6, and dependency/README evidence.

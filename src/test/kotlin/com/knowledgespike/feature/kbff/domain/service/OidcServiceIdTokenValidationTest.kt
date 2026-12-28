@@ -857,7 +857,7 @@ class OidcServiceIdTokenValidationTest {
             start()
         }
         val uri = "http://127.0.0.1:${server.address.port}/jwks"
-        val services = (1..4).map { createService(uri, tokenResponse(signedIdToken(key))) }
+        val services = (1..4).map { createService(uri, tokenResponse(signedIdToken(key)), jwksQueueCapacity = 32) }
         val shortDeadline = createService(uri, tokenResponse(signedIdToken(key)), requestTimeoutMillis = 250)
         try {
             runBlocking {
@@ -865,7 +865,8 @@ class OidcServiceIdTokenValidationTest {
                     async(Dispatchers.Default) { service.exchangeCodeForTokens("code", "verifier", loginSession()) }
                 }
                 assertTrue(withContext(Dispatchers.IO) { started.await(3, TimeUnit.SECONDS) })
-                val queued = (1..40).map {
+                // Saturate a single service's instance-scoped queue (4 threads + 32 queue = 36, so 44 overflows by >= 8)
+                val queued = (1..44).map {
                     async(Dispatchers.Default) {
                         services.first().first.exchangeCodeForTokens("code", "verifier", loginSession())
                     }
@@ -949,6 +950,53 @@ class OidcServiceIdTokenValidationTest {
         }
     }
 
+    @Test
+    fun `40 simultaneous validations coalesce single-flight JWKS refresh during key rotation`() {
+        val key1 = RSAKeyGenerator(2048).keyID("key-1").generate()
+        val key2 = RSAKeyGenerator(2048).keyID("key-2").generate()
+        val activeJwks = java.util.concurrent.atomic.AtomicReference(JWKSet(key1.toPublicJWK()).toString())
+        val jwksFetches = AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/jwks") { exchange ->
+                jwksFetches.incrementAndGet()
+                Thread.sleep(150)
+                val body = activeJwks.get().toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        val jwksUri = "http://127.0.0.1:${server.address.port}/jwks"
+        val currentToken = java.util.concurrent.atomic.AtomicReference(tokenResponse(signedIdToken(key1)))
+        val (service, client) = createService(jwksUri, "", tokenBodyProvider = { currentToken.get() })
+        try {
+            runBlocking {
+                // Prime cache with key1
+                assertTrue(service.exchangeCodeForTokens("code", "verifier", loginSession()) is Either.Right)
+                assertEquals(1, jwksFetches.get())
+
+                // Wait past 1s refresh interval and rotate to key2
+                delay(1_050)
+                activeJwks.set(JWKSet(key2.toPublicJWK()).toString())
+                currentToken.set(tokenResponse(signedIdToken(key2)))
+
+                val results = (1..40).map {
+                    async(Dispatchers.Default) {
+                        service.exchangeCodeForTokens("code", "verifier", loginSession())
+                    }
+                }.awaitAll()
+
+                assertTrue(results.all { it is Either.Right }, "Expected all 40 rotated validations to succeed")
+                assertEquals(2, jwksFetches.get(), "Expected single-flight refresh to fetch JWKS exactly once on rotation")
+            }
+        } finally {
+            service.close()
+            client.close()
+            server.stop(0)
+        }
+    }
+
     private fun createService(
         jwksUri: String,
         tokenBody: String,
@@ -959,7 +1007,8 @@ class OidcServiceIdTokenValidationTest {
         discoveryRedirect: String? = null,
         requestTimeoutMillis: Long = 10_000,
         tokenBodyProvider: () -> String = { tokenBody },
-        certificatePath: String? = null
+        certificatePath: String? = null,
+        jwksQueueCapacity: Int = 64
     ): Pair<OidcService, HttpClient> {
         val metadata = """
             {
@@ -1009,7 +1058,7 @@ class OidcServiceIdTokenValidationTest {
             }
         }
         assertEquals(requestTimeoutMillis, configuration.oidc.requestTimeoutMillis)
-        return OidcService(client, configuration) to client
+        return OidcService(client, configuration, jwksQueueCapacity = jwksQueueCapacity) to client
     }
 
     private fun loginSession(nonce: String? = expectedNonce) = KbffSession(
