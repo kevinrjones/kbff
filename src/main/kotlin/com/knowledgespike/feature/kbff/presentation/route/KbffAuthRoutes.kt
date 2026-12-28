@@ -12,6 +12,7 @@ import com.knowledgespike.feature.kbff.presentation.auth.verifyCsrfToken
 import com.knowledgespike.feature.kbff.presentation.auth.installKbffCsrfProtection
 import io.ktor.http.*
 import io.ktor.server.application.*
+import io.ktor.server.plugins.origin
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
@@ -117,6 +118,12 @@ internal class LoginBindingCoordinator(
         true
     }
 
+    fun isTrackedActive(browserId: String): Boolean = synchronized(bindings) {
+        pruneExpired()
+        val entry = browsers[browserId] ?: return@synchronized false
+        !entry.revoked
+    }
+
     fun isRevoked(browserId: String): Boolean = synchronized(bindings) {
         pruneExpired()
         browsers[browserId]?.revoked == true
@@ -127,22 +134,18 @@ internal class LoginBindingCoordinator(
         Unit
     }
 
-    suspend fun revoke(bindingId: String): String? {
+    suspend fun revoke(bindingId: String): Set<String> {
         val entry = synchronized(bindings) {
             pruneExpired()
             bindings[bindingId]?.also { it.users += 1 }
-        } ?: return null
-        return revokeEntry(entry).lastOrNull()
+        } ?: return emptySet()
+        return revokeEntry(entry)
     }
 
     suspend fun revokeBrowser(browserId: String): Set<String> {
         val entry = synchronized(bindings) {
             pruneExpired()
-            (browsers[browserId] ?: if (browsers.size < maxBrowserGenerations) {
-                BrowserEntry().also { browsers[browserId] = it }
-            } else {
-                null
-            })?.also { it.users += 1 }
+            browsers[browserId]?.also { it.users += 1 }
         } ?: return emptySet()
         return revokeEntry(entry)
     }
@@ -230,7 +233,8 @@ fun Route.kbffAuthRoutes(
         idleTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS,
         absoluteTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS,
         trackRevokedSessionIds = false
-    )
+    ),
+    loginClientKeyResolver: (ApplicationCall) -> String = { it.request.origin.remoteHost }
 ) {
     val loginBindingCoordinator = LoginBindingCoordinator()
     val loginAdmission = LoginAdmissionController()
@@ -242,7 +246,7 @@ fun Route.kbffAuthRoutes(
 
     route(loginPath) {
         get {
-            if (!loginAdmission.allow(call.request.local.remoteHost)) {
+            if (!loginAdmission.allow(loginClientKeyResolver(call))) {
                 call.response.headers.append(HttpHeaders.RetryAfter, (LOGIN_ADMISSION_WINDOW_MILLIS / 1_000).toString())
                 call.respond(HttpStatusCode.TooManyRequests, KbffErrorResponse("rate_limited", "Too many login requests"))
                 return@get
@@ -283,7 +287,7 @@ fun Route.kbffAuthRoutes(
             val browserCookieName = browserGenerationCookieName(configuration)
             val existingBrowserId = call.cookieValues(browserCookieName).singleOrNull()
                 ?.takeIf(::isValidLoginBindingId)
-                ?.takeUnless(loginBindingCoordinator::isRevoked)
+                ?.takeIf(loginBindingCoordinator::isTrackedActive)
             val browserId = existingBrowserId ?: java.util.UUID.randomUUID().toString()
             val bindingId = oidcService.generateState()
             val parentSessionId = call.kbffSessionTransportId()?.takeIf { it.isNotBlank() }
@@ -382,6 +386,7 @@ fun Route.kbffAuthRoutes(
 
             val existingSession = call.sessions.get<KbffSession>()
             val transportSessionId = call.kbffSessionTransportId()
+            var claimedPriorContext: LogoutSessionContext? = null
             if (existingSession != null) {
                 if (transportSessionId.isNullOrBlank()) {
                     call.respondSessionConfigurationError()
@@ -395,6 +400,11 @@ fun Route.kbffAuthRoutes(
 
                     is arrow.core.Either.Right -> Unit
                 }
+            } else {
+                val logoutCtx = call.resolveLogoutSessionContext(configuredStorage)
+                if (logoutCtx?.claimedSnapshot != null && logoutCtx.transportId != null) {
+                    claimedPriorContext = logoutCtx
+                }
             }
 
             val consumedTransaction = when (val result = loginTransactionStorage.consume(transactionKey)) {
@@ -406,69 +416,85 @@ fun Route.kbffAuthRoutes(
                 is arrow.core.Either.Right -> result.value
             }
             if (!constantTimeEquals(consumedTransaction, transactionJson)) {
+                loginBindingCoordinator.remove(bindingId)
                 call.respondInvalidLoginTransaction()
                 return@get
             }
 
-            val codeVerifier = loginSession.codeVerifier
-            val updatedSession = when (
-                val tokenResult = oidcService.exchangeCodeForTokens(code, codeVerifier, loginSession)
-            ) {
-                is arrow.core.Either.Left -> {
-                    logger.error("OIDC token exchange failed")
-                    call.respondOidcError(tokenResult.value)
+            var committed = false
+            try {
+                val codeVerifier = loginSession.codeVerifier
+                val updatedSession = when (
+                    val tokenResult = oidcService.exchangeCodeForTokens(code, codeVerifier, loginSession)
+                ) {
+                    is arrow.core.Either.Left -> {
+                        logger.error("OIDC token exchange failed")
+                        call.respondOidcError(tokenResult.value)
+                        return@get
+                    }
+
+                    is arrow.core.Either.Right -> tokenResult.value
+                }
+
+                val accessToken = updatedSession.accessToken
+                val tokenExpiresAt = updatedSession.expiresAt
+                val callbackNow = System.currentTimeMillis()
+                if (accessToken.isNullOrBlank() || tokenExpiresAt == null || tokenExpiresAt <= callbackNow) {
+                    logger.warn("OIDC token exchange returned a missing/blank access token or invalid expiry")
+                    call.respondOidcError(InvalidTokenResponseError("Token response did not contain a valid access token"))
                     return@get
                 }
 
-                is arrow.core.Either.Right -> tokenResult.value
-            }
-
-            val accessToken = updatedSession.accessToken
-            val tokenExpiresAt = updatedSession.expiresAt
-            val callbackNow = System.currentTimeMillis()
-            if (accessToken.isNullOrBlank() || tokenExpiresAt == null || tokenExpiresAt <= callbackNow) {
-                logger.warn("OIDC token exchange returned a missing/blank access token or invalid expiry")
-                call.respondOidcError(InvalidTokenResponseError("Token response did not contain a valid access token"))
-                return@get
-            }
-
-            val expectedSubject = updatedSession.claims.singleOrNull { it.type == "sub" }?.value
-            if (expectedSubject.isNullOrBlank()) {
-                call.respondOidcError(ValidationError("Validated ID token did not contain a subject"))
-                return@get
-            }
-            val userInfoClaims = when (
-                val userInfoResult = oidcService.getUserInfoClaims(accessToken, expectedSubject)
-            ) {
-                is arrow.core.Either.Left -> {
-                    call.respondOidcError(userInfoResult.value)
+                val expectedSubject = updatedSession.claims.singleOrNull { it.type == "sub" }?.value
+                if (expectedSubject.isNullOrBlank()) {
+                    call.respondOidcError(ValidationError("Validated ID token did not contain a subject"))
                     return@get
                 }
+                val userInfoClaims = when (
+                    val userInfoResult = oidcService.getUserInfoClaims(accessToken, expectedSubject)
+                ) {
+                    is arrow.core.Either.Left -> {
+                        call.respondOidcError(userInfoResult.value)
+                        return@get
+                    }
 
-                is arrow.core.Either.Right -> userInfoResult.value
-            }
-            val finalSession = updatedSession.copy(
-                userInfoClaims = userInfoClaims,
-                csrfToken = oidcService.generateState(),
-                createdAt = loginSession.createdAt,
-                lastAccessedAt = callbackNow
-            )
+                    is arrow.core.Either.Right -> userInfoResult.value
+                }
+                val finalSession = updatedSession.copy(
+                    userInfoClaims = userInfoClaims,
+                    csrfToken = oidcService.generateState(),
+                    createdAt = loginSession.createdAt,
+                    lastAccessedAt = callbackNow
+                )
 
-            val redirectUrl = normalizeReturnUrl(
-                returnUrl = loginSession.returnUrl,
-                callbackPath = callbackPath,
-                disallowedPaths = listOf(loginPath, logoutPath)
-            )
-            logger.info("Successfully authenticated user")
-            val rotatedTransportId = java.util.UUID.randomUUID().toString()
-            val committed = loginBindingCoordinator.commit(bindingId, rotatedTransportId) {
-                transportSessionId?.let { configuredStorage.invalidate(it) }
-                call.attributes.put(KTOR_SESSION_ID_ATTRIBUTE, rotatedTransportId)
-                call.sessions.set(finalSession)
-                call.clearLoginBindingCookie(cookieName, configuration)
-                call.respondRedirect(redirectUrl)
+                val redirectUrl = normalizeReturnUrl(
+                    returnUrl = loginSession.returnUrl,
+                    callbackPath = callbackPath,
+                    disallowedPaths = listOf(loginPath, logoutPath)
+                )
+                logger.info("Successfully authenticated user")
+                val rotatedTransportId = java.util.UUID.randomUUID().toString()
+                committed = loginBindingCoordinator.commit(bindingId, rotatedTransportId) {
+                    when {
+                        transportSessionId != null -> configuredStorage.invalidate(transportSessionId)
+                        claimedPriorContext?.claimedSnapshot != null && claimedPriorContext.transportId != null -> {
+                            (configuredStorage as? KbffRefreshSessionStorage)?.invalidateClaimedSession(
+                                claimedPriorContext.transportId,
+                                claimedPriorContext.claimedSnapshot
+                            )
+                        }
+                    }
+                    call.attributes.put(KTOR_SESSION_ID_ATTRIBUTE, rotatedTransportId)
+                    call.sessions.set(finalSession)
+                    call.clearLoginBindingCookie(cookieName, configuration)
+                    call.respondRedirect(redirectUrl)
+                }
+                if (!committed) call.respondInvalidLoginTransaction()
+            } finally {
+                if (!committed) {
+                    loginBindingCoordinator.remove(bindingId)
+                }
             }
-            if (!committed) call.respondInvalidLoginTransaction()
         }
     }
 
@@ -501,7 +527,7 @@ fun Route.kbffAuthRoutes(
             }
             val pendingSessionIds = when {
                 browserId != null -> loginBindingCoordinator.revokeBrowser(browserId)
-                bindingId != null -> setOfNotNull(loginBindingCoordinator.revoke(bindingId))
+                bindingId != null -> loginBindingCoordinator.revoke(bindingId)
                 else -> emptySet()
             }
             val idsToRevoke = (parentSessionIds + pendingSessionIds + if (hasExistingServerSession) listOfNotNull(currentSessionId) else emptyList()).distinct()

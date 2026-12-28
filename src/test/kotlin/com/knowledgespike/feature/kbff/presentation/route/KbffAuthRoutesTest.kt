@@ -293,7 +293,7 @@ class KbffAuthRoutesTest {
         val coordinator = LoginBindingCoordinator()
         assertTrue(coordinator.register("binding-one"))
 
-        assertEquals(null, coordinator.revoke("binding-one"))
+        assertEquals(emptySet(), coordinator.revoke("binding-one"))
         var committed = false
         val accepted = coordinator.commit("binding-one", "transport-session") {
             committed = true
@@ -374,7 +374,7 @@ class KbffAuthRoutesTest {
         val now = AtomicLong(1_000)
         val coordinator = LoginBindingCoordinator(now::get)
         assertTrue(coordinator.register("binding"))
-        assertEquals(null, coordinator.revoke("binding"))
+        assertEquals(emptySet(), coordinator.revoke("binding"))
         now.addAndGet(KbffSession.ABSOLUTE_TIMEOUT_MILLIS + LOGIN_TRANSACTION_TTL_MILLIS + 1)
         assertTrue(coordinator.register("binding"))
     }
@@ -395,6 +395,138 @@ class KbffAuthRoutesTest {
         assertTrue(coordinator.register("binding", "browser", "parent"))
         assertEquals(emptySet(), coordinator.revokeParent("untracked-parent"))
         assertTrue(coordinator.register("late-binding", "browser", "parent"))
+    }
+
+    @Test
+    fun `revokeBrowser ignores unknown browser ids without exhausting capacity`() = runBlocking {
+        val coordinator = LoginBindingCoordinator(maxBrowserGenerations = 5)
+        repeat(100) { idx ->
+            assertEquals(emptySet(), coordinator.revokeBrowser("unknown-browser-$idx"))
+        }
+        assertTrue(coordinator.register("valid-binding", "valid-browser"))
+    }
+
+    @Test
+    fun `revoke by bindingId returns all committed sessions in the browser entry`() = runBlocking {
+        val coordinator = LoginBindingCoordinator()
+        assertTrue(coordinator.register("binding-1", "shared-browser"))
+        assertTrue(coordinator.commit("binding-1", "session-1") {})
+        assertTrue(coordinator.register("binding-2", "shared-browser"))
+        assertTrue(coordinator.commit("binding-2", "session-2") {})
+        assertTrue(coordinator.register("binding-3", "shared-browser"))
+
+        val revoked = coordinator.revoke("binding-3")
+        assertEquals(setOf("session-1", "session-2"), revoked)
+    }
+
+    @Test
+    fun `login admission isolates clients when custom client key resolver uses forwarded address`() = testApplication {
+        val oidcService = mockk<OidcService>(relaxed = true)
+        every { oidcService.generateState() } answers { java.util.UUID.randomUUID().toString() }
+        every { oidcService.generateNonce() } returns "nonce"
+        every { oidcService.generateCodeVerifier() } returns "verifier"
+        every { oidcService.generateCodeChallenge(any()) } returns "challenge"
+        coEvery { oidcService.getAuthorizationUrl(any(), any(), any()) } returns "https://auth.example.com/authorize".right()
+        val storage = InMemoryKbffSessionStorage()
+        val config = testAuthConfiguration()
+
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            routing {
+                kbffAuthRoutes(
+                    oidcService = oidcService,
+                    configuration = config,
+                    sessionStorage = storage,
+                    loginClientKeyResolver = { call ->
+                        call.request.headers["X-Forwarded-For"]?.substringBefore(",")?.trim()
+                            ?: call.request.local.remoteHost
+                    }
+                )
+            }
+        }
+
+        val noRedirectClient = createClient { followRedirects = false }
+        repeat(10) {
+            val res = noRedirectClient.get("/bff/login") { header("X-Forwarded-For", "203.0.113.10") }
+            assertEquals(HttpStatusCode.Found, res.status)
+        }
+        val throttled = noRedirectClient.get("/bff/login") { header("X-Forwarded-For", "203.0.113.10") }
+        assertEquals(HttpStatusCode.TooManyRequests, throttled.status)
+
+        val otherClient = noRedirectClient.get("/bff/login") { header("X-Forwarded-For", "203.0.113.20") }
+        assertEquals(HttpStatusCode.Found, otherClient.status)
+    }
+
+    @Test
+    fun `re-login callback revokes an active claimed refresh session`() = testApplication {
+        val storage = InMemoryKbffSessionStorage()
+        val now = System.currentTimeMillis()
+        val priorTransportId = "prior-claimed-session"
+        val priorSession = KbffSession(
+            sessionId = "prior-session-id",
+            accessToken = "old-token",
+            refreshToken = "old-refresh",
+            csrfToken = "old-csrf",
+            expiresAt = now + 60_000,
+            createdAt = now,
+            lastAccessedAt = now
+        )
+        val serializer = object : SessionSerializer<KbffSession> {
+            override fun deserialize(text: String) = Json.decodeFromString(KbffSession.serializer(), text)
+            override fun serialize(session: KbffSession) = Json.encodeToString(KbffSession.serializer(), session)
+        }
+        storage.write(priorTransportId, serializer.serialize(priorSession))
+        val snap = requireNotNull(storage.readRefreshSnapshot(priorTransportId))
+        val claim = requireNotNull(storage.claimRefresh(priorTransportId, snap.generation, snap.refreshGeneration))
+
+        val oidcService = mockk<OidcService>(relaxed = true)
+        val stateHolder = java.util.concurrent.atomic.AtomicReference<String>()
+        every { oidcService.generateState() } answers { java.util.UUID.randomUUID().toString() }
+        every { oidcService.generateNonce() } returns "nonce"
+        every { oidcService.generateCodeVerifier() } returns "verifier"
+        every { oidcService.generateCodeChallenge(any()) } returns "challenge"
+        coEvery { oidcService.getAuthorizationUrl(any(), any(), any()) } answers {
+            stateHolder.set(firstArg())
+            "https://auth.example.com/authorize".right()
+        }
+        coEvery { oidcService.exchangeCodeForTokens("relogin-code", any(), any()) } returns KbffSession(
+            sessionId = "new-session",
+            accessToken = "new-access",
+            expiresAt = System.currentTimeMillis() + 60_000,
+            claims = listOf(KbffClaim("sub", "user-1"))
+        ).right()
+        coEvery { oidcService.getUserInfoClaims(any(), any()) } returns emptyList<KbffClaim>().right()
+
+        val config = testAuthConfiguration()
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage) {
+                    this.serializer = serializer
+                }
+            }
+            routing {
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
+            }
+        }
+
+        val noRedirectClient = createClient { followRedirects = false }
+        val loginRes = noRedirectClient.get("/bff/login") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=$priorTransportId")
+        }
+        assertEquals(HttpStatusCode.Found, loginRes.status)
+        val loginCookies = loginRes.headers.getAll(HttpHeaders.SetCookie).orEmpty()
+            .map { it.substringBefore(";") }
+            .filterNot { it.startsWith("KBFF_SESSION=") }
+            .joinToString("; ")
+
+        val callbackRes = noRedirectClient.get("/signin-oidc?code=relogin-code&state=${stateHolder.get()}") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=$priorTransportId; $loginCookies")
+        }
+        assertEquals(HttpStatusCode.Found, callbackRes.status)
+        // Prior claimed session must be revoked so its in-flight refresh cannot commit
+        assertFalse(storage.commitRefresh(priorTransportId, claim, serializer.serialize(priorSession)))
     }
 
     @Test

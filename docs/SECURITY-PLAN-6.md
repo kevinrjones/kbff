@@ -135,27 +135,27 @@ Dependencies:
 ### Workstream 6: Reverse-Proxy Login DoS & `LoginBindingCoordinator` Hardening (High — H-6)
 
 #### Objective
-- [ ] Prevent a single client from locking out all logins behind a reverse proxy and eliminate `LoginBindingCoordinator` resource leaks and partial revocations.
+- [x] Prevent a single client from locking out all logins behind a reverse proxy and eliminate `LoginBindingCoordinator` resource leaks and partial revocations.
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt`, `domain/model/KbffConfiguration.kt`, and `KbffAuthRoutesTest.kt`.
+- [x] `presentation/route/KbffAuthRoutes.kt`, `domain/model/KbffConfiguration.kt`, and `KbffAuthRoutesTest.kt`.
 
 #### Implementation steps
-- [ ] Make the login admission rate-limit key configurable (or use `call.request.origin.remoteHost` when trusted forwarded headers are enabled) instead of hardcoding `call.request.local.remoteHost`.
-- [ ] In `LoginBindingCoordinator.revokeBrowser(browserId)`, revoke only entries already present in `browsers`; do not allocate new 8h5m entries for unknown client-supplied IDs.
-- [ ] In `GET /bff/login`, reuse `existingBrowserId` only if it is already tracked in `browsers` (or server-signed).
-- [ ] Change `LoginBindingCoordinator.revoke(bindingId)` to return all `entry.sessionIds` (`Set<String>`) instead of `lastOrNull()`.
-- [ ] Call `loginBindingCoordinator.remove(bindingId)` on every `/signin-oidc` failure path after `consume()`.
-- [ ] On `/signin-oidc` re-login, also look up and invalidate any active claimed refresh session via `KbffRefreshSessionStorage`.
+- [x] Make the login admission rate-limit key configurable (or use `call.request.origin.remoteHost` when trusted forwarded headers are enabled) instead of hardcoding `call.request.local.remoteHost`.
+- [x] In `LoginBindingCoordinator.revokeBrowser(browserId)`, revoke only entries already present in `browsers`; do not allocate new 8h5m entries for unknown client-supplied IDs.
+- [x] In `GET /bff/login`, reuse `existingBrowserId` only if it is already tracked in `browsers` (or server-signed).
+- [x] Change `LoginBindingCoordinator.revoke(bindingId)` to return all `entry.sessionIds` (`Set<String>`) instead of `lastOrNull()`.
+- [x] Call `loginBindingCoordinator.remove(bindingId)` on every `/signin-oidc` failure path after `consume()`.
+- [x] On `/signin-oidc` re-login, also look up and invalidate any active claimed refresh session via `KbffRefreshSessionStorage`.
 
 #### Test updates
-- [ ] Test `GET /bff/login` with distinct `X-Forwarded-For` addresses under `XForwardedHeaders` and confirm one client cannot exhaust another client's quota.
-- [ ] Call `revokeBrowser` with `10,001` unknown IDs and confirm logins continue to succeed.
-- [ ] Test `revoke(bindingId)` when a `BrowserEntry` holds multiple committed sessions and confirm all sessions are invalidated.
-- [ ] Trigger `/signin-oidc` token-exchange failures and confirm `bindings` returns to size `0`, and test re-login while a prior session is refresh-claimed.
+- [x] Test `GET /bff/login` with distinct `X-Forwarded-For` addresses under `XForwardedHeaders` and confirm one client cannot exhaust another client's quota.
+- [x] Call `revokeBrowser` with `10,001` unknown IDs and confirm logins continue to succeed.
+- [x] Test `revoke(bindingId)` when a `BrowserEntry` holds multiple committed sessions and confirm all sessions are invalidated.
+- [x] Trigger `/signin-oidc` token-exchange failures and confirm `bindings` returns to size `0`, and test re-login while a prior session is refresh-claimed.
 
 #### Done criteria
-- [ ] Reverse-proxy clients are isolated for login admission, unknown browser IDs cannot exhaust memory, and all login-binding failure and revocation paths clean up completely.
+- [x] Reverse-proxy clients are isolated for login admission, unknown browser IDs cannot exhaust memory, and all login-binding failure and revocation paths clean up completely.
 
 ### Workstream 7: `Cache-Control: no-store` on Auth Endpoints (High — H-7)
 
@@ -453,7 +453,7 @@ Dependencies:
 - [x] Finding H-3 -> Workstream 3 -> matrix-parameter (`..;` / `.;`) traversal rejection evidence.
 - [x] Finding H-4 -> Workstream 4 -> post-logout refresh abort and concurrent refresh-token integrity evidence.
 - [x] Finding H-5 -> Workstream 5 -> revocation tombstone overflow and unknown-ID non-lockout evidence.
-- [ ] Finding H-6 -> Workstream 6 -> reverse-proxy login admission isolation and `LoginBindingCoordinator` cleanup evidence.
+- [x] Finding H-6 -> Workstream 6 -> reverse-proxy login admission isolation and `LoginBindingCoordinator` cleanup evidence.
 - [ ] Finding H-7 -> Workstream 7 -> `Cache-Control: no-store` on `/bff/login`, `/signin-oidc`, and `/bff/user` evidence.
 - [ ] Finding H-8 -> Workstream 8 -> fail-fast production cookie attributes and `SessionStorage` match evidence.
 - [ ] Finding M-1 -> Workstream 9 -> default omission of `id_token_hint` on logout evidence.
