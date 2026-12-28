@@ -2009,6 +2009,48 @@ class KbffProxyRoutesTest {
         assertEquals("/evil.com?next=1", response.headers[HttpHeaders.Location])
     }
 
+    @Test
+    fun `proxy rejects matrix parameter path traversal segments and strips matrix redirects`() = testApplication {
+        val session = newActiveSession()
+        var upstreamHits = 0
+        val httpClient = HttpClient(MockEngine {
+            upstreamHits += 1
+            respond(
+                content = "",
+                status = HttpStatusCode.Found,
+                headers = headersOf(HttpHeaders.Location, "https://downstream.com/api/v1/..;/admin")
+            )
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api/v1") }
+            security { enableCsrf = false }
+        }
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+
+        val noRedirectClient = createClient { followRedirects = false }
+        listOf("/api/..;/admin", "/api/%2e%2e%3b/admin", "/api/.;/admin").forEach { traversalPath ->
+            val badResponse = noRedirectClient.get(traversalPath) {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            }
+            assertEquals(HttpStatusCode.BadRequest, badResponse.status, "Expected 400 for $traversalPath")
+        }
+        assertEquals(0, upstreamHits)
+
+        val redirectResponse = noRedirectClient.get("/api/items") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+        assertEquals(HttpStatusCode.Found, redirectResponse.status)
+        assertEquals(null, redirectResponse.headers[HttpHeaders.Location])
+        assertEquals(1, upstreamHits)
+    }
+
 
 }
 

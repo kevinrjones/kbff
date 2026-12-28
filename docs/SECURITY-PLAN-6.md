@@ -71,21 +71,21 @@ Dependencies:
 ### Workstream 3: Proxy Base-Path Traversal via Matrix Parameters (High — H-3)
 
 #### Objective
-- [ ] Block matrix-parameter traversal segments (`..;`, `.;`) from escaping the configured upstream base path.
+- [x] Block matrix-parameter traversal segments (`..;`, `.;`) from escaping the configured upstream base path.
 
 #### Affected files
-- [ ] `presentation/route/KbffProxyRoutes.kt`, `KbffProxyRoutesTest.kt`, and `KbffProxySecurityIntegrationTest.kt`.
+- [x] `presentation/route/KbffProxyRoutes.kt`, `KbffProxyRoutesTest.kt`, and `KbffProxySecurityIntegrationTest.kt`.
 
 #### Implementation steps
-- [ ] Reject `';'` (or any segment with a matrix parameter whose prefix is `"."`, `".."`, or empty) in `isSafeProxyPathSegment` and `isSafeRedirectPath`.
-- [ ] Verify that the final normalized upstream URI path stays strictly within the configured `endpointUri` base path.
+- [x] Reject `';'` (or any segment with a matrix parameter whose prefix is `"."`, `".."`, or empty) in `isSafeProxyPathSegment` and `isSafeRedirectPath`.
+- [x] Verify that the final normalized upstream URI path stays strictly within the configured `endpointUri` base path.
 
 #### Test updates
-- [ ] Send `/api/..;/admin`, `/api/%2e%2e%3b/admin`, and `/api/.;/admin`, and confirm `400 Bad Request` with zero upstream calls.
-- [ ] Test upstream `Location: /api/v1/..;/admin` and confirm the `Location` header is stripped.
+- [x] Send `/api/..;/admin`, `/api/%2e%2e%3b/admin`, and `/api/.;/admin`, and confirm `400 Bad Request` with zero upstream calls.
+- [x] Test upstream `Location: /api/v1/..;/admin` and confirm the `Location` header is stripped.
 
 #### Done criteria
-- [ ] Matrix-parameter traversal attempts cannot escape the upstream base path in requests or rewritten redirects.
+- [x] Matrix-parameter traversal attempts cannot escape the upstream base path in requests or rewritten redirects.
 
 ### Workstream 4: Coordinated Token Refresh & Concurrency Safety (High — H-4)
 
@@ -450,7 +450,7 @@ Dependencies:
 
 - [x] Finding H-1 -> Workstream 1 -> encoded-slash open redirect and query-preservation evidence.
 - [x] Finding H-2 -> Workstream 2 -> root-mounted proxy `Location` rewrite evidence.
-- [ ] Finding H-3 -> Workstream 3 -> matrix-parameter (`..;` / `.;`) traversal rejection evidence.
+- [x] Finding H-3 -> Workstream 3 -> matrix-parameter (`..;` / `.;`) traversal rejection evidence.
 - [ ] Finding H-4 -> Workstream 4 -> post-logout refresh abort and concurrent refresh-token integrity evidence.
 - [ ] Finding H-5 -> Workstream 5 -> revocation tombstone overflow and unknown-ID non-lockout evidence.
 - [ ] Finding H-6 -> Workstream 6 -> reverse-proxy login admission isolation and `LoginBindingCoordinator` cleanup evidence.

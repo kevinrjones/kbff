@@ -342,7 +342,7 @@ private fun buildTargetUrl(targetBaseUrl: String, call: RoutingCall): Url? {
     val configuredQueryKeys = targetUrl.parameters.names()
     if (call.request.queryParameters.names().any { it in configuredQueryKeys }) return null
 
-    return targetUrl.apply {
+    val built = targetUrl.apply {
         if (remainingPath.isNotEmpty()) {
             val currentPath = encodedPath.removeSuffix("/")
             val newPath = remainingPath.removePrefix("/")
@@ -350,6 +350,10 @@ private fun buildTargetUrl(targetBaseUrl: String, call: RoutingCall): Url? {
         }
         parameters.appendAll(call.request.queryParameters)
     }.build()
+    val baseNormalizedPath = runCatching { URI(targetBaseUrl).normalize().rawPath.orEmpty().removeSuffix("/") }.getOrNull() ?: return null
+    val builtNormalizedPath = runCatching { URI(built.toString()).normalize().rawPath.orEmpty() }.getOrNull() ?: return null
+    if (!builtNormalizedPath.isWithinBasePath(baseNormalizedPath)) return null
+    return built
 }
 
 private fun String.isSafeProxyPathSegment(): Boolean =
@@ -359,6 +363,7 @@ private fun String.isSafeProxyPathSegment(): Boolean =
         '/' !in this &&
         '\\' !in this &&
         '%' !in this &&
+        ';' !in this &&
         none(Char::isISOControl)
 
 /**
@@ -618,7 +623,7 @@ private fun isSafeLocationSyntax(candidate: String): Boolean =
     candidate.isNotEmpty() && candidate.none(Char::isISOControl) && '\\' !in candidate
 
 private fun String.isSafeRedirectPath(): Boolean =
-    '%' !in this && '\\' !in this && "//" !in this &&
+    '%' !in this && '\\' !in this && ';' !in this && "//" !in this &&
         split('/').none { it == "." || it == ".." }
 
 private fun URI.hasSameOrigin(other: URI): Boolean =
