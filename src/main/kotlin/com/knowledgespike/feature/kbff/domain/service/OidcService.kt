@@ -258,7 +258,7 @@ class OidcService(
             is Either.Left -> return validationResult.value.left()
             is Either.Right -> validationResult.value
         }
-        return mapJsonToSession(json, session, idToken, claims).right()
+        return mapJsonToSession(json, session, idToken, claims)
     }
 
     suspend fun refreshTokens(refreshToken: String, session: KbffSession? = null): Either<OidcFlowError, KbffSession> {
@@ -322,7 +322,7 @@ class OidcService(
             claims = replacementClaims,
             userInfoClaims = refreshedUserInfoClaims,
             fallbackRefreshToken = session?.refreshToken ?: refreshToken
-        ).right()
+        )
     }
 
     private suspend fun refreshedIdentityClaims(
@@ -423,11 +423,18 @@ class OidcService(
         claims: List<KbffClaim>,
         userInfoClaims: List<KbffClaim> = existingSession?.userInfoClaims.orEmpty(),
         fallbackRefreshToken: String? = null
-    ): KbffSession {
-        val accessToken = json["access_token"]?.jsonPrimitive?.content
-        val refreshToken = json["refresh_token"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
+    ): Either<OidcFlowError, KbffSession> {
+        val accessToken = (json["access_token"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+            ?: return InvalidTokenResponseError("Token response did not contain a valid access_token").left()
+        val refreshToken = (json["refresh_token"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
             ?: fallbackRefreshToken
-        val expiresIn = json["expires_in"]?.jsonPrimitive?.longOrNull ?: 3600L
+        val expiresIn = (json["expires_in"] as? JsonPrimitive)?.longOrNull
+        if (expiresIn == null || expiresIn <= 0L) {
+            return InvalidTokenResponseError("Token response did not contain a valid positive expires_in").left()
+        }
+        val maxLifetimeMillis = KbffSession.ABSOLUTE_TIMEOUT_MILLIS
+        val expiresInMillis = if (expiresIn > maxLifetimeMillis / 1_000L) maxLifetimeMillis else expiresIn * 1_000L
+        val expiresAt = System.currentTimeMillis() + expiresInMillis
 
         val session = existingSession?.copy() ?: KbffSession(UUID.randomUUID().toString())
 
@@ -435,10 +442,10 @@ class OidcService(
             accessToken = accessToken,
             idToken = idToken,
             refreshToken = refreshToken,
-            expiresAt = System.currentTimeMillis() + (expiresIn * 1000),
+            expiresAt = expiresAt,
             claims = claims,
             userInfoClaims = userInfoClaims
-        )
+        ).right()
     }
 
     suspend fun getUserInfoClaims(

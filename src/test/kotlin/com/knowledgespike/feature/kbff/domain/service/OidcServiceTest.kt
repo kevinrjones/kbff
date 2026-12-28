@@ -1379,4 +1379,39 @@ class OidcServiceTest {
         assertTrue(service.validateCallbackIssuer("https://evil.example.com") is Either.Left)
         assertTrue(service.validateCallbackIssuer("https://auth.example.com") is Either.Right)
     }
+
+    @Test
+    fun `token refresh rejects missing or non-positive expires_in and caps overflowing values`(): Unit = runBlocking {
+        val invalidBodies = listOf(
+            """{"access_token":"a1","token_type":"Bearer","refresh_token":"r1"}""",
+            """{"access_token":"a1","token_type":"Bearer","refresh_token":"r1","expires_in":0}""",
+            """{"access_token":"a1","token_type":"Bearer","refresh_token":"r1","expires_in":-10}"""
+        )
+        invalidBodies.forEach { body ->
+            val service = createService(MockEngine { request ->
+                when (request.url.encodedPath) {
+                    "/.well-known/openid-configuration" -> respond(metadataResponse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                    "/connect/token" -> respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                    else -> respondError(HttpStatusCode.NotFound)
+                }
+            })
+            val result = service.refreshTokens("old-refresh")
+            assertTrue(result is Either.Left, "Expected rejection for $body")
+        }
+
+        val overflowBody = """{"access_token":"a1","token_type":"Bearer","refresh_token":"r1","expires_in":${Long.MAX_VALUE}}"""
+        val overflowService = createService(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(metadataResponse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                "/connect/token" -> respond(overflowBody, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        })
+        val before = System.currentTimeMillis()
+        val overflowResult = overflowService.refreshTokens("old-refresh")
+        assertTrue(overflowResult is Either.Right)
+        val expiresAt = overflowResult.value.expiresAt!!
+        assertTrue(expiresAt > before)
+        assertTrue(expiresAt <= System.currentTimeMillis() + KbffSession.ABSOLUTE_TIMEOUT_MILLIS + 1_000L)
+    }
 }

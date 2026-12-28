@@ -271,20 +271,20 @@ Dependencies:
 ### Workstream 13: Strict Access-Token `expires_in` Handling (Medium — M-5)
 
 #### Objective
-- [ ] Reject missing or invalid `expires_in` values and prevent `Long` overflow on extreme lifetimes.
+- [x] Reject missing or invalid `expires_in` values and prevent `Long` overflow on extreme lifetimes.
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt` and `OidcServiceTest.kt`.
+- [x] `domain/service/OidcService.kt` and `OidcServiceTest.kt`.
 
 #### Implementation steps
-- [ ] Require a positive `expires_in` in `mapJsonToSession` and return `InvalidTokenResponseError` when `expires_in` is missing, zero, or negative instead of defaulting to `3600L`.
-- [ ] Cap or safely compute `expiresAt` without `Long` overflow (for example, saturate or reject values exceeding `KbffSession.ABSOLUTE_TIMEOUT_MILLIS`).
+- [x] Require a positive `expires_in` in `mapJsonToSession` and return `InvalidTokenResponseError` when `expires_in` is missing, zero, or negative instead of defaulting to `3600L`.
+- [x] Cap or safely compute `expiresAt` without `Long` overflow (for example, saturate or reject values exceeding `KbffSession.ABSOLUTE_TIMEOUT_MILLIS`).
 
 #### Test updates
-- [ ] Add tests for omitted `expires_in`, `expires_in = 0`, `expires_in = -10`, and `expires_in = Long.MAX_VALUE`.
+- [x] Add tests for omitted `expires_in`, `expires_in = 0`, `expires_in = -10`, and `expires_in = Long.MAX_VALUE`.
 
 #### Done criteria
-- [ ] Invalid or overflowing `expires_in` values never create fabricated or wrapped session expiry timestamps.
+- [x] Invalid or overflowing `expires_in` values never create fabricated or wrapped session expiry timestamps.
 
 ### Workstream 14: Malformed Provider Response & Network Error Containment (Medium — M-6)
 
@@ -460,7 +460,7 @@ Dependencies:
 - [x] Finding M-2 -> Workstream 10 -> immutable `KbffConfiguration` snapshot enforcement evidence.
 - [x] Finding M-3 -> Workstream 11 -> RFC 9207 `iss` verification and error-callback cleanup evidence.
 - [x] Finding M-4 -> Workstream 12 -> ID-token `at_hash` verification evidence.
-- [ ] Finding M-5 -> Workstream 13 -> missing/invalid/overflowing `expires_in` rejection evidence.
+- [x] Finding M-5 -> Workstream 13 -> missing/invalid/overflowing `expires_in` rejection evidence.
 - [ ] Finding M-6 -> Workstream 14 -> malformed discovery/token JSON and network-exception containment evidence.
 - [ ] Finding M-7 -> Workstream 15 -> proxy `Content-Type`, `Content-Encoding`, `WWW-Authenticate`, `Expires`, `Location`, and `OPTIONS` hardening evidence.
 - [ ] Finding M-8 -> Workstream 16 -> early-response security headers, single CSP, HSTS, and CSRF ordering evidence.
