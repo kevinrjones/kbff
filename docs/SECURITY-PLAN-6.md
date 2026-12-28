@@ -51,22 +51,22 @@ Dependencies:
 ### Workstream 2: Open Redirect in Root Proxy `Location` Rewriting (High — H-2)
 
 #### Objective
-- [ ] Prevent scheme-relative open redirects when a proxy endpoint is mounted at `"/"`.
+- [x] Prevent scheme-relative open redirects when a proxy endpoint is mounted at `"/"`.
 
 #### Affected files
-- [ ] `presentation/route/KbffProxyRoutes.kt`, `domain/model/KbffConfiguration.kt`, and proxy route tests.
+- [x] `presentation/route/KbffProxyRoutes.kt`, `domain/model/KbffConfiguration.kt`, and proxy route tests.
 
 #### Implementation steps
-- [ ] Compute `bffPrefix` in `sanitizeUpstreamLocation` as `""` when `endpoint.path.trim('/')` is empty, and `"/<trimmed>"` otherwise.
-- [ ] Normalize the rewritten `Location` path so it always starts with a single `/` and explicitly reject or strip any result starting with `"//"`.
-- [ ] Validate `ProxyEndpoint.path` in `KbffConfiguration.validate()` to reject invalid path syntax.
+- [x] Compute `bffPrefix` in `sanitizeUpstreamLocation` as `""` when `endpoint.path.trim('/')` is empty, and `"/<trimmed>"` otherwise.
+- [x] Normalize the rewritten `Location` path so it always starts with a single `/` and explicitly reject or strip any result starting with `"//"`.
+- [x] Validate `ProxyEndpoint.path` in `KbffConfiguration.validate()` to reject invalid path syntax.
 
 #### Test updates
-- [ ] Add a test with a proxy endpoint at `"/"` where the upstream returns `302 Location: https://upstream/evil.com`, and confirm the rewritten `Location` is `"/evil.com"` and never `"//evil.com"`.
-- [ ] Add configuration tests for invalid `ProxyEndpoint.path` values.
+- [x] Add a test with a proxy endpoint at `"/"` where the upstream returns `302 Location: https://upstream/evil.com`, and confirm the rewritten `Location` is `"/evil.com"` and never `"//evil.com"`.
+- [x] Add configuration tests for invalid `ProxyEndpoint.path` values.
 
 #### Done criteria
-- [ ] Upstream redirects on root-mounted proxy endpoints never produce scheme-relative `Location` headers.
+- [x] Upstream redirects on root-mounted proxy endpoints never produce scheme-relative `Location` headers.
 
 ### Workstream 3: Proxy Base-Path Traversal via Matrix Parameters (High — H-3)
 
@@ -449,7 +449,7 @@ Dependencies:
 ### Traceability Matrix
 
 - [x] Finding H-1 -> Workstream 1 -> encoded-slash open redirect and query-preservation evidence.
-- [ ] Finding H-2 -> Workstream 2 -> root-mounted proxy `Location` rewrite evidence.
+- [x] Finding H-2 -> Workstream 2 -> root-mounted proxy `Location` rewrite evidence.
 - [ ] Finding H-3 -> Workstream 3 -> matrix-parameter (`..;` / `.;`) traversal rejection evidence.
 - [ ] Finding H-4 -> Workstream 4 -> post-logout refresh abort and concurrent refresh-token integrity evidence.
 - [ ] Finding H-5 -> Workstream 5 -> revocation tombstone overflow and unknown-ID non-lockout evidence.

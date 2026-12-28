@@ -584,11 +584,21 @@ private fun sanitizeUpstreamLocation(rawLocation: String, endpoint: ProxyEndpoin
     val locPath = locationUri.rawPath.orEmpty()
     if (!basePath.isSafeRedirectPath() || !locPath.isSafeRedirectPath() || !locPath.isWithinBasePath(basePath)) return null
     val relativeTail = if (basePath.isEmpty()) locPath else locPath.removePrefix(basePath)
-    val bffPrefix = "/" + endpoint.path.trim('/')
-    if (!bffPrefix.isSafeRedirectPath()) return null
+    val trimmedPath = endpoint.path.trim('/')
+    val bffPrefix = if (trimmedPath.isEmpty()) "" else "/$trimmedPath"
+    if (bffPrefix.isNotEmpty() && !bffPrefix.isSafeRedirectPath()) return null
+    val normalizedTail = when {
+        relativeTail.isEmpty() -> ""
+        relativeTail.startsWith("/") -> relativeTail
+        else -> "/$relativeTail"
+    }
+    val rewrittenPath = "$bffPrefix$normalizedTail".ifEmpty { "/" }
+    if (!rewrittenPath.startsWith("/") || rewrittenPath.startsWith("//") || !rewrittenPath.isSafeRedirectPath()) {
+        return null
+    }
     val query = locationUri.rawQuery?.let { "?$it" }.orEmpty()
     val fragment = locationUri.rawFragment?.let { "#$it" }.orEmpty()
-    return "$bffPrefix$relativeTail$query$fragment"
+    return "$rewrittenPath$query$fragment"
 }
 
 private fun resolveSafeRedirect(rawLocation: String, targetUrl: Url): URI? {

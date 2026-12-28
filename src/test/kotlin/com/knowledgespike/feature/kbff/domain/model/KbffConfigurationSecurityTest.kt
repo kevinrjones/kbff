@@ -250,4 +250,29 @@ class KbffConfigurationSecurityTest {
             ProxyConfiguration(maxRequestBytes = Int.MAX_VALUE.toLong() + 1)
         }
     }
+
+    @Test
+    fun `invalid proxy endpoint paths are rejected during validation`() {
+        val invalidPaths = listOf(
+            "",
+            "api",
+            "//api",
+            "/api//v1",
+            "/api/../admin",
+            "/api/..;/admin",
+            "/api/%2fadmin",
+            "/api?x=1",
+            "/api#frag",
+            "/api\\admin"
+        )
+        invalidPaths.forEach { badPath ->
+            val config = KbffConfiguration().apply {
+                environment(isProduction = false)
+                proxy { endpoint(badPath, "https://api.example.com") }
+            }
+            assertFailsWith<IllegalArgumentException>("Expected failure for path '$badPath'") {
+                config.validate()
+            }
+        }
+    }
 }

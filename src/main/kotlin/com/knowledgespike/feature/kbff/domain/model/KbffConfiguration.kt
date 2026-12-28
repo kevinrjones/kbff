@@ -259,6 +259,9 @@ class KbffConfiguration {
         if (!security.enableCsrf) {
             logger.warn("CSRF protection is disabled (security.enableCsrf=false). Keep CSRF enabled for browser sessions.")
         }
+        proxy.endpoints.forEach { endpoint ->
+            validateProxyEndpointPath(endpoint.path)
+        }
         if (!isProduction) return
 
         if (oidc.authority.isBlank()) {
@@ -293,6 +296,18 @@ class KbffConfiguration {
         }
         proxy.endpoints.forEach { endpoint ->
             requireHttpsUrl(endpoint.targetUrl, "Proxy endpoint ${endpoint.path}")
+        }
+    }
+
+    private fun validateProxyEndpointPath(path: String) {
+        require(path.startsWith("/")) { "Proxy endpoint path must start with '/': $path" }
+        require(!path.startsWith("//") && "//" !in path) { "Proxy endpoint path must not contain '//': $path" }
+        require(path.none { it.isISOControl() || it.isWhitespace() }) { "Proxy endpoint path must not contain whitespace or control characters: $path" }
+        require('\\' !in path && '%' !in path && ';' !in path && '?' !in path && '#' !in path) {
+            "Proxy endpoint path contains disallowed characters: $path"
+        }
+        require(path.split('/').none { it == "." || it == ".." }) {
+            "Proxy endpoint path must not contain dot segments: $path"
         }
     }
 
