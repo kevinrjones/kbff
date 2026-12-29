@@ -451,9 +451,13 @@ fun Route.kbffAuthRoutes(
     route(callbackPath) {
         get {
             call.disableAuthCaching()
+            if (CALLBACK_SINGLE_VALUE_PARAMS.any { name -> (call.parameters.getAll(name)?.size ?: 0) > 1 }) {
+                call.respondInvalidLoginTransaction()
+                return@get
+            }
             val code = call.parameters["code"]
             val state = call.parameters["state"]
-            val errorParam = call.parameters["error"]
+            val hasErrorParam = call.parameters.contains("error")
             val receivedIssuer = call.parameters["iss"]
             logger.debug("Handling OIDC callback request")
 
@@ -463,7 +467,7 @@ fun Route.kbffAuthRoutes(
             val bindingId = bindingIds.singleOrNull()?.takeIf(::isValidLoginBindingId)
             val browserId = call.cookieValues(browserCookieName).singleOrNull()?.takeIf(::isValidLoginBindingId)
 
-            if (!errorParam.isNullOrBlank()) {
+            if (hasErrorParam) {
                 if (!state.isNullOrBlank() && bindingId != null && browserId != null) {
                     val errKey = loginTransactionKey(state)
                     val errTxJson = loginTransactionStorage.readSession(errKey).getOrNull()
@@ -888,6 +892,7 @@ private fun ApplicationCall.isSameOriginExpiredSessionLogout(security: SecurityC
 private val ALLOWED_USER_FETCH_SITES = setOf("same-origin", "none")
 private val DISALLOWED_USER_FETCH_DESTS = setOf("document", "iframe", "frame", "embed", "object")
 private val DISALLOWED_USER_FETCH_MODES = setOf("navigate", "nested-navigate")
+private val CALLBACK_SINGLE_VALUE_PARAMS = listOf("code", "state", "error", "iss")
 
 private fun ApplicationCall.isAllowedUserFetchMetadata(): Boolean {
     val fetchSites = request.headers.getAll("Sec-Fetch-Site").orEmpty()

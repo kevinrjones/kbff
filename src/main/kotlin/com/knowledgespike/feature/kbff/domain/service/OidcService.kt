@@ -467,6 +467,10 @@ class OidcService(
         userInfoClaims: List<KbffClaim> = existingSession?.userInfoClaims.orEmpty(),
         fallbackRefreshToken: String? = null
     ): Either<OidcFlowError, KbffSession> {
+        val tokenType = (json["token_type"] as? JsonPrimitive)?.contentOrNull?.trim()
+        if (tokenType == null || !tokenType.equals("Bearer", ignoreCase = true)) {
+            return InvalidTokenResponseError("Token response did not specify a Bearer token_type").left()
+        }
         val accessToken = (json["access_token"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
             ?: return InvalidTokenResponseError("Token response did not contain a valid access_token").left()
         val refreshToken = (json["refresh_token"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
@@ -594,6 +598,9 @@ class OidcService(
             val claims = withTimeoutOrNull(configuration.oidc.requestTimeoutMillis) {
                 validateIdTokenOffThread(validator, idToken, nonce, requireNonce)
             } ?: return ValidationError("Failed to validate ID token").left()
+            if (claims.subject?.value.isNullOrBlank()) {
+                return ValidationError("ID token did not contain a non-blank subject").left()
+            }
             if (!requireNonce && claims.getStringClaim("nonce")?.let { !constantTimeEquals(nonce, it) } == true) {
                 return ValidationError("Refreshed ID token nonce did not match the original nonce").left()
             }

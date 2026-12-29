@@ -2758,6 +2758,59 @@ class KbffAuthRoutesTest {
             assertFalse(failed.bodyAsText().contains("\"csrfToken\":null"))
         }
     }
+
+    @Test
+    fun `callback rejects duplicate protocol parameters and empty error parameter without exchanging code`() = testApplication {
+        val exchangeCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val stateHolder = java.util.concurrent.atomic.AtomicReference<String>()
+        val oidcService = mockk<OidcService>(relaxed = true)
+        every { oidcService.generateState() } answers { java.util.UUID.randomUUID().toString() }
+        every { oidcService.generateNonce() } returns "nonce"
+        every { oidcService.generateCodeVerifier() } returns "verifier"
+        every { oidcService.generateCodeChallenge(any()) } returns "challenge"
+        coEvery { oidcService.getAuthorizationUrl(any(), any(), any()) } answers {
+            stateHolder.set(firstArg())
+            "https://auth.example.com/authorize".right()
+        }
+        coEvery { oidcService.validateCallbackIssuer(any()) } returns Unit.right()
+        coEvery { oidcService.exchangeCodeForTokens(any(), any(), any()) } coAnswers {
+            exchangeCalls.incrementAndGet()
+            KbffSession(
+                sessionId = "sid",
+                accessToken = "at",
+                expiresAt = System.currentTimeMillis() + 60_000,
+                claims = listOf(KbffClaim("sub", "user-1"))
+            ).right()
+        }
+
+        val storage = InMemoryKbffSessionStorage()
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            routing { kbffAuthRoutes(oidcService, testAuthConfiguration(), sessionStorage = storage) }
+        }
+
+        val testClient = createClient { followRedirects = false }
+        val queries = listOf(
+            { s: String -> "code=good&code=evil&state=$s" },
+            { s: String -> "code=good&state=$s&state=other" },
+            { s: String -> "code=good&state=$s&iss=https://auth.example.com&iss=https://evil.example.com" },
+            { s: String -> "error=access_denied&error=server_error&state=$s" },
+            { s: String -> "error=&code=good&state=$s" }
+        )
+
+        queries.forEach { buildQuery ->
+            val loginRes = testClient.get("/bff/login")
+            val cookies = loginRes.headers.getAll(HttpHeaders.SetCookie).orEmpty()
+                .joinToString("; ") { it.substringBefore(";") }
+            val state = stateHolder.get()
+            val callbackRes = testClient.get("/signin-oidc?${buildQuery(state)}") {
+                header(HttpHeaders.Cookie, cookies)
+            }
+            assertEquals(HttpStatusCode.BadRequest, callbackRes.status, "Expected 400 for query ${buildQuery(state)}")
+        }
+        assertEquals(0, exchangeCalls.get())
+    }
 }
 
 private fun testAuthConfiguration(): KbffConfiguration = KbffConfiguration().apply {

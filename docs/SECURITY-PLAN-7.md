@@ -17,7 +17,7 @@ Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src
 ### Execution Order & Milestones
 
 - [x] Milestone 1 (High): Workstreams 1–5 complete and verified.
-- [ ] Milestone 2 (Medium): Workstreams 6–11 complete and closed.
+- [x] Milestone 2 (Medium): Workstreams 6–11 complete and closed.
 - [ ] Milestone 3 (Low / Hardening): Workstreams 12–16 complete and closed.
 - [ ] Milestone 4 (Release Gate): all findings closed and ready for release.
 
@@ -26,7 +26,7 @@ Dependencies:
 - [x] Coordinate Workstreams 1, 2, and 4 together so `SessionRefreshCoordinator`, `KbffRefreshSessionStorage`, re-authentication, and logout share consistent claim, epoch, and revocation rules.
 - [x] Complete Workstream 8 session transport-ID isolation alongside Workstreams 1 and 9 before finalizing session and principal keying in `KbffProxyRoutes` and `KbffAuthRoutes`.
 - [ ] Coordinate Workstreams 3 and 13 when updating `normalizeReturnUrl` and login transaction bounds.
-- [ ] Coordinate Workstreams 5 and 11 when updating `OidcService` token, ID-token, and `UserInfo` claim validation.
+- [x] Coordinate Workstreams 5 and 11 when updating `OidcService` token, ID-token, and `UserInfo` claim validation.
 - [ ] Coordinate Workstreams 6, 12, and 15 when updating `KbffProxyRoutes` request validation, endpoint path rules, and upstream response framing.
 
 ### Workstream 1: Refresh Coordinator Concurrency, Logout Invalidation, and Key Isolation (High)
@@ -243,23 +243,23 @@ Dependencies:
 ### Workstream 11: Strict OAuth 2.0 and OIDC Callback and Token Protocol Validation (Medium)
 
 #### Objective
-- [ ] Enforce `Bearer` token types, reject duplicate callback query parameters and empty `error=` responses, and reject blank ID-token `sub` claims inside `OidcService` (`MEDIUM-6`).
+- [x] Enforce `Bearer` token types, reject duplicate callback query parameters and empty `error=` responses, and reject blank ID-token `sub` claims inside `OidcService` (`MEDIUM-6`).
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt` and `presentation/route/KbffAuthRoutes.kt`.
-- [ ] `OidcServiceTest.kt`, `OidcServiceIdTokenValidationTest.kt`, and `KbffAuthRoutesTest.kt`.
+- [x] `domain/service/OidcService.kt` and `presentation/route/KbffAuthRoutes.kt`.
+- [x] `OidcServiceTest.kt`, `OidcServiceIdTokenValidationTest.kt`, and `KbffAuthRoutesTest.kt`.
 
 #### Implementation steps
-- [ ] Require `token_type` to equal `"Bearer"` (case-insensitive) in `OidcService.mapJsonToSession` before accepting access tokens for Bearer proxy forwarding.
-- [ ] Reject `/signin-oidc` requests when `code`, `state`, `error`, or `iss` appears more than once (`call.parameters.getAll(name).size > 1`), per RFC 6749 §3.1 and RFC 9207 §2.4.
-- [ ] Check `call.parameters.contains("error")` in `/signin-oidc` so empty `?error=` responses fail closed without attempting authorization-code exchange.
-- [ ] Enforce `!claims.subject.isNullOrBlank()` directly inside `OidcService.parseAndValidateIdToken`.
+- [x] Require `token_type` to equal `"Bearer"` (case-insensitive) in `OidcService.mapJsonToSession` before accepting access tokens for Bearer proxy forwarding.
+- [x] Reject `/signin-oidc` requests when `code`, `state`, `error`, or `iss` appears more than once (`call.parameters.getAll(name).size > 1`), per RFC 6749 §3.1 and RFC 9207 §2.4.
+- [x] Check `call.parameters.contains("error")` in `/signin-oidc` so empty `?error=` responses fail closed without attempting authorization-code exchange.
+- [x] Enforce `!claims.subject.isNullOrBlank()` directly inside `OidcService.parseAndValidateIdToken`.
 
 #### Test updates
-- [ ] Test non-Bearer `token_type` values (such as `"DPoP"` and missing `token_type`), duplicate callback parameters (`?code=a&code=b`, `?iss=https://good&iss=https://evil`), empty `?error=&code=a&state=s`, and blank `"sub": " "` in `OidcService` and `KbffAuthRoutes` tests.
+- [x] Test non-Bearer `token_type` values (such as `"DPoP"` and missing `token_type`), duplicate callback parameters (`?code=a&code=b`, `?iss=https://good&iss=https://evil`), empty `?error=&code=a&state=s`, and blank `"sub": " "` in `OidcService` and `KbffAuthRoutes` tests.
 
 #### Done criteria
-- [ ] Non-Bearer tokens, duplicate callback parameters, empty `error=` parameters, and blank ID-token subjects are all rejected fail-closed.
+- [x] Non-Bearer tokens, duplicate callback parameters, empty `error=` parameters, and blank ID-token subjects are all rejected fail-closed.
 
 ### Workstream 12: Upstream `1xx`, `204`, `205`, and `304` Proxy Framing and Header Handling (Low)
 
@@ -378,7 +378,7 @@ Dependencies:
 - [x] `MEDIUM-3` -> Workstream 8 -> standalone startup cookie validation, `kbffOidc` CSRF synchronization, and multi-cookie `SessionId` isolation evidence.
 - [x] `MEDIUM-4` -> Workstream 9 -> per-principal (`sub`) proxy concurrency quota enforcement under slow-read streaming evidence.
 - [x] `MEDIUM-5` -> Workstream 10 -> `X509ExtendedTrustManager` hostname/SAN verification, `sslTrustAll` removal/deprecation, and TLS client separation evidence.
-- [ ] `MEDIUM-6` -> Workstream 11 -> `Bearer` `token_type` validation, duplicate callback parameter rejection, empty `error=` handling, and non-blank `sub` evidence.
+- [x] `MEDIUM-6` -> Workstream 11 -> `Bearer` `token_type` validation, duplicate callback parameter rejection, empty `error=` handling, and non-blank `sub` evidence.
 - [ ] `LOW-1` -> Workstream 12 -> `1xx` upstream rejection and bodyless `204`/`205`/`304` proxy framing evidence.
 - [ ] `LOW-2` -> Workstream 13 -> embedded `//` and dot-segment rejection in `normalizeReturnUrl` evidence.
 - [ ] `LOW-3` -> Workstream 14 -> atomic pre-request JWKS refresh rate-limiting on upstream errors evidence.

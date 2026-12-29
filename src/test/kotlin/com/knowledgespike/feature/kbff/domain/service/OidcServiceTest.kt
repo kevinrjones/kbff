@@ -1627,4 +1627,37 @@ class OidcServiceTest {
             result.value
         )
     }
+
+    @Test
+    fun `token response rejects non-Bearer or missing token_type and accepts case-insensitive bearer`(): Unit = runBlocking {
+        listOf(
+            """{"access_token":"a1","token_type":"DPoP","expires_in":3600}""",
+            """{"access_token":"a1","token_type":"MAC","expires_in":3600}""",
+            """{"access_token":"a1","token_type":" ","expires_in":3600}""",
+            """{"access_token":"a1","expires_in":3600}"""
+        ).forEach { invalidBody ->
+            val service = createService(MockEngine { request ->
+                when (request.url.encodedPath) {
+                    "/.well-known/openid-configuration" -> respond(metadataResponse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                    "/connect/token" -> respond(invalidBody, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                    else -> respondError(HttpStatusCode.NotFound)
+                }
+            })
+            val result = service.refreshTokensWithoutSessionValidation("rt-1")
+            assertTrue(result is Either.Left, "Expected Left for body $invalidBody, got $result")
+        }
+
+        val lowercaseBearerService = createService(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(metadataResponse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                "/connect/token" -> respond(
+                    """{"access_token":"a1","token_type":"bearer","expires_in":3600}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        })
+        assertTrue(lowercaseBearerService.refreshTokensWithoutSessionValidation("rt-1") is Either.Right)
+    }
 }

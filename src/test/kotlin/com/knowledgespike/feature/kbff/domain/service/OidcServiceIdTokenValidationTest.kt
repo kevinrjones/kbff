@@ -1034,6 +1034,22 @@ class OidcServiceIdTokenValidationTest {
             }
         }
 
+    @Test
+    fun `ID token validation rejects blank or whitespace-only sub claim`(): Unit =
+        withJwksServer { jwksUri, signingKey ->
+            val blankSubToken = signedIdToken(signingKey, subject = "   ")
+            val (service, client) = createService(jwksUri, tokenResponse(blankSubToken))
+            try {
+                val result = runBlocking {
+                    service.exchangeCodeForTokens("code", "verifier", loginSession())
+                }
+                assertTrue(result is Either.Left, "Expected blank sub ID token to be rejected")
+            } finally {
+                service.close()
+                client.close()
+            }
+        }
+
     private fun createService(
         jwksUri: String,
         tokenBody: String,
