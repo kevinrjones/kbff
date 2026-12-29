@@ -1,3 +1,12 @@
+### Strict Gradle Checksum Verification
+
+- **Date:** 2026-12-29 13:48 local time
+- **What shipped:** Added SHA-256 verification records for two missing build classpath POMs and six additional artifacts discovered during a clean-cache test build.
+- **Key decisions:** Verified each new checksum against its Maven Central sidecar. Kept strict dependency verification enabled and did not change dependency versions or add broad trust rules.
+- **Gotchas:** The normal local Gradle cache hid the original failure. A clean Gradle user home reproduced it and exposed additional unverified test dependencies.
+- **Test coverage:** The clean-cache `./gradlew --dependency-verification=strict build --rerun-tasks` run passed, including compilation and tests. The README already documents strict dependency verification and checksum review; no README change was needed.
+- **Complexity:** No application code changed, so no complexity check was run.
+
 ### Security Plan 8 Remediations (Deployment Gates Open)
 
 - **Date:** 2026-12-29 10:40 UTC
