@@ -1,10 +1,15 @@
 package com.knowledgespike.feature.kbff.presentation.route
 
 import com.knowledgespike.feature.kbff.domain.model.*
+import com.knowledgespike.feature.kbff.domain.repository.KbffRefreshSessionStorage
+import com.knowledgespike.feature.kbff.domain.repository.KbffRefreshSnapshot
+import com.knowledgespike.feature.kbff.domain.service.OidcService
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.response.*
 import io.ktor.server.sessions.*
+import io.ktor.util.AttributeKey
+import io.ktor.util.pipeline.PipelinePhase
 import io.ktor.utils.io.InternalAPI
 import java.net.URI
 
@@ -128,6 +133,188 @@ private fun normalizePathForComparison(path: String): String {
         }
     }
     return if (segments.isEmpty()) "/" else "/" + segments.joinToString("/")
+}
+
+internal val KbffOidcServiceKey = AttributeKey<OidcService>("KbffOidcService")
+internal val KbffInitialRefreshSnapshotKey = AttributeKey<KbffRefreshSnapshot>("KbffInitialRefreshSnapshot")
+internal val KbffObservedRefreshSnapshotKey = AttributeKey<KbffRefreshSnapshot>("KbffObservedRefreshSnapshot")
+internal val KbffExplicitClearKey = AttributeKey<Boolean>("KbffExplicitSessionClear")
+private val KbffStartedWhileClaimedKey = AttributeKey<Boolean>("KbffStartedWhileClaimed")
+private val KbffRefreshBridgeInstalledKey = AttributeKey<Boolean>("KbffRefreshSessionBridgeInstalled")
+internal val KbffSessionCapturePhase = PipelinePhase("KbffSessionCapture")
+private val KbffSessionWriteBridgePhase = PipelinePhase("KbffSessionWriteBridge")
+
+internal fun Application.installKbffRefreshSessionBridge() {
+    synchronized(attributes) {
+        if (attributes.getOrNull(KbffRefreshBridgeInstalledKey) == true) return
+        attributes.put(KbffRefreshBridgeInstalledKey, true)
+    }
+    insertPhaseAfter(ApplicationCallPipeline.Plugins, KbffSessionCapturePhase)
+    intercept(KbffSessionCapturePhase) {
+        if (this@installKbffRefreshSessionBridge.pluginOrNull(Sessions) == null) return@intercept
+        val transportId = call.resolveKbffTransportSessionId() ?: return@intercept
+        val refreshStorage = call.resolveKbffSessionTracker()?.storage as? KbffRefreshSessionStorage
+            ?: return@intercept
+        val snapshot = refreshStorage.readRefreshSnapshot(transportId)
+        if (snapshot != null) {
+            call.attributes.put(KbffInitialRefreshSnapshotKey, snapshot)
+        } else if (refreshStorage.readClaimedSessionSnapshot(transportId) != null) {
+            call.attributes.put(KbffStartedWhileClaimedKey, true)
+        }
+    }
+    sendPipeline.insertPhaseBefore(ApplicationSendPipeline.Before, KbffSessionWriteBridgePhase)
+    sendPipeline.intercept(KbffSessionWriteBridgePhase) {
+        call.flushConditionalKbffSessionWrite()
+    }
+}
+
+private suspend fun ApplicationCall.flushConditionalKbffSessionWrite() {
+    if (attributes.allKeys.none { it.name == "SessionKey" }) return
+    val provider = resolveKbffSessionProvider() ?: return
+    val tracker = provider.tracker as? SessionTrackerById<KbffSession> ?: return
+    val refreshStorage = tracker.storage as? KbffRefreshSessionStorage ?: return
+    val transportId = resolveKbffTransportSessionId() ?: return
+    val explicitlyCleared = attributes.getOrNull(KbffExplicitClearKey) == true
+    if (explicitlyCleared) return
+
+    val startedWhileClaimed = attributes.getOrNull(KbffStartedWhileClaimedKey) == true
+    if (refreshStorage.readClaimedSessionSnapshot(transportId) != null) {
+        suppressKtorProviderBeforeSend(provider.name)
+        return
+    }
+
+    val initialSnapshot = attributes.getOrNull(KbffInitialRefreshSnapshotKey)
+    val observedSnapshot = attributes.getOrNull(KbffObservedRefreshSnapshotKey)
+        ?: initialSnapshot
+        ?: if (startedWhileClaimed) refreshStorage.readRefreshSnapshot(transportId) else null
+
+    val currentSession = try {
+        sessions.get<KbffSession>()
+    } catch (_: Exception) {
+        null
+    }
+
+    if (currentSession == null) {
+        if (startedWhileClaimed && observedSnapshot != null) {
+            suppressKtorProviderBeforeSend(provider.name)
+        }
+        return
+    }
+
+    if (observedSnapshot == null || !observedSnapshot.conditionalUpdateRequired) return
+
+    val baselineSession = initialSnapshot?.let {
+        runCatching { tracker.serializer.deserialize(it.value) }.getOrNull()
+    }
+    if (baselineSession != null && currentSession == baselineSession) return
+
+    val authoritativeSession = runCatching { tracker.serializer.deserialize(observedSnapshot.value) }.getOrNull()
+    val mergedSession = if (
+        observedSnapshot !== initialSnapshot &&
+        baselineSession != null &&
+        authoritativeSession != null &&
+        currentSession.refreshToken == baselineSession.refreshToken
+    ) {
+        currentSession.copy(
+            accessToken = authoritativeSession.accessToken,
+            refreshToken = authoritativeSession.refreshToken,
+            idToken = authoritativeSession.idToken,
+            expiresAt = authoritativeSession.expiresAt
+        )
+    } else {
+        currentSession
+    }
+
+    val serialized = tracker.serializer.serialize(mergedSession)
+    val updated = refreshStorage.updateRefreshSnapshot(transportId, observedSnapshot.generation, serialized)
+    if (updated) {
+        refreshStorage.readRefreshSnapshot(transportId)?.let { nextSnapshot ->
+            attributes.put(KbffObservedRefreshSnapshotKey, nextSnapshot)
+        }
+        application.attributes.getOrNull(KbffRefreshCoordinatorKey)?.updateCachedSession(transportId, mergedSession)
+        suppressKtorProviderBeforeSend(provider.name)
+    }
+}
+
+private fun ApplicationCall.suppressKtorProviderBeforeSend(providerName: String) {
+    val sessionKey = attributes.allKeys.firstOrNull { it.name == "SessionKey" } ?: return
+    @Suppress("UNCHECKED_CAST")
+    val sessionData = attributes.getOrNull(sessionKey as AttributeKey<Any>) ?: return
+    try {
+        val method = sessionData.javaClass.getMethod("getProviderData")
+        @Suppress("UNCHECKED_CAST")
+        val map = method.invoke(sessionData) as? MutableMap<String, Any?> ?: return
+        val removed = map.remove(providerName)
+        if (removed is kotlinx.coroutines.Deferred<*> && !removed.isCompleted) {
+            removed.cancel()
+        }
+    } catch (_: Exception) {
+        // Ignore if session container does not expose providerData
+    }
+}
+
+/**
+ * Conditionally updates the active [KbffSession] using [KbffRefreshSessionStorage] when configured,
+ * falling back to `sessions.set` for standard session stores.
+ */
+suspend fun ApplicationCall.updateKbffSession(transform: (KbffSession) -> KbffSession): Boolean {
+    val tracker = resolveKbffSessionTracker()
+    val refreshStorage = tracker?.storage as? KbffRefreshSessionStorage
+    val transportId = resolveKbffTransportSessionId()
+    if (refreshStorage != null && transportId != null) {
+        val snapshot = attributes.getOrNull(KbffObservedRefreshSnapshotKey)
+            ?: attributes.getOrNull(KbffInitialRefreshSnapshotKey)
+            ?: refreshStorage.readRefreshSnapshot(transportId)
+            ?: return false
+        val current = runCatching { tracker.serializer.deserialize(snapshot.value) }.getOrNull() ?: return false
+        val updated = transform(current)
+        val serialized = tracker.serializer.serialize(updated)
+        if (!refreshStorage.updateRefreshSnapshot(transportId, snapshot.generation, serialized)) {
+            return false
+        }
+        refreshStorage.readRefreshSnapshot(transportId)?.let { nextSnapshot ->
+            attributes.put(KbffObservedRefreshSnapshotKey, nextSnapshot)
+        }
+        application.attributes.getOrNull(KbffRefreshCoordinatorKey)?.updateCachedSession(transportId, updated)
+        return true
+    }
+    val existing = sessions.get<KbffSession>() ?: return false
+    sessions.set(transform(existing))
+    return true
+}
+
+internal suspend fun ApplicationCall.resolveSessionForCsrfValidation(): KbffSession? {
+    val tracker = resolveKbffSessionTracker()
+    val refreshStorage = tracker?.storage as? KbffRefreshSessionStorage
+    if (refreshStorage != null) {
+        val transportId = resolveKbffTransportSessionId() ?: return null
+        val snapshotValue = attributes.getOrNull(KbffObservedRefreshSnapshotKey)?.value
+            ?: attributes.getOrNull(KbffInitialRefreshSnapshotKey)?.value
+            ?: refreshStorage.readRefreshSnapshot(transportId)?.value
+            ?: refreshStorage.readClaimedSessionSnapshot(transportId)?.value
+            ?: return null
+        return runCatching {
+            tracker.serializer.deserialize(snapshotValue).copy(refreshToken = null)
+        }.getOrNull()
+    }
+    return try {
+        sessions.get<KbffSession>()
+    } catch (_: IllegalStateException) {
+        null
+    }
+}
+
+internal suspend fun ApplicationCall.clearKbffSessionIfNotClaimed() {
+    val tracker = resolveKbffSessionTracker()
+    val refreshStorage = tracker?.storage as? KbffRefreshSessionStorage
+    val transportId = resolveKbffTransportSessionId()
+    if (refreshStorage != null && transportId != null) {
+        if (refreshStorage.readClaimedSessionSnapshot(transportId) != null) {
+            return
+        }
+    }
+    attributes.put(KbffExplicitClearKey, true)
+    sessions.clear<KbffSession>()
 }
 
 @OptIn(InternalAPI::class)

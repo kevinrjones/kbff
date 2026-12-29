@@ -10,6 +10,7 @@ import com.knowledgespike.feature.kbff.domain.repository.KbffRefreshClaim
 import com.knowledgespike.feature.kbff.domain.repository.KbffRefreshSessionStorage
 import com.knowledgespike.feature.kbff.domain.repository.KbffRefreshSnapshot
 import com.knowledgespike.feature.kbff.domain.repository.KbffClaimedSessionSnapshot
+import com.knowledgespike.feature.kbff.domain.util.constantTimeEquals
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 
@@ -113,7 +114,12 @@ class InMemoryKbffSessionStorage(
         synchronized(writeLock) {
             val now = clockMillis()
             val existing = activeSession(id, now)
-            check(existing?.protected != true) { "Conditional session update required" }
+            if (existing?.protected == true) {
+                if (existing.claimId == null && constantTimeEquals(existing.value, value)) {
+                    return@synchronized
+                }
+                throw IllegalStateException("Conditional session update required")
+            }
             revokedSessionIds[id]?.let { expiresAt ->
                 if (now < expiresAt) {
                     throw IllegalStateException("Invalidated session identifiers cannot be recreated")
@@ -138,7 +144,12 @@ class InMemoryKbffSessionStorage(
     override suspend fun readRefreshSnapshot(id: String): KbffRefreshSnapshot? = synchronized(writeLock) {
         val session = activeSession(id, clockMillis()) ?: return@synchronized null
         if (session.claimId != null) return@synchronized null
-        KbffRefreshSnapshot(session.generation, session.refreshGeneration, session.value)
+        KbffRefreshSnapshot(
+            generation = session.generation,
+            refreshGeneration = session.refreshGeneration,
+            value = session.value,
+            conditionalUpdateRequired = session.protected
+        )
     }
 
     override suspend fun readClaimedSessionSnapshot(id: String): KbffClaimedSessionSnapshot? = synchronized(writeLock) {

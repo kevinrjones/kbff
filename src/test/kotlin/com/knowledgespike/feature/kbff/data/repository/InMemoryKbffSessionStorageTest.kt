@@ -369,4 +369,28 @@ class InMemoryKbffSessionStorageTest {
         now.set(40_000L)
         assertTrue(storage.readSession("s1") is Either.Left<*>)
     }
+
+    @Test
+    fun `refresh snapshot tracks conditionalUpdateRequired and allows idempotent write of committed value while rejecting stale writes`() = runBlocking {
+        val storage = InMemoryKbffSessionStorage()
+        storage.write("s-cond", "initial")
+        val initialSnapshot = requireNotNull(storage.readRefreshSnapshot("s-cond"))
+        assertEquals(false, initialSnapshot.conditionalUpdateRequired)
+
+        val claim = requireNotNull(storage.claimRefresh("s-cond", initialSnapshot.generation, initialSnapshot.refreshGeneration))
+        assertTrue(storage.commitRefresh("s-cond", claim, "rotated"))
+
+        val postRefreshSnapshot = requireNotNull(storage.readRefreshSnapshot("s-cond"))
+        assertEquals(true, postRefreshSnapshot.conditionalUpdateRequired)
+        assertTrue(storage.updateRefreshSnapshot("s-cond", postRefreshSnapshot.generation, "mutated-after-refresh"))
+
+        // Idempotent write of the already-committed value succeeds cleanly
+        storage.write("s-cond", "mutated-after-refresh")
+        assertEquals("mutated-after-refresh", storage.read("s-cond"))
+
+        // Stale unversioned write is still rejected
+        assertFailsWith<IllegalStateException> {
+            storage.write("s-cond", "stale-overwrite")
+        }
+    }
 }

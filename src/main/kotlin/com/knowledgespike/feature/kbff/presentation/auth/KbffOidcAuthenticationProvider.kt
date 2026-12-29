@@ -3,8 +3,14 @@ package com.knowledgespike.feature.kbff.presentation.auth
 import com.knowledgespike.feature.kbff.domain.model.KbffClaim
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
 import com.knowledgespike.feature.kbff.domain.model.SecurityConfiguration
-import com.knowledgespike.feature.kbff.domain.model.isExpired
+import com.knowledgespike.feature.kbff.domain.service.OidcService
+import com.knowledgespike.feature.kbff.presentation.route.KbffOidcServiceKey
+import com.knowledgespike.feature.kbff.presentation.route.KbffSessionResolution
+import com.knowledgespike.feature.kbff.presentation.route.clearKbffSessionIfNotClaimed
+import com.knowledgespike.feature.kbff.presentation.route.installKbffRefreshSessionBridge
 import com.knowledgespike.feature.kbff.presentation.route.normalizeReturnUrl
+import com.knowledgespike.feature.kbff.presentation.route.resolveCoordinatedKbffSession
+import com.knowledgespike.feature.kbff.presentation.route.resolveKbffTransportSessionId
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.auth.*
@@ -73,6 +79,7 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
      */
     private val validate = config.validate
     private val security = config.security
+    private val configuredOidcService = config.oidcService
 
     /**
      * Configuration class for the `KbffOidcAuthenticationProvider`.
@@ -90,6 +97,7 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
      */
     class Config internal constructor(name: String?) : AuthenticationProvider.Config(name) {
         var security: SecurityConfiguration = SecurityConfiguration()
+        var oidcService: OidcService? = null
         /**
          * Specifies the path used for login redirection.
          *
@@ -280,13 +288,9 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
      * @param context The [AuthenticationContext] containing call and session information used during authentication.
      */
     override suspend fun onAuthenticate(context: AuthenticationContext) {
-        val session = context.call.sessions.get<KbffSession>()
-        val hasServerSideSession = try {
-            context.call.sessionId<KbffSession>() != null
-        } catch (_: IllegalStateException) {
-            false
-        }
-        if (session == null || !hasServerSideSession) {
+        context.call.application.installKbffRefreshSessionBridge()
+        val transportId = context.call.resolveKbffTransportSessionId()
+        if (transportId == null) {
             context.challenge("kbff-oidc", AuthenticationFailedCause.NoCredentials) { challenge, _ ->
                 challengeFunction(context.call)
                 challenge.complete()
@@ -294,20 +298,39 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
             return
         }
 
-        val tokenExpiresAt = session.expiresAt
-        if (
-            session.isExpired() || session.accessToken.isNullOrBlank() || tokenExpiresAt == null ||
-            tokenExpiresAt <= System.currentTimeMillis()
+        val effectiveOidcService = configuredOidcService
+            ?: context.call.application.attributes.getOrNull(KbffOidcServiceKey)
+        val session = when (
+            val resolution = context.call.resolveCoordinatedKbffSession(
+                oidcService = effectiveOidcService,
+                refreshWindowMillis = 0
+            )
         ) {
-            context.call.sessions.clear<KbffSession>()
-            context.challenge("kbff-oidc", AuthenticationFailedCause.InvalidCredentials) { challenge, _ ->
-                challengeFunction(context.call)
-                challenge.complete()
+            is KbffSessionResolution.Active -> resolution.session
+            KbffSessionResolution.RefreshableChallengeOnly -> {
+                context.challenge("kbff-oidc", AuthenticationFailedCause.InvalidCredentials) { challenge, _ ->
+                    challengeFunction(context.call)
+                    challenge.complete()
+                }
+                return
             }
-            return
+            KbffSessionResolution.RefreshClaimedElsewhere -> {
+                context.call.response.header(HttpHeaders.CacheControl, "no-store")
+                context.call.response.header(HttpHeaders.RetryAfter, "1")
+                context.call.respond(HttpStatusCode.ServiceUnavailable, "Session refresh in progress")
+                return
+            }
+            KbffSessionResolution.Unauthorized -> {
+                context.call.clearKbffSessionIfNotClaimed()
+                context.challenge("kbff-oidc", AuthenticationFailedCause.InvalidCredentials) { challenge, _ ->
+                    challengeFunction(context.call)
+                    challenge.complete()
+                }
+                return
+            }
         }
 
-        if (!context.call.verifyCsrfToken(security)) {
+        if (!context.call.verifyCsrfToken(security, session)) {
             context.call.response.header(HttpHeaders.CacheControl, "no-store")
             context.call.respond(HttpStatusCode.Forbidden, "CSRF verification failed")
             return

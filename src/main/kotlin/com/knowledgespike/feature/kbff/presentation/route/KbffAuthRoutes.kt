@@ -239,6 +239,11 @@ fun Route.kbffAuthRoutes(
     val loginAdmission = LoginAdmissionController()
     val config = configuration.snapshot().apply { validate() }
     validateKbffSessionConfiguration(application, config, sessionStorage)
+    application.installKbffRefreshSessionBridge()
+    application.attributes.put(KbffOidcServiceKey, oidcService)
+    val refreshCoordinator = application.attributes.computeIfAbsent(KbffRefreshCoordinatorKey) {
+        SessionRefreshCoordinator()
+    }
     application.installKbffCsrfProtection(config)
     application.monitor.subscribe(ApplicationStopped) {
         oidcService.close()
@@ -613,6 +618,7 @@ fun Route.kbffAuthRoutes(
             call.clearBrowserGenerationCookie(browserCookieName, config)
             val logoutUrl = when (val logoutResult = oidcService.getLogoutUrl(session?.idToken)) {
                 is arrow.core.Either.Left -> {
+                    call.attributes.put(KbffExplicitClearKey, true)
                     call.sessions.clear<KbffSession>()
                     call.respondOidcError(logoutResult.value)
                     return@post
@@ -621,6 +627,7 @@ fun Route.kbffAuthRoutes(
                 is arrow.core.Either.Right -> logoutResult.value
             }
             logger.info("Logging out user, session exists: {}", session != null)
+            call.attributes.put(KbffExplicitClearKey, true)
             call.sessions.clear<KbffSession>()
             val redirectUrl = logoutUrl ?: "/"
             if (call.acceptsJson()) {
@@ -636,7 +643,28 @@ fun Route.kbffAuthRoutes(
     route("/bff/user") {
         get {
             call.disableAuthCaching()
-            val session = call.requireAuthenticatedSession() ?: return@get
+            val session = when (
+                val resolution = call.resolveCoordinatedKbffSession(
+                    oidcService = oidcService,
+                    refreshCoordinator = refreshCoordinator,
+                    refreshWindowMillis = 0
+                )
+            ) {
+                is KbffSessionResolution.Active -> resolution.session
+                KbffSessionResolution.RefreshClaimedElsewhere -> {
+                    call.response.headers.append(HttpHeaders.RetryAfter, "1")
+                    call.respond(
+                        HttpStatusCode.ServiceUnavailable,
+                        KbffErrorResponse("refresh_in_progress", "Session refresh in progress")
+                    )
+                    return@get
+                }
+                KbffSessionResolution.Unauthorized, KbffSessionResolution.RefreshableChallengeOnly -> {
+                    call.clearKbffSessionIfNotClaimed()
+                    call.respondUnauthorized()
+                    return@get
+                }
+            }
 
             val exposedClaimTypes = config.security.exposedClaims.toSet()
             val mergedClaims = (session.claims + session.userInfoClaims)

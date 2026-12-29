@@ -9,6 +9,8 @@ import com.knowledgespike.feature.kbff.domain.model.ValidationError
 import com.knowledgespike.feature.kbff.domain.service.OidcService
 import com.knowledgespike.feature.kbff.presentation.auth.installKbffCsrfProtection
 import com.knowledgespike.feature.kbff.presentation.auth.installKbffSecurityHeaders
+import com.knowledgespike.feature.kbff.presentation.auth.kbffOidc
+import com.knowledgespike.feature.kbff.presentation.auth.KbffUserPrincipal
 import io.ktor.server.plugins.contentnegotiation.*
 import kotlinx.serialization.json.Json
 import io.ktor.client.*
@@ -20,6 +22,7 @@ import io.ktor.http.content.OutgoingContent
 import io.ktor.serialization.kotlinx.json.*
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.server.application.*
+import io.ktor.server.auth.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
@@ -2640,6 +2643,290 @@ class KbffProxyRoutesTest {
         }
         assertEquals(HttpStatusCode.Unauthorized, blankResponse.status)
         assertEquals(hitsBeforeBlank, upstreamHits.get())
+    }
+
+    @Test
+    fun `concurrent SPA proxy GET, proxy POST with CSRF, bff user, and kbffOidc succeed during single suspended refresh`() = testApplication {
+        val storage = InMemoryKbffSessionStorage()
+        val serializer = jsonSessionSerializer()
+        val now = System.currentTimeMillis()
+        val transportId = "concurrent-spa-transport"
+        val initialSession = KbffSession(
+            sessionId = "concurrent-spa-session",
+            accessToken = "expired-spa-token",
+            refreshToken = "spa-refresh-1",
+            csrfToken = "spa-csrf-1",
+            expiresAt = now - 1_000,
+            createdAt = now - 5_000,
+            lastAccessedAt = now - 1_000,
+            claims = listOf(
+                com.knowledgespike.feature.kbff.domain.model.KbffClaim("sub", "user-spa"),
+                com.knowledgespike.feature.kbff.domain.model.KbffClaim("name", "SPA User")
+            )
+        )
+        storage.write(transportId, serializer.serialize(initialSession))
+
+        val refreshStarted = CompletableDeferred<Unit>()
+        val allowRefresh = CompletableDeferred<Unit>()
+        val refreshCount = AtomicInteger(0)
+        val oidcService = mockk<OidcService>(relaxed = true)
+        coEvery { oidcService.refreshTokens("spa-refresh-1", any()) } coAnswers {
+            refreshCount.incrementAndGet()
+            refreshStarted.complete(Unit)
+            allowRefresh.await()
+            initialSession.copy(
+                accessToken = "fresh-spa-token",
+                refreshToken = "spa-refresh-2",
+                expiresAt = System.currentTimeMillis() + 120_000
+            ).right()
+        }
+
+        val httpClient = HttpClient(MockEngine { request ->
+            assertEquals("Bearer fresh-spa-token", request.headers[HttpHeaders.Authorization])
+            respond("""{"ok":true}""", headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api") }
+            security { enableCsrf = true }
+        }
+
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage) {
+                    this.serializer = serializer
+                }
+            }
+            install(Authentication) {
+                kbffOidc("kbff")
+            }
+            routing {
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
+                kbffProxyRoutes(config, httpClient, oidcService)
+                authenticate("kbff") {
+                    get("/protected") {
+                        val principal = call.principal<KbffUserPrincipal>()
+                        call.respondText("hello:${principal?.name}:${principal?.accessToken}")
+                    }
+                }
+            }
+        }
+
+        val noRedirectClient = createClient { followRedirects = false }
+        coroutineScope {
+            val getApi = async {
+                noRedirectClient.get("/api/one") {
+                    header(HttpHeaders.Cookie, "KBFF_SESSION=$transportId")
+                }
+            }
+            refreshStarted.await()
+
+            val postApi = async {
+                noRedirectClient.post("/api/two") {
+                    header(HttpHeaders.Cookie, "KBFF_SESSION=$transportId")
+                    header("X-CSRF", "spa-csrf-1")
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"action":"save"}""")
+                }
+            }
+            val getUser = async {
+                noRedirectClient.get("/bff/user") {
+                    header(HttpHeaders.Cookie, "KBFF_SESSION=$transportId")
+                }
+            }
+            val getProtected = async {
+                noRedirectClient.get("/protected") {
+                    header(HttpHeaders.Cookie, "KBFF_SESSION=$transportId")
+                }
+            }
+
+            // Let sibling requests reach their handlers while refresh is still suspended
+            kotlinx.coroutines.delay(50)
+            allowRefresh.complete(Unit)
+
+            val r1 = getApi.await()
+            val r2 = postApi.await()
+            val r3 = getUser.await()
+            val r4 = getProtected.await()
+
+            assertEquals(HttpStatusCode.OK, r1.status)
+            assertEquals(HttpStatusCode.OK, r2.status)
+            assertEquals(HttpStatusCode.OK, r3.status)
+            assertEquals(HttpStatusCode.OK, r4.status)
+            listOf(r1, r2, r3, r4).forEach { resp ->
+                val setCookies = resp.headers.getAll(HttpHeaders.SetCookie).orEmpty()
+                assertTrue(setCookies.none { it.contains("KBFF_SESSION=") && it.contains("Max-Age=0") })
+            }
+            assertEquals("hello:SPA User:fresh-spa-token", r4.bodyAsText())
+        }
+        assertEquals(1, refreshCount.get())
+    }
+
+    @Test
+    fun `multi-instance active refresh claim does not cause second instance to clear or revoke first instance session`() = runBlocking {
+        val sharedStorage = InMemoryKbffSessionStorage()
+        val serializer = jsonSessionSerializer()
+        val now = System.currentTimeMillis()
+        val transportId = "multi-instance-transport"
+        val initialSession = KbffSession(
+            sessionId = "multi-instance-session",
+            accessToken = "expired-multi-token",
+            refreshToken = "multi-rt-1",
+            csrfToken = "multi-csrf-1",
+            expiresAt = now - 1_000,
+            createdAt = now - 5_000,
+            lastAccessedAt = now - 1_000,
+            claims = listOf(com.knowledgespike.feature.kbff.domain.model.KbffClaim("sub", "user-multi"))
+        )
+        sharedStorage.write(transportId, serializer.serialize(initialSession))
+
+        val refreshStartedOnA = CompletableDeferred<Unit>()
+        val allowInstanceACommit = CompletableDeferred<Unit>()
+        val oidcServiceA = mockk<OidcService>(relaxed = true)
+        coEvery { oidcServiceA.refreshTokens("multi-rt-1", any()) } coAnswers {
+            refreshStartedOnA.complete(Unit)
+            allowInstanceACommit.await()
+            initialSession.copy(
+                accessToken = "fresh-multi-token",
+                refreshToken = "multi-rt-2",
+                expiresAt = System.currentTimeMillis() + 120_000
+            ).right()
+        }
+        val oidcServiceB = mockk<OidcService>(relaxed = true)
+        val httpClient = HttpClient(MockEngine { request ->
+            respond("token:${request.headers[HttpHeaders.Authorization]}", headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Plain.toString()))
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api") }
+            security { enableCsrf = false }
+        }
+
+        // Simulate Instance A holding an active refresh claim while Instance B serves a concurrent request
+        val instanceA = TestApplication {
+            application {
+                install(Sessions) {
+                    cookie<KbffSession>("KBFF_SESSION", sharedStorage) { this.serializer = serializer }
+                }
+                routing { kbffProxyRoutes(config, httpClient, oidcServiceA) }
+            }
+        }
+        val instanceB = TestApplication {
+            application {
+                install(Sessions) {
+                    cookie<KbffSession>("KBFF_SESSION", sharedStorage) { this.serializer = serializer }
+                }
+                routing { kbffProxyRoutes(config, httpClient, oidcServiceB) }
+            }
+        }
+        try {
+            instanceA.start()
+            instanceB.start()
+            val clientA = instanceA.createClient { followRedirects = false }
+            val clientB = instanceB.createClient { followRedirects = false }
+
+            coroutineScope {
+                val requestA = async {
+                    clientA.get("/api/from-a") {
+                        header(HttpHeaders.Cookie, "KBFF_SESSION=$transportId")
+                    }
+                }
+                refreshStartedOnA.await()
+
+                val conflictResponseB = clientB.get("/api/from-b") {
+                    header(HttpHeaders.Cookie, "KBFF_SESSION=$transportId")
+                }
+                assertEquals(HttpStatusCode.ServiceUnavailable, conflictResponseB.status)
+                // Instance B must not emit Max-Age=0 cookie clear or revoke Instance A's session
+                val setCookiesB = conflictResponseB.headers.getAll(HttpHeaders.SetCookie).orEmpty()
+                assertTrue(setCookiesB.none { it.contains("KBFF_SESSION=") && it.contains("Max-Age=0") })
+                assertNotNull(sharedStorage.readClaimedSessionSnapshot(transportId))
+
+                allowInstanceACommit.complete(Unit)
+                val responseA = requestA.await()
+                assertEquals(HttpStatusCode.OK, responseA.status)
+                assertEquals("token:Bearer fresh-multi-token", responseA.bodyAsText())
+
+                val followUpB = clientB.get("/api/from-b-after") {
+                    header(HttpHeaders.Cookie, "KBFF_SESSION=$transportId")
+                }
+                assertEquals(HttpStatusCode.OK, followUpB.status)
+                assertEquals("token:Bearer fresh-multi-token", followUpB.bodyAsText())
+            }
+        } finally {
+            instanceA.stop()
+            instanceB.stop()
+        }
+    }
+
+    @Test
+    fun `host route calling sessions set after committed proxy token refresh succeeds without IllegalStateException`() = testApplication {
+        val storage = InMemoryKbffSessionStorage()
+        val serializer = jsonSessionSerializer()
+        val now = System.currentTimeMillis()
+        val transportId = "post-refresh-mutation-transport"
+        val initialSession = KbffSession(
+            sessionId = "post-refresh-mutation-session",
+            accessToken = "expired-token",
+            refreshToken = "rt-before",
+            csrfToken = "csrf-mutate",
+            expiresAt = now - 1_000,
+            createdAt = now - 5_000,
+            lastAccessedAt = now - 1_000,
+            claims = listOf(com.knowledgespike.feature.kbff.domain.model.KbffClaim("sub", "user-mutate"))
+        )
+        storage.write(transportId, serializer.serialize(initialSession))
+
+        val oidcService = mockk<OidcService>(relaxed = true)
+        coEvery { oidcService.refreshTokens("rt-before", any()) } returns initialSession.copy(
+            accessToken = "fresh-token",
+            refreshToken = "rt-after",
+            expiresAt = now + 120_000
+        ).right()
+        val httpClient = HttpClient(MockEngine {
+            respond("ok", headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Plain.toString()))
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api") }
+            security { enableCsrf = true }
+        }
+
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage) { this.serializer = serializer }
+            }
+            routing {
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
+                kbffProxyRoutes(config, httpClient, oidcService)
+                post("/host/preferences") {
+                    val current = call.sessions.get<KbffSession>()
+                        ?: return@post call.respond(HttpStatusCode.Unauthorized)
+                    call.sessions.set(
+                        current.copy(
+                            claims = current.claims + com.knowledgespike.feature.kbff.domain.model.KbffClaim("role", "editor")
+                        )
+                    )
+                    call.respondText("updated")
+                }
+            }
+        }
+
+        val proxyResponse = client.get("/api/trigger-refresh") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=$transportId")
+        }
+        assertEquals(HttpStatusCode.OK, proxyResponse.status)
+
+        val mutateResponse = client.post("/host/preferences") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=$transportId")
+            header("X-CSRF", "csrf-mutate")
+        }
+        assertEquals(HttpStatusCode.OK, mutateResponse.status)
+        assertEquals("updated", mutateResponse.bodyAsText())
+
+        val storedAfter = serializer.deserialize(storage.read(transportId))
+        assertEquals("rt-after", storedAfter.refreshToken)
+        assertEquals("fresh-token", storedAfter.accessToken)
+        assertTrue(storedAfter.claims.any { it.type == "role" && it.value == "editor" })
     }
 
 

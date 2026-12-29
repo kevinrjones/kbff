@@ -54,26 +54,26 @@ Dependencies:
 ### Workstream 2: Concurrent Refresh Session Availability, Multi-Instance Safety, and Session Mutation (High)
 
 #### Objective
-- [ ] Keep concurrent SPA requests working during token refresh, prevent multi-instance refresh claims from destroying active sessions, and preserve valid `call.sessions.set` mutations after refresh (`HIGH-2`).
+- [x] Keep concurrent SPA requests working during token refresh, prevent multi-instance refresh claims from destroying active sessions, and preserve valid `call.sessions.set` mutations after refresh (`HIGH-2`).
 
 #### Affected files
-- [ ] `data/repository/InMemoryKbffSessionStorage.kt`, `domain/repository/KbffSessionStorage.kt`, and `presentation/route/KbffProxyRoutes.kt`.
-- [ ] `presentation/route/KbffAuthRoutes.kt` and `presentation/auth/KbffOidcAuthenticationProvider.kt`.
-- [ ] `InMemoryKbffSessionStorageTest.kt`, `KbffProxyRoutesTest.kt`, `KbffAuthRoutesTest.kt`, and `KbffOidcAuthenticationProviderTest.kt`.
+- [x] `data/repository/InMemoryKbffSessionStorage.kt`, `domain/repository/KbffSessionStorage.kt`, and `presentation/route/KbffProxyRoutes.kt`.
+- [x] `presentation/route/KbffAuthRoutes.kt` and `presentation/auth/KbffOidcAuthenticationProvider.kt`.
+- [x] `InMemoryKbffSessionStorageTest.kt`, `KbffProxyRoutesTest.kt`, `KbffAuthRoutesTest.kt`, and `KbffOidcAuthenticationProviderTest.kt`.
 
 #### Implementation steps
-- [ ] Coordinate single-instance requests (`GET /api/*`, `POST /api/*` with `X-CSRF`, `GET /bff/user`, and `kbffOidc` routes) through `SessionRefreshCoordinator` or safe claimed-session metadata lookup so an active `claimRefresh` does not look like a missing session (`401`, `403`, or `302`) while keeping `refreshToken` single-use.
-- [ ] Distinguish "refresh currently claimed by another instance" from "refresh failed or session expired" in `refreshWithAuthoritativeStorage`; use bounded wait-and-recheck or conflict handling without calling `call.sessions.clear<KbffSession>()` on an active remote claim.
-- [ ] Provide safe post-refresh session write semantics (or a conditional session update helper) so host routes calling `call.sessions.set` after a proxy token refresh do not fail with `IllegalStateException("Conditional session update required")`.
-- [ ] Refresh expired access tokens or preserve valid refreshable sessions on `/bff/user` and `kbffOidc` instead of clearing and revoking the server-side session when a short-lived `accessToken` expires.
+- [x] Coordinate single-instance requests (`GET /api/*`, `POST /api/*` with `X-CSRF`, `GET /bff/user`, and `kbffOidc` routes) through `SessionRefreshCoordinator` or safe claimed-session metadata lookup so an active `claimRefresh` does not look like a missing session (`401`, `403`, or `302`) while keeping `refreshToken` single-use.
+- [x] Distinguish "refresh currently claimed by another instance" from "refresh failed or session expired" in `refreshWithAuthoritativeStorage`; use bounded wait-and-recheck or conflict handling without calling `call.sessions.clear<KbffSession>()` on an active remote claim.
+- [x] Provide safe post-refresh session write semantics (or a conditional session update helper) so host routes calling `call.sessions.set` after a proxy token refresh do not fail with `IllegalStateException("Conditional session update required")`.
+- [x] Refresh expired access tokens or preserve valid refreshable sessions on `/bff/user` and `kbffOidc` instead of clearing and revoking the server-side session when a short-lived `accessToken` expires.
 
 #### Test updates
-- [ ] Exercise concurrent `GET /api/one`, `POST /api/two` (with `X-CSRF`), `GET /bff/user`, and `kbffOidc` requests backed by `InMemoryKbffSessionStorage` while `oidcService.refreshTokens` is suspended; verify one refresh runs and all concurrent calls succeed.
-- [ ] Simulate two BFF instances sharing `InMemoryKbffSessionStorage` during an active refresh claim and verify Instance B does not clear or revoke Instance A's session.
-- [ ] Test `call.sessions.set` after a committed token refresh, and test `/bff/user` and `kbffOidc` when `accessToken` is expired and `refreshToken` is still valid.
+- [x] Exercise concurrent `GET /api/one`, `POST /api/two` (with `X-CSRF`), `GET /bff/user`, and `kbffOidc` requests backed by `InMemoryKbffSessionStorage` while `oidcService.refreshTokens` is suspended; verify one refresh runs and all concurrent calls succeed.
+- [x] Simulate two BFF instances sharing `InMemoryKbffSessionStorage` during an active refresh claim and verify Instance B does not clear or revoke Instance A's session.
+- [x] Test `call.sessions.set` after a committed token refresh, and test `/bff/user` and `kbffOidc` when `accessToken` is expired and `refreshToken` is still valid.
 
 #### Done criteria
-- [ ] Concurrent SPA calls do not fail with false `401`/`403`/`302` errors during token refresh, multi-instance contention preserves active sessions, and post-refresh session updates do not throw `500`.
+- [x] Concurrent SPA calls do not fail with false `401`/`403`/`302` errors during token refresh, multi-instance contention preserves active sessions, and post-refresh session updates do not throw `500`.
 
 ### Workstream 3: Login Admission Rate Limiting, Proxy Header Trust, and Parent-Session Bounds (High)
 
@@ -369,7 +369,7 @@ Dependencies:
 ### Traceability Matrix
 
 - [x] `HIGH-1` -> Workstream 1 -> coordinator synchronization, logout epoch invalidation, and transport-ID isolation evidence.
-- [ ] `HIGH-2` -> Workstream 2 -> concurrent SPA refresh availability, multi-instance claim safety, and post-refresh `sessions.set` evidence.
+- [x] `HIGH-2` -> Workstream 2 -> concurrent SPA refresh availability, multi-instance claim safety, and post-refresh `sessions.set` evidence.
 - [ ] `HIGH-3` -> Workstream 3 -> validated `parentSessionId` registration, `returnUrl` length bounds, coordinator rollback, and proxy IP trust evidence.
 - [ ] `HIGH-4` -> Workstream 4 -> re-authentication prior-session revocation, concurrent refresh-commit logout completion, and pre-write tombstone evidence.
 - [ ] `HIGH-5` -> Workstream 5 -> `UserInfo` authentication-context claim denylist and `JsonNull` / null-claim omission evidence.

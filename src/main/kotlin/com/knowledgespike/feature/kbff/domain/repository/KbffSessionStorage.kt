@@ -46,8 +46,9 @@ interface KbffSessionStorage : SessionStorage {
  * generations must change on every value mutation and must not be reused for a different state.
  * A claim must succeed for at most one caller for the expected refresh generation. While claimed,
  * ordinary refresh snapshots and conditional updates are unavailable. A separate claimed-session
- * snapshot may be read only to validate and revoke a request such as logout; it must not be used to
- * reuse a refresh token. Commit and conditional invalidation must affect only the matching live claim;
+ * snapshot may be read only to validate non-token request metadata (such as logout or CSRF) or to
+ * detect an active claim; it must never be used to reuse a refresh token. Commit and conditional
+ * invalidation must affect only the matching live claim;
  * a stale claim must never overwrite or invalidate a later session state.
  * A conditional update must also prevent older unversioned writes from overwriting its result.
  * Null or false means no operation was performed, not permission to retry a provider request.
@@ -59,7 +60,10 @@ interface KbffSessionStorage : SessionStorage {
 interface KbffRefreshSessionStorage : KbffSessionStorage {
     suspend fun readRefreshSnapshot(id: String): KbffRefreshSnapshot?
 
-    /** Reads serialized session data for logout validation only while its refresh claim is active. */
+    /**
+     * Reads serialized session data for non-token request validation (such as logout or CSRF)
+     * while its refresh claim is active. Callers must not extract or reuse its refresh token.
+     */
     suspend fun readClaimedSessionSnapshot(id: String): KbffClaimedSessionSnapshot?
 
     /** Revokes a session only if its active refresh claim still matches [snapshot]. */
@@ -74,7 +78,12 @@ interface KbffRefreshSessionStorage : KbffSessionStorage {
     suspend fun invalidateRefresh(id: String, claim: KbffRefreshClaim): Boolean
 }
 
-data class KbffRefreshSnapshot(val generation: String, val refreshGeneration: String, val value: String) {
+data class KbffRefreshSnapshot(
+    val generation: String,
+    val refreshGeneration: String,
+    val value: String,
+    val conditionalUpdateRequired: Boolean = true
+) {
     override fun toString(): String = "KbffRefreshSnapshot(redacted)"
 }
 

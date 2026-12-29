@@ -4,6 +4,9 @@ import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
 import com.knowledgespike.feature.kbff.domain.model.SecurityConfiguration
 import com.knowledgespike.feature.kbff.domain.util.constantTimeEquals
+import com.knowledgespike.feature.kbff.presentation.route.KbffSessionCapturePhase
+import com.knowledgespike.feature.kbff.presentation.route.installKbffRefreshSessionBridge
+import com.knowledgespike.feature.kbff.presentation.route.resolveSessionForCsrfValidation
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.plugins.hsts.*
@@ -77,26 +80,27 @@ fun Application.installKbffSecurityHeaders(configuration: KbffConfiguration) {
 
 fun Application.installKbffCsrfProtection(configuration: KbffConfiguration) {
     val security = configuration.snapshot().apply { validate() }.security
+    installKbffRefreshSessionBridge()
     synchronized(attributes) {
         val existing = attributes.getOrNull(CSRF_CONFIGURATION)
         require(existing == null || existing == security) { "Conflicting KBFF CSRF configurations" }
         if (existing != null) return
         attributes.put(CSRF_CONFIGURATION, security)
     }
-    insertPhaseAfter(ApplicationCallPipeline.Plugins, KbffCsrfPhase)
+    insertPhaseAfter(KbffSessionCapturePhase, KbffCsrfPhase)
     intercept(KbffCsrfPhase) {
+        if (!security.enableCsrf) return@intercept
+        if (call.request.httpMethod in setOf(HttpMethod.Get, HttpMethod.Head, HttpMethod.Options)) return@intercept
         if (this@installKbffCsrfProtection.pluginOrNull(Sessions) == null) return@intercept
         val session = try {
-            call.sessions.get<KbffSession>()
+            call.resolveSessionForCsrfValidation()
         } catch (_: IllegalStateException) {
-            if (security.enableCsrf && call.request.httpMethod !in setOf(HttpMethod.Get, HttpMethod.Head, HttpMethod.Options)) {
-                call.response.header(HttpHeaders.CacheControl, "no-store")
-                call.respond(HttpStatusCode.Forbidden, "CSRF verification failed")
-                finish()
-            }
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            call.respond(HttpStatusCode.Forbidden, "CSRF verification failed")
+            finish()
             return@intercept
         }
-        if (session != null && !call.verifyCsrfToken(security)) {
+        if (session != null && !call.verifyCsrfToken(security, session)) {
             call.response.header(HttpHeaders.CacheControl, "no-store")
             call.respond(HttpStatusCode.Forbidden, "CSRF verification failed")
             finish()
@@ -108,6 +112,9 @@ fun Application.installKbffCsrfProtection(configuration: KbffConfiguration) {
  * Verifies the presence of a custom CSRF header for non-GET requests.
  */
 fun ApplicationCall.verifyCsrfToken(configuration: KbffConfiguration): Boolean = verifyCsrfToken(configuration.security)
+
+internal suspend fun ApplicationCall.verifyCsrfTokenSuspend(security: SecurityConfiguration): Boolean =
+    verifyCsrfToken(security, resolveSessionForCsrfValidation())
 
 internal fun ApplicationCall.verifyCsrfToken(security: SecurityConfiguration): Boolean {
     return verifyCsrfToken(security, sessions.get<KbffSession>())

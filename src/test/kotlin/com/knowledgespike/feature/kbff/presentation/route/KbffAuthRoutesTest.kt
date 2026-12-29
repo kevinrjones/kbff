@@ -2328,6 +2328,54 @@ class KbffAuthRoutesTest {
         }
         assertEquals(HttpStatusCode.Unauthorized, response.status)
     }
+
+    @Test
+    fun `user endpoint refreshes expired access token when valid refresh token is present instead of revoking session`() = testApplication {
+        val storage = InMemoryKbffSessionStorage()
+        val now = System.currentTimeMillis()
+        val expiredAccessSession = KbffSession(
+            sessionId = "refreshable-user-session",
+            accessToken = "expired-access",
+            refreshToken = "valid-refresh-1",
+            csrfToken = "csrf-user-refresh",
+            expiresAt = now - 1_000,
+            createdAt = now - 5_000,
+            lastAccessedAt = now - 1_000,
+            claims = listOf(KbffClaim("sub", "user-42"), KbffClaim("name", "Alice"))
+        )
+        val oidcService = mockk<OidcService>(relaxed = true)
+        coEvery { oidcService.refreshTokens("valid-refresh-1", any()) } returns expiredAccessSession.copy(
+            accessToken = "fresh-access",
+            refreshToken = "valid-refresh-2",
+            expiresAt = now + 120_000
+        ).right()
+
+        application {
+            install(ContentNegotiation) { json() }
+            val config = testAuthConfiguration()
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage)
+            }
+            routing {
+                get("/seed-refreshable") {
+                    call.sessions.set(expiredAccessSession)
+                    call.respondText("seeded")
+                }
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
+            }
+        }
+
+        val testClient = createClient { followRedirects = false }
+        val cookie = testClient.get("/seed-refreshable").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val transportId = cookie.substringAfter("=")
+
+        val response = testClient.get("/bff/user") {
+            header(HttpHeaders.Cookie, cookie)
+        }
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertTrue(response.bodyAsText().contains("Alice"))
+        assertTrue(storage.readSession(transportId).isRight())
+    }
 }
 
 private fun testAuthConfiguration(): KbffConfiguration = KbffConfiguration().apply {

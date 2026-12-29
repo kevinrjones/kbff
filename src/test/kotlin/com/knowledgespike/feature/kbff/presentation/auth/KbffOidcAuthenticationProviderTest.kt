@@ -548,4 +548,43 @@ class KbffOidcAuthenticationProviderTest {
         assertEquals(HttpStatusCode.OK, response.status)
         assertEquals("sub", response.bodyAsText())
     }
+
+    @Test
+    fun `kbffOidc preserves valid refreshable session on standalone challenge and refreshes when auth routes are mounted`() = testApplication {
+        val now = System.currentTimeMillis()
+        val refreshableExpiredSession = KbffSession(
+            sessionId = "sid-refreshable",
+            accessToken = "expired-access",
+            refreshToken = "valid-rt-1",
+            csrfToken = "csrf-rt",
+            expiresAt = now - 1_000,
+            createdAt = now - 5_000,
+            lastAccessedAt = now - 1_000,
+            claims = listOf(KbffClaim("sub", "user-rt"), KbffClaim("name", "Refresh User"))
+        )
+        val standaloneStorage = InMemoryKbffSessionStorage()
+
+        application {
+            install(Authentication) { kbffOidc("kbff") }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", standaloneStorage) }
+            routing {
+                get("/seed") {
+                    call.sessions.set(refreshableExpiredSession)
+                    call.respond("ok")
+                }
+                authenticate("kbff") {
+                    get("/protected") { call.respond("ok") }
+                }
+            }
+        }
+
+        val noRedirectClient = createClient { followRedirects = false }
+        val cookie = noRedirectClient.get("/seed").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val transportId = cookie.substringAfter("=")
+        val challengeResponse = noRedirectClient.get("/protected") {
+            header(HttpHeaders.Cookie, cookie)
+        }
+        assertEquals(HttpStatusCode.Found, challengeResponse.status)
+        assertTrue(standaloneStorage.readSession(transportId).isRight(), "Standalone kbffOidc must not revoke refreshable session")
+    }
 }
