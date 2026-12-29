@@ -199,7 +199,7 @@ oidc {
 }
 ```
 
-Keep this setting out of deployed configuration. Do not use `sslTrustAll` in production. Local HTTP may also be unsuitable when the identity provider does not accept a loopback callback or when the browser's cookie policy blocks the chosen setup.
+Keep this setting out of deployed configuration. `oidc.sslTrustAll` is deprecated and always fails validation; use `oidc.sslCertificatePath` and `kbffConfig.createOidcTrustManager()` on a dedicated OIDC `HttpClient` when testing against a private CA, and pass a separate `HttpClient` to `kbffProxyRoutes`. Local HTTP may also be unsuitable when the identity provider does not accept a loopback callback or when the browser's cookie policy blocks the chosen setup.
 
 ## 6. Configure a proxy endpoint
 
@@ -481,7 +481,8 @@ Do not include full callback URLs, query strings, cookies, CSRF values, tokens, 
 
 | Setting | Default or purpose |
 |---|---|
-| `environment(isProduction = ...)` | Production is the default. Production requires HTTPS OIDC and proxy URLs and rejects `sslTrustAll`. |
+| `environment(isProduction = ...)` | Production is the default. Production requires HTTPS OIDC and proxy URLs; `oidc.sslTrustAll = true` is deprecated and fails fast in all modes. |
+| `oidc.sslCertificatePath` | Optional PEM path for private OIDC CA anchors; combine with `kbffConfig.createOidcTrustManager()` on a dedicated OIDC `HttpClient` separate from `kbffProxyRoutes`. |
 | `oidc.authority` | Expected issuer from the provider. |
 | `oidc.discoveryUrl` | OIDC discovery document URL. |
 | `oidc.clientId`, `oidc.clientSecret` | Server-side client credentials. Keep the secret outside source control. |

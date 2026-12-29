@@ -251,12 +251,25 @@ internal class SessionRefreshCoordinator(
     }
 }
 
+/**
+ * Mounts authenticated reverse-proxy endpoints defined in [configuration].
+ *
+ * When `oidc.sslCertificatePath` is configured for a private identity-provider CA, supply a
+ * separate [httpClient] engine here rather than sharing the custom-CA OIDC `HttpClient` engine
+ * passed to [oidcService], so private OIDC trust anchors are not trusted for upstream API calls.
+ */
 fun Route.kbffProxyRoutes(
     configuration: KbffConfiguration,
     httpClient: HttpClient,
     oidcService: OidcService,
 ) {
     val config = configuration.snapshot().apply { validate() }
+    if (!config.oidc.sslCertificatePath.isNullOrBlank() && httpClient.engine === oidcService.clientEngine) {
+        logger.warn(
+            "kbffProxyRoutes shares an HttpClient engine with OidcService while oidc.sslCertificatePath is set; " +
+                "supply separate HttpClient instances to isolate OIDC custom CA trust from upstream proxy TLS."
+        )
+    }
     validateKbffSessionConfiguration(application, config)
     application.installKbffRefreshSessionBridge()
     application.attributes.put(KbffOidcServiceKey, oidcService)

@@ -24,6 +24,7 @@ data class OidcConfiguration(
     val redirectUri: String = "",
     val postLogoutRedirectUri: String = "",
     val includeIdTokenHintInLogout: Boolean = false,
+    @Deprecated("sslTrustAll is unsupported and always fails validation; configure oidc.sslCertificatePath on a dedicated OIDC HttpClient instead.")
     val sslTrustAll: Boolean = false,
     val sslCertificatePath: String? = null,
     val connectTimeoutMillis: Long = 5000L,
@@ -32,6 +33,7 @@ data class OidcConfiguration(
     val allowedEndpointOrigins: List<String> = emptyList(),
     val clientAuthenticationMethod: OidcClientAuthenticationMethod = OidcClientAuthenticationMethod.CLIENT_SECRET_BASIC
 ) {
+    @Suppress("DEPRECATION")
     override fun toString(): String {
         return "OidcConfiguration(authority='$authority', discoveryUrl='$discoveryUrl', clientId='$clientId', clientSecret='****', scopes=$scopes, redirectUri='$redirectUri', postLogoutRedirectUri='$postLogoutRedirectUri', includeIdTokenHintInLogout=$includeIdTokenHintInLogout, sslTrustAll=$sslTrustAll, sslCertificatePath=$sslCertificatePath, connectTimeoutMillis=$connectTimeoutMillis, socketTimeoutMillis=$socketTimeoutMillis, requestTimeoutMillis=$requestTimeoutMillis, allowedEndpointOrigins=$allowedEndpointOrigins, clientAuthenticationMethod=$clientAuthenticationMethod)"
     }
@@ -115,6 +117,7 @@ class OidcConfigurationBuilder {
     var redirectUri: String = ""
     var postLogoutRedirectUri: String = ""
     var includeIdTokenHintInLogout: Boolean = false
+    @Deprecated("sslTrustAll is unsupported and always fails validation; configure oidc.sslCertificatePath on a dedicated OIDC HttpClient instead.")
     var sslTrustAll: Boolean = false
     var sslCertificatePath: String? = null
     var connectTimeoutMillis: Long = 5000L
@@ -123,6 +126,7 @@ class OidcConfigurationBuilder {
     var allowedEndpointOrigins: List<String> = emptyList()
     var clientAuthenticationMethod: OidcClientAuthenticationMethod = OidcClientAuthenticationMethod.CLIENT_SECRET_BASIC
 
+    @Suppress("DEPRECATION")
     fun build() = OidcConfiguration(
         authority,
         discoveryUrl,
@@ -267,8 +271,14 @@ class KbffConfiguration {
         oidc.sslCertificatePath?.takeIf { it.isNotBlank() }?.let { certPath ->
             loadCombinedTrustManager(certPath)
         }
-        if (isProduction && oidc.sslTrustAll) {
-            throw IllegalStateException("Security breach: sslTrustAll=true is strictly prohibited in production mode.")
+        @Suppress("DEPRECATION")
+        if (oidc.sslTrustAll) {
+            val message = if (isProduction) {
+                "Security breach: sslTrustAll=true is strictly prohibited in production mode."
+            } else {
+                "sslTrustAll=true is unsupported and fails fast; configure oidc.sslCertificatePath on a dedicated OIDC HttpClient instead."
+            }
+            throw IllegalStateException(message)
         }
         if (!security.enableCsrf) {
             logger.warn("CSRF protection is disabled (security.enableCsrf=false). Keep CSRF enabled for browser sessions.")

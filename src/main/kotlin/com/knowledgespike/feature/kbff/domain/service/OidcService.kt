@@ -71,16 +71,17 @@ import kotlin.coroutines.resume
 /**
  * Uses the supplied client's engine for discovery, token, PAR and UserInfo requests. The host
  * must configure that engine to validate certificate chains and HTTPS hostnames, including any
- * private CA required by the provider. This service cannot inspect or enforce its TLS settings.
- * A trust manager that validates only the chain is not sufficient: for example, CIO 3.6.3 with
- * such a manager accepted an IP-literal hostname mismatch in the local TLS integration test.
- * Hosts must test their actual engine and every configured endpoint, including IP literals.
+ * private CA required by the provider (for example via `kbffConfig.createOidcTrustManager()` on a
+ * JSSE-backed client engine). Note that Ktor's pure-Kotlin `CIO` TLS implementation invokes only
+ * 2-argument `checkServerTrusted(chain, authType)` without a JSSE `SSLEngine` and skips IP-literal
+ * SAN checks unless verified explicitly; prefer a JSSE-backed engine or test every endpoint.
+ * Pass a dedicated `HttpClient` instance to [OidcService] rather than sharing its engine with
+ * `kbffProxyRoutes` so private OIDC trust anchors do not apply to upstream API proxy connections.
  *
  * JWKS uses a separate HTTPS transport with JVM default trust anchors plus the certificates in
- * `oidc.sslCertificatePath`, if set, and requires hostname verification. That path does not
- * configure the supplied engine; the host must configure the same private CA there separately.
- * `oidc.sslTrustAll` does not configure either transport. HTTP is allowed only for development
- * loopback endpoints; production endpoints must use HTTPS.
+ * `oidc.sslCertificatePath`, if set, and requires `X509ExtendedTrustManager` hostname/SAN
+ * verification. `oidc.sslTrustAll` is deprecated and always rejected during validation. HTTP is
+ * allowed only for development loopback endpoints; production endpoints must use HTTPS.
  */
 class OidcService(
     httpClient: HttpClient,
@@ -88,6 +89,7 @@ class OidcService(
     jwksPoolSize: Int = DEFAULT_JWKS_POOL_SIZE,
     jwksQueueCapacity: Int = DEFAULT_JWKS_QUEUE_CAPACITY
 ) {
+    internal val clientEngine = httpClient.engine
     private val configuration = configuration.snapshot()
     private val logger = LoggerFactory.getLogger(OidcService::class.java)
 
@@ -137,9 +139,6 @@ class OidcService(
             { runnable -> Thread(runnable, "kbff-jwks-disconnect").apply { isDaemon = true } },
             ThreadPoolExecutor.DiscardPolicy()
         )
-        if (this.configuration.oidc.sslTrustAll) {
-            logger.warn("sslTrustAll=true does not configure TLS; the injected engine must be configured separately.")
-        }
     }
 
     private val secureRandom = SecureRandom()

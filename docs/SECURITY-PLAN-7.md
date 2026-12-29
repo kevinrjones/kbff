@@ -222,23 +222,23 @@ Dependencies:
 ### Workstream 10: Extended TLS Trust Manager and `HttpClient` Trust Boundaries (Medium)
 
 #### Objective
-- [ ] Preserve JSSE hostname/SAN verification in custom CA trust managers, remove or deprecate the no-op `oidc.sslTrustAll` flag, and separate OIDC custom CA trust from upstream proxy TLS (`MEDIUM-5`).
+- [x] Preserve JSSE hostname/SAN verification in custom CA trust managers, remove or deprecate the no-op `oidc.sslTrustAll` flag, and separate OIDC custom CA trust from upstream proxy TLS (`MEDIUM-5`).
 
 #### Affected files
-- [ ] `domain/util/SslTrustUtils.kt`, `domain/service/OidcService.kt`, `domain/model/KbffConfiguration.kt`, and `presentation/route/KbffProxyRoutes.kt`.
-- [ ] `README.md`, `docs/KBFF-USER-DOCS.md`, `SecurityUtilsTest.kt`, and `OidcServiceTest.kt`.
+- [x] `domain/util/SslTrustUtils.kt`, `domain/service/OidcService.kt`, `domain/model/KbffConfiguration.kt`, and `presentation/route/KbffProxyRoutes.kt`.
+- [x] `README.md`, `docs/KBFF-USER-DOCS.md`, `SecurityUtilsTest.kt`, and `OidcServiceTest.kt`.
 
 #### Implementation steps
-- [ ] Implement `X509ExtendedTrustManager` in `loadCombinedTrustManager`, delegating the `Socket` and `SSLEngine` `checkServerTrusted` and `checkClientTrusted` overloads so endpoint identification and SAN checks remain active.
-- [ ] Remove or deprecate `oidc.sslTrustAll` so the configuration DSL does not advertise a non-functional TLS bypass knob.
-- [ ] Provide a public, hostname-verifying client TLS trust helper or separate `oidcHttpClient` / `proxyHttpClient` wiring and documentation so private OIDC CA certificates do not weaken upstream proxy TLS verification.
+- [x] Implement `X509ExtendedTrustManager` in `loadCombinedTrustManager`, delegating the `Socket` and `SSLEngine` `checkServerTrusted` and `checkClientTrusted` overloads so endpoint identification and SAN checks remain active.
+- [x] Remove or deprecate `oidc.sslTrustAll` so the configuration DSL does not advertise a non-functional TLS bypass knob.
+- [x] Provide a public, hostname-verifying client TLS trust helper or separate `oidcHttpClient` / `proxyHttpClient` wiring and documentation so private OIDC CA certificates do not weaken upstream proxy TLS verification.
 
 #### Test updates
-- [ ] Unit test `loadCombinedTrustManager` as an `X509ExtendedTrustManager` with `SSLParameters.endpointIdentificationAlgorithm = "HTTPS"` over both `SSLSocket` and `SSLEngine`, including mismatched hostnames and IP literals.
-- [ ] Verify configuration behavior and documentation for `sslCertificatePath`, `sslTrustAll`, and separate OIDC/proxy HTTP clients.
+- [x] Unit test `loadCombinedTrustManager` as an `X509ExtendedTrustManager` with `SSLParameters.endpointIdentificationAlgorithm = "HTTPS"` over both `SSLSocket` and `SSLEngine`, including mismatched hostnames and IP literals.
+- [x] Verify configuration behavior and documentation for `sslCertificatePath`, `sslTrustAll`, and separate OIDC/proxy HTTP clients.
 
 #### Done criteria
-- [ ] `loadCombinedTrustManager` enforces `X509ExtendedTrustManager` endpoint identification, `sslTrustAll` no longer misleads integrators, and custom OIDC CA trust stays isolated from proxy TLS.
+- [x] `loadCombinedTrustManager` enforces `X509ExtendedTrustManager` endpoint identification, `sslTrustAll` no longer misleads integrators, and custom OIDC CA trust stays isolated from proxy TLS.
 
 ### Workstream 11: Strict OAuth 2.0 and OIDC Callback and Token Protocol Validation (Medium)
 
@@ -377,7 +377,7 @@ Dependencies:
 - [x] `MEDIUM-2` -> Workstream 7 -> `/bff/user` Fetch-Metadata guards, `nosniff` header, and non-blank `csrfToken` evidence.
 - [x] `MEDIUM-3` -> Workstream 8 -> standalone startup cookie validation, `kbffOidc` CSRF synchronization, and multi-cookie `SessionId` isolation evidence.
 - [x] `MEDIUM-4` -> Workstream 9 -> per-principal (`sub`) proxy concurrency quota enforcement under slow-read streaming evidence.
-- [ ] `MEDIUM-5` -> Workstream 10 -> `X509ExtendedTrustManager` hostname/SAN verification, `sslTrustAll` removal/deprecation, and TLS client separation evidence.
+- [x] `MEDIUM-5` -> Workstream 10 -> `X509ExtendedTrustManager` hostname/SAN verification, `sslTrustAll` removal/deprecation, and TLS client separation evidence.
 - [ ] `MEDIUM-6` -> Workstream 11 -> `Bearer` `token_type` validation, duplicate callback parameter rejection, empty `error=` handling, and non-blank `sub` evidence.
 - [ ] `LOW-1` -> Workstream 12 -> `1xx` upstream rejection and bodyless `204`/`205`/`304` proxy framing evidence.
 - [ ] `LOW-2` -> Workstream 13 -> embedded `//` and dot-segment rejection in `normalizeReturnUrl` evidence.

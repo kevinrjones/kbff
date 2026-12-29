@@ -844,6 +844,7 @@ class OidcServiceTest {
     }
 
     @Test
+    @Suppress("DEPRECATION")
     fun `test sslTrustAll in production should fail`() {
         val client = HttpClient(MockEngine { respondOk() })
         val config = KbffConfiguration().apply {
@@ -861,7 +862,8 @@ class OidcServiceTest {
     }
 
     @Test
-    fun `test sslTrustAll in development should pass`() {
+    @Suppress("DEPRECATION")
+    fun `test sslTrustAll fails fast even in non-production mode`() {
         val client = HttpClient(MockEngine { respondOk() })
         val config = KbffConfiguration().apply {
             oidc {
@@ -870,11 +872,13 @@ class OidcServiceTest {
             environment(isProduction = false)
         }
 
-        // Should not throw
-        OidcService(client, config)
+        expectThat(kotlin.runCatching { OidcService(client, config) }.exceptionOrNull())
+            .isNotNull()
+            .isA<IllegalStateException>()
     }
 
     @Test
+    @Suppress("DEPRECATION")
     fun `test production with sslTrustAll false should pass`() {
         val client = HttpClient(MockEngine { respondOk() })
         val config = KbffConfiguration().apply {
