@@ -1,3 +1,12 @@
+### OIDC Logout Configuration Guide
+
+- **Date completed:** 2026-12-29 16:03 local time
+- **What shipped:** Updated the README and user guide with steps to register `postLogoutRedirectUri`, enable `includeIdTokenHintInLogout` when required, and follow the logout URL returned by KBFF.
+- **Key decisions:** Kept the ID-token hint disabled by default. Explained that the identity provider controls confirmation and final navigation.
+- **Gotchas:** The ID-token hint is in a URL query string and may appear in browser code, browser history, and logs. A missing logout endpoint uses local-only logout; metadata or URI errors clear the local session and return an error.
+- **Test coverage:** Documentation-only. Checked the instructions against `OidcService.getLogoutUrl` and `POST /bff/logout`; `git diff --check` passed.
+- **Complexity:** No application code changed; no complexity check was needed.
+
 ### Gradle 9.9.4 Verification Metadata
 
 - **Date completed:** 2026-12-29 15:22 local time

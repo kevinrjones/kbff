@@ -148,9 +148,6 @@ KBFF expires an authenticated session after 30 minutes without activity or 8 hou
 | `/bff/logout` | `POST` | Logs out locally and, if configured, at the IDP. Requires the CSRF header. Returns a redirect by default or JSON when `Accept: application/json` is sent. |
 | `/bff/user` | `GET` | Returns the current user's claims as JSON. |
 
-## Security
-
-For open security work and deployment checks, see [the security handoff](docs/SECURITY-PLAN-HITL.md). The release gate remains open.
 
 ### CSRF Protection
 `kbffAuthRoutes` installs the application-level CSRF guard for unsafe requests that carry a `KbffSession`. If you use the authentication provider without those routes, install `installKbffCsrfProtection(kbffConfig)` after `Sessions`. Explicit installation is also safe with `kbffAuthRoutes`; conflicting security settings are rejected. Set `security = kbffConfig.security` on `kbffOidc` so the provider uses the same policy. The guard does not protect sessions from other authentication systems. Hosts must protect those routes separately. Do not rely on provider ordering when multiple authentication providers are enabled.
@@ -179,6 +176,17 @@ window.location.assign(redirectUrl);
 ```
 
 Replace `X-CSRF` if you configured another header name. The JSON response has a `redirectUrl` field. If the provider has no logout endpoint, this field is `/` and only the local session is cleared. By default, `includeIdTokenHintInLogout` is `false` so logout URLs send `client_id` and `post_logout_redirect_uri` instead of exposing raw ID tokens to browser JavaScript or URL logs; opt in to `includeIdTokenHintInLogout = true` only if your provider strictly requires `id_token_hint`. All auth endpoints emit `Cache-Control: no-store`. If provider logout setup fails, KBFF still clears the local session and returns an error; a CSRF failure does not clear the session.
+
+Register the exact `postLogoutRedirectUri` with the identity provider. If that provider requires an ID-token hint, enable it in the OIDC configuration:
+
+```kotlin
+oidc {
+    postLogoutRedirectUri = "https://stats.example.com/"
+    includeIdTokenHintInLogout = true
+}
+```
+
+The provider can still show a confirmation page or choose another final page. The ID-token hint is sent in the provider logout URL's query string. Keep this option off unless required, and do not log or collect the full logout URL. See [Logout behavior in the user guide](docs/KBFF-USER-DOCS.md#10-logout-behavior) for setup steps and troubleshooting.
 
 Proxy endpoints allow `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and `OPTIONS` by default, but safe methods also need to be listed in `safeMethods` (which defaults to `GET` and `HEAD`). `TRACE`, `CONNECT`, and unlisted methods are rejected. Set `allowedMethods` on an endpoint to restrict the methods it can forward; set `safeMethods = emptySet()` to disable safe methods. Safe methods do not require the CSRF header. Confirm that each downstream `GET`, `HEAD`, and `OPTIONS` operation is read-only before exposing it through the BFF.
 

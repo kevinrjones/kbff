@@ -436,9 +436,30 @@ In a larger React app, put the user and CSRF token in an in-memory context or a 
 
 `POST /bff/logout` requires the same CSRF token returned by `/bff/user`. By default, success is an HTTP redirect. For a JavaScript client, send `Accept: application/json`; a successful response is `200` with `{"redirectUrl":"..."}` and `Cache-Control: no-store`. Navigate to that URL after the response. Do not use `GET` for logout.
 
-When provider logout is not available, `redirectUrl` is `/`; the local KBFF session is still cleared. If KBFF cannot prepare provider logout, it clears the local session and returns an error. A CSRF failure returns `403` and does not clear the session. The provider URL can contain an ID-token hint. Do not log or store it; configure access logs to strip query parameters on logout endpoints, or set `oidc { includeIdTokenHintInLogout = false }` when your provider supports `client_id` + `post_logout_redirect_uri`.
+### Configure the provider return
 
-Register `postLogoutRedirectUri` at the identity provider. The provider may show a logged-out page before it returns to the application. Automatic return behavior is controlled by the provider, not by KBFF. Check exact URI matching, including a trailing slash.
+Set `postLogoutRedirectUri` to the page users should see after sign-out. Register the same URI for the OIDC client at the identity provider. The values must match exactly, including the scheme, host, port, path, and trailing slash. For example:
+
+```kotlin
+oidc {
+    postLogoutRedirectUri = "https://stats.example.com/"
+}
+```
+
+KBFF uses the provider's discovered `end_session_endpoint`. It adds `post_logout_redirect_uri` to the logout request. `includeIdTokenHintInLogout` is `false` by default. If your provider requires an ID-token hint, set it to `true`:
+
+```kotlin
+oidc {
+    postLogoutRedirectUri = "https://stats.example.com/"
+    includeIdTokenHintInLogout = true
+}
+```
+
+When enabled and the session has an ID token, KBFF sends it as `id_token_hint`. If no ID token is available, KBFF uses `client_id` when it is set. Keep the hint disabled unless the provider requires it. The ID token is in the provider logout URL's query string. It can be visible to browser code, browser history, and access logs. Do not log or store the full URL. Configure access logs and monitoring to omit query parameters from logout URLs.
+
+The provider controls its confirmation screen and final navigation. An ID-token hint does not guarantee that the provider will skip a confirmation page or return to your application. If logout stays on an identity-provider page, check the registered post-logout URI and the provider's client logout settings. Also check that the browser client follows the `redirectUrl` from KBFF.
+
+If `postLogoutRedirectUri` is empty or the provider does not publish an `end_session_endpoint`, KBFF clears the local session and uses `/` as `redirectUrl`. If provider metadata cannot be loaded or the configured URI is invalid, KBFF clears the local session and returns an error. A CSRF failure returns `403` and does not clear the session.
 
 ## 11. Security and lifecycle behavior
 
