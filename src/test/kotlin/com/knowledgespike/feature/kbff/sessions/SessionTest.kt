@@ -4,7 +4,9 @@ import com.knowledgespike.feature.kbff.data.repository.InMemoryKbffSessionStorag
 import com.knowledgespike.feature.kbff.domain.model.KbffClaim
 import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import com.knowledgespike.feature.kbff.domain.repository.KbffLoginCoordinator
 import com.knowledgespike.feature.kbff.domain.service.OidcService
+import com.knowledgespike.feature.kbff.presentation.route.LoginBindingCoordinator
 import com.knowledgespike.feature.kbff.presentation.route.kbffAuthRoutes
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
@@ -179,7 +181,14 @@ class SessionTest {
                             cookie.extensions["SameSite"] = "Lax"
                         }
                     }
-                    routing { kbffAuthRoutes(mockk<OidcService>(relaxed = true), prodConfig, sessionStorage = storage) }
+                    routing {
+                        kbffAuthRoutes(
+                            mockk<OidcService>(relaxed = true),
+                            prodConfig,
+                            sessionStorage = storage,
+                            loginCoordinator = testSharedLoginCoordinator()
+                        )
+                    }
                 }
                 startApplication()
             }
@@ -199,10 +208,22 @@ class SessionTest {
                             cookie.extensions["SameSite"] = "Lax"
                         }
                     }
-                    routing { kbffAuthRoutes(mockk<OidcService>(relaxed = true), prodConfig, sessionStorage = okStorage) }
+                    routing {
+                        kbffAuthRoutes(
+                            mockk<OidcService>(relaxed = true),
+                            prodConfig,
+                            sessionStorage = okStorage,
+                            loginCoordinator = testSharedLoginCoordinator()
+                        )
+                    }
                 }
                 startApplication()
             }
         }
     }
 }
+
+private fun testSharedLoginCoordinator(): KbffLoginCoordinator =
+    object : KbffLoginCoordinator by LoginBindingCoordinator() {
+        override val supportsDistributedCoordination: Boolean = true
+    }

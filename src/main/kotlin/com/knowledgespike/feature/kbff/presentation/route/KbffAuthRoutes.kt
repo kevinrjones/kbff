@@ -4,6 +4,7 @@ import com.knowledgespike.feature.kbff.data.repository.InMemoryKbffSessionStorag
 import com.knowledgespike.feature.kbff.data.repository.SessionCapacityExceededException
 import com.knowledgespike.feature.kbff.domain.model.*
 import com.knowledgespike.feature.kbff.domain.repository.KbffClaimedSessionSnapshot
+import com.knowledgespike.feature.kbff.domain.repository.KbffLoginCoordinator
 import com.knowledgespike.feature.kbff.domain.repository.KbffRefreshSessionStorage
 import com.knowledgespike.feature.kbff.domain.repository.KbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.service.OidcService
@@ -38,13 +39,16 @@ internal const val LOGIN_TRANSACTION_TTL_MILLIS = 5 * 60 * 1000L
 internal const val MAX_PARENT_SESSION_ID_LENGTH = 128
 internal const val MAX_LOGIN_CLIENT_KEY_LENGTH = 128
 private const val DEFAULT_MAX_LOGIN_TRANSACTIONS = 1_000
+private const val DEFAULT_MAX_PENDING_BINDINGS_PER_BROWSER = 10
 private const val DEFAULT_MAX_BROWSER_GENERATIONS = 10_000
 private const val DEFAULT_MAX_LOGIN_CLIENTS = 10_000
 private const val DEFAULT_LOGIN_STARTS_PER_WINDOW = 10
 private const val LOGIN_ADMISSION_WINDOW_MILLIS = 60_000L
 private const val BROWSER_GENERATION_TTL_MILLIS =
     KbffSession.ABSOLUTE_TIMEOUT_MILLIS + LOGIN_TRANSACTION_TTL_MILLIS
-internal val KbffLoginBindingCoordinatorKey = AttributeKey<LoginBindingCoordinator>("KbffLoginBindingCoordinator")
+internal val KbffLoginBindingCoordinatorKey = AttributeKey<KbffLoginCoordinator>("KbffLoginBindingCoordinator")
+
+private class LoginCoordinatorCapacityException : IllegalStateException("Login revocation capacity is unavailable")
 
 internal class LoginAdmissionController(
     private val maxRequests: Int = DEFAULT_LOGIN_STARTS_PER_WINDOW,
@@ -86,8 +90,10 @@ internal class LoginAdmissionController(
 
 internal class LoginBindingCoordinator(
     private val clockMillis: () -> Long = System::currentTimeMillis,
-    private val maxBrowserGenerations: Int = DEFAULT_MAX_BROWSER_GENERATIONS
-) {
+    private val maxBrowserGenerations: Int = DEFAULT_MAX_BROWSER_GENERATIONS,
+    private val maxPendingBindingsPerBrowser: Int = DEFAULT_MAX_PENDING_BINDINGS_PER_BROWSER
+) : KbffLoginCoordinator {
+    override val supportsDistributedCoordination: Boolean = false
     private class BrowserEntry(
         val mutex: Mutex = Mutex(),
         var revoked: Boolean = false,
@@ -102,6 +108,12 @@ internal class LoginBindingCoordinator(
         val browsers: MutableSet<BrowserEntry> = mutableSetOf()
     )
 
+    private class BindingEntry(
+        val browser: BrowserEntry,
+        val expiresAt: Long,
+        var users: Int = 0
+    )
+
     private data class PendingRegistration(
         val browserId: String,
         val entry: BrowserEntry,
@@ -113,20 +125,23 @@ internal class LoginBindingCoordinator(
         val previousParentExpiresAt: Long
     )
 
-    private val bindings = HashMap<String, BrowserEntry>()
+    private val bindings = HashMap<String, BindingEntry>()
     private val pendingRegistrations = HashMap<String, PendingRegistration>()
     private val browsers = HashMap<String, BrowserEntry>()
     private val parents = HashMap<String, ParentEntry>()
 
     fun register(bindingId: String): Boolean = register(bindingId, bindingId)
 
-    fun register(bindingId: String, browserId: String, parentSessionId: String? = null): Boolean = synchronized(bindings) {
+    override fun register(bindingId: String, browserId: String, parentSessionId: String?): Boolean = synchronized(bindings) {
         pruneExpired()
         if (bindingId in bindings || bindings.size >= DEFAULT_MAX_LOGIN_TRANSACTIONS) return@synchronized false
         val validParentId = parentSessionId?.takeIf { it.isNotBlank() && it.length <= MAX_PARENT_SESSION_ID_LENGTH }
         if (parentSessionId != null && validParentId == null) return@synchronized false
         val existingBrowser = browsers[browserId]
         if (existingBrowser?.revoked == true) return@synchronized false
+        if (existingBrowser != null && bindings.values.count { it.browser === existingBrowser } >= maxPendingBindingsPerBrowser) {
+            return@synchronized false
+        }
         val existingParent = validParentId?.let(parents::get)
         if (existingParent?.revoked == true) return@synchronized false
         if (validParentId != null && existingParent == null && parents.size >= maxBrowserGenerations) {
@@ -152,7 +167,7 @@ internal class LoginBindingCoordinator(
             addedBrowserToParent = parent.browsers.add(entry)
             parent.expiresAt = maxOf(parent.expiresAt, now + BROWSER_GENERATION_TTL_MILLIS)
         }
-        bindings[bindingId] = entry
+        bindings[bindingId] = BindingEntry(entry, now + LOGIN_TRANSACTION_TTL_MILLIS)
         pendingRegistrations[bindingId] = PendingRegistration(
             browserId = browserId,
             entry = entry,
@@ -166,11 +181,11 @@ internal class LoginBindingCoordinator(
         true
     }
 
-    fun rollback(bindingId: String): Unit = synchronized(bindings) {
-        val removedEntry = bindings.remove(bindingId)
+    override fun rollback(bindingId: String): Unit = synchronized(bindings) {
+        val removedBinding = bindings.remove(bindingId)
         val pending = pendingRegistrations.remove(bindingId) ?: return@synchronized
-        val entry = removedEntry ?: pending.entry
-        val stillBound = bindings.values.any { it === entry }
+        val entry = removedBinding?.browser ?: pending.entry
+        val stillBound = bindings.values.any { it.browser === entry }
 
         val parentId = pending.parentSessionId
         if (parentId != null) {
@@ -204,7 +219,7 @@ internal class LoginBindingCoordinator(
         Triple(bindings.size, browsers.size, parents.size)
     }
 
-    fun isTrackedActive(browserId: String): Boolean = synchronized(bindings) {
+    override fun isTrackedActive(browserId: String): Boolean = synchronized(bindings) {
         pruneExpired()
         val entry = browsers[browserId] ?: return@synchronized false
         !entry.revoked
@@ -215,20 +230,27 @@ internal class LoginBindingCoordinator(
         browsers[browserId]?.revoked == true
     }
 
-    fun remove(bindingId: String): Unit = synchronized(bindings) {
+    override fun remove(bindingId: String): Unit = synchronized(bindings) {
         bindings.remove(bindingId)
         pendingRegistrations.remove(bindingId)
     }
 
-    suspend fun revoke(bindingId: String): Set<String> {
-        val entry = synchronized(bindings) {
+    override suspend fun revoke(bindingId: String): Set<String> {
+        val (binding, entry) = synchronized(bindings) {
             pruneExpired()
-            bindings[bindingId]?.also { it.users += 1 }
+            bindings[bindingId]?.also { binding ->
+                binding.users += 1
+                binding.browser.users += 1
+            }?.let { it to it.browser }
         } ?: return emptySet()
-        return revokeEntry(entry)
+        return try {
+            revokeEntry(entry)
+        } finally {
+            synchronized(bindings) { binding.users -= 1 }
+        }
     }
 
-    suspend fun revokeBrowser(browserId: String): Set<String> {
+    override suspend fun revokeBrowser(browserId: String): Set<String> {
         val entry = synchronized(bindings) {
             pruneExpired()
             browsers[browserId]?.also { it.users += 1 }
@@ -236,10 +258,14 @@ internal class LoginBindingCoordinator(
         return revokeEntry(entry)
     }
 
-    suspend fun revokeParent(sessionId: String): Set<String> {
+    override suspend fun revokeParent(sessionId: String): Set<String> {
         val entries = synchronized(bindings) {
             pruneExpired()
-            val parent = parents[sessionId] ?: return@synchronized emptyList()
+            if (sessionId.isBlank() || sessionId.length > MAX_PARENT_SESSION_ID_LENGTH) return@synchronized emptyList()
+            val parent = parents[sessionId] ?: run {
+                if (parents.size >= maxBrowserGenerations) throw LoginCoordinatorCapacityException()
+                ParentEntry().also { parents[sessionId] = it }
+            }
             parent.revoked = true
             parent.expiresAt = maxOf(parent.expiresAt, clockMillis() + BROWSER_GENERATION_TTL_MILLIS)
             parent.browsers.toList().onEach { it.revoked = true }
@@ -264,8 +290,13 @@ internal class LoginBindingCoordinator(
         }
     }
 
-    suspend fun commit(bindingId: String, sessionId: String, action: suspend () -> Unit): Boolean {
-        val entry = synchronized(bindings) { bindings[bindingId]?.also { it.users += 1 } } ?: return false
+    override suspend fun commit(bindingId: String, sessionId: String, action: suspend () -> Unit): Boolean {
+        val (binding, entry) = synchronized(bindings) {
+            bindings[bindingId]?.also {
+                it.users += 1
+                it.browser.users += 1
+            }?.let { it to it.browser }
+        } ?: return false
         return try {
             entry.mutex.withLock {
                 val revoked = synchronized(bindings) { entry.revoked }
@@ -281,14 +312,17 @@ internal class LoginBindingCoordinator(
                         true
                     } finally {
                         synchronized(bindings) {
-                            if (bindings[bindingId] === entry) bindings.remove(bindingId)
+                            if (bindings[bindingId] === binding) bindings.remove(bindingId)
                             pendingRegistrations.remove(bindingId)
                         }
                     }
                 }
             }
         } finally {
-            synchronized(bindings) { entry.users -= 1 }
+            synchronized(bindings) {
+                binding.users -= 1
+                entry.users -= 1
+            }
         }
     }
 
@@ -302,6 +336,17 @@ internal class LoginBindingCoordinator(
         browsers.entries.removeIf { (_, entry) -> entry.users == 0 && entry.expiresAt <= now }
         parents.entries.removeIf { (_, entry) -> entry.expiresAt <= now }
         parents.values.forEach { parent -> parent.browsers.removeIf { it.users == 0 && it.expiresAt <= now } }
+    }
+}
+
+internal fun validateLoginCoordinator(
+    configuration: KbffConfiguration,
+    coordinator: KbffLoginCoordinator
+) {
+    if (configuration.isProduction && !coordinator.supportsDistributedCoordination) {
+        throw IllegalStateException(
+            "Production mode requires a shared, linearizable login coordinator"
+        )
     }
 }
 
@@ -327,9 +372,10 @@ fun Route.kbffAuthRoutes(
     ),
     loginClientKeyResolver: (ApplicationCall) -> String = { it.request.origin.remoteHost },
     maxLoginStartsPerWindow: Int = DEFAULT_LOGIN_STARTS_PER_WINDOW,
-    maxLoginClients: Int = DEFAULT_MAX_LOGIN_CLIENTS
+    maxLoginClients: Int = DEFAULT_MAX_LOGIN_CLIENTS,
+    loginCoordinator: KbffLoginCoordinator = LoginBindingCoordinator()
 ) {
-    val loginBindingCoordinator = LoginBindingCoordinator()
+    val loginBindingCoordinator = loginCoordinator
     application.attributes.put(KbffLoginBindingCoordinatorKey, loginBindingCoordinator)
     val loginAdmission = LoginAdmissionController(
         maxRequests = maxLoginStartsPerWindow,
@@ -337,6 +383,7 @@ fun Route.kbffAuthRoutes(
     )
     val config = configuration.snapshot().apply { validate() }
     validateKbffSessionConfiguration(application, config, sessionStorage, requireExplicitSessionStorage = true)
+    validateLoginCoordinator(config, loginBindingCoordinator)
     application.installKbffRefreshSessionBridge()
     application.attributes.put(KbffOidcServiceKey, oidcService)
     val refreshCoordinator = application.attributes.computeIfAbsent(KbffRefreshCoordinatorKey) {
@@ -691,15 +738,27 @@ fun Route.kbffAuthRoutes(
             val browserId = call.cookieValues(browserCookieName).singleOrNull()?.takeIf(::isValidLoginBindingId)
             val currentSessionId = logoutContext.transportId
             val hasExistingServerSession = logoutContext.session != null || logoutContext.claimedSnapshot != null
-            val parentSessionIds = if (hasExistingServerSession && currentSessionId != null) {
-                loginBindingCoordinator.revokeParent(currentSessionId)
-            } else {
-                emptySet()
-            }
-            val pendingSessionIds = when {
-                browserId != null -> loginBindingCoordinator.revokeBrowser(browserId)
-                bindingId != null -> loginBindingCoordinator.revoke(bindingId)
-                else -> emptySet()
+            val (parentSessionIds, pendingSessionIds) = try {
+                val parentIds = if (hasExistingServerSession && currentSessionId != null) {
+                    loginBindingCoordinator.revokeParent(currentSessionId)
+                } else {
+                    emptySet()
+                }
+                val pendingIds = when {
+                    browserId != null -> loginBindingCoordinator.revokeBrowser(browserId)
+                    bindingId != null -> loginBindingCoordinator.revoke(bindingId)
+                    else -> emptySet()
+                }
+                parentIds to pendingIds
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                logger.warn("Logout failed: login revocation coordination is unavailable", failure)
+                call.respond(
+                    HttpStatusCode.ServiceUnavailable,
+                    KbffErrorResponse("logout_unavailable", "Logout could not be completed")
+                )
+                return@post
             }
             val idsToRevoke = (parentSessionIds + pendingSessionIds + if (hasExistingServerSession) listOfNotNull(currentSessionId) else emptyList()).distinct()
             val sessionsRevoked = try {

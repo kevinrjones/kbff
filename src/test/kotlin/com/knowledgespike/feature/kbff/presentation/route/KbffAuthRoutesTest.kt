@@ -4,6 +4,7 @@ import arrow.core.left
 import arrow.core.right
 import com.knowledgespike.feature.kbff.data.repository.InMemoryKbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.model.*
+import com.knowledgespike.feature.kbff.domain.repository.KbffLoginCoordinator
 import com.knowledgespike.feature.kbff.domain.repository.KbffRefreshSessionStorage
 import com.knowledgespike.feature.kbff.domain.repository.KbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.service.OidcService
@@ -352,6 +353,49 @@ class KbffAuthRoutesTest {
     }
 
     @Test
+    fun `expired bindings release capacity while browser generation remains active`() {
+        val now = AtomicLong(1_000)
+        val coordinator = LoginBindingCoordinator(now::get)
+        assertTrue(coordinator.register("first", "browser"))
+        now.addAndGet(LOGIN_TRANSACTION_TTL_MILLIS - 1)
+        assertTrue(coordinator.register("second", "browser"))
+
+        now.addAndGet(2)
+
+        assertTrue(coordinator.register("third", "browser"))
+        assertTrue(coordinator.isTrackedActive("browser"))
+        assertEquals(2, coordinator.trackedCounts().first)
+    }
+
+    @Test
+    fun `pending bindings are capped per browser generation`() {
+        val coordinator = LoginBindingCoordinator(maxPendingBindingsPerBrowser = 2)
+
+        assertTrue(coordinator.register("first", "browser"))
+        assertTrue(coordinator.register("second", "browser"))
+        assertFalse(coordinator.register("third", "browser"))
+        assertTrue(coordinator.register("other", "other-browser"))
+    }
+
+    @Test
+    fun `anonymous browser revocation does not retain expired binding capacity`() = runBlocking {
+        val now = AtomicLong(1_000)
+        val coordinator = LoginBindingCoordinator(
+            clockMillis = now::get,
+            maxBrowserGenerations = 2,
+            maxPendingBindingsPerBrowser = 2
+        )
+        assertTrue(coordinator.register("first", "anonymous-browser"))
+        assertTrue(coordinator.register("second", "anonymous-browser"))
+        assertEquals(emptySet(), coordinator.revokeBrowser("anonymous-browser"))
+
+        now.addAndGet(LOGIN_TRANSACTION_TTL_MILLIS + 1)
+
+        assertTrue(coordinator.register("unrelated", "unrelated-browser"))
+        assertEquals(1, coordinator.trackedCounts().first)
+    }
+
+    @Test
     fun `revoked pending binding expires and releases capacity`() = runBlocking {
         val now = AtomicLong(1_000)
         val coordinator = LoginBindingCoordinator(now::get)
@@ -371,12 +415,24 @@ class KbffAuthRoutesTest {
     }
 
     @Test
-    fun `revoking untracked parent does not cause global parent registration lockout`() = runBlocking {
-        val now = AtomicLong(1_000)
-        val coordinator = LoginBindingCoordinator(now::get, maxBrowserGenerations = 1)
-        assertTrue(coordinator.register("binding", "browser", "parent"))
-        assertEquals(emptySet(), coordinator.revokeParent("untracked-parent"))
-        assertTrue(coordinator.register("late-binding", "browser", "parent"))
+    fun `parent revocation before login registration blocks delayed registration`() = runBlocking {
+        val coordinator = LoginBindingCoordinator()
+
+        assertEquals(emptySet(), coordinator.revokeParent("parent"))
+
+        assertFalse(coordinator.register("late-binding", "browser", "parent"))
+        assertTrue(coordinator.register("unrelated-binding", "other-browser", "other-parent"))
+    }
+
+    @Test
+    fun `production requires shared login coordination`() {
+        val configuration = testAuthConfiguration().apply { environment(isProduction = true) }.snapshot()
+
+        val failure = assertFailsWith<IllegalStateException> {
+            validateLoginCoordinator(configuration, LoginBindingCoordinator())
+        }
+
+        assertContains(failure.message.orEmpty(), "shared, linearizable login coordinator")
     }
 
     @Test
@@ -600,6 +656,94 @@ class KbffAuthRoutesTest {
             assertEquals(HttpStatusCode.Unauthorized, userAfterLogout.status)
         }
     }
+
+    @Test
+    fun `logout on another route installation blocks an in flight callback with shared coordination`() =
+        testApplication {
+            val oidcService = mockk<OidcService>()
+            val coordinator = LoginBindingCoordinator()
+            val storage = InMemoryKbffSessionStorage()
+            val loginStorage = InMemoryKbffSessionStorage()
+            val state = java.util.concurrent.atomic.AtomicReference<String>()
+            val exchangeStarted = CompletableDeferred<Unit>()
+            val releaseExchange = CompletableDeferred<Unit>()
+            val tokenSession = KbffSession(
+                sessionId = "pending-provider-session",
+                accessToken = "pending-access-token",
+                expiresAt = System.currentTimeMillis() + 60_000
+            )
+            every { oidcService.generateState() } answers { java.util.UUID.randomUUID().toString() }
+            every { oidcService.generateNonce() } returns "nonce"
+            every { oidcService.generateCodeVerifier() } returns "verifier"
+            every { oidcService.generateCodeChallenge(any()) } returns "challenge"
+            coEvery { oidcService.getAuthorizationUrl(any(), any(), any()) } answers {
+                state.set(firstArg())
+                "https://auth.example.com/authorize".right()
+            }
+            coEvery { oidcService.validateCallbackIssuer(any()) } returns Unit.right()
+            coEvery { oidcService.exchangeCodeForTokens(any(), any(), any()) } coAnswers {
+                exchangeStarted.complete(Unit)
+                releaseExchange.await()
+                tokenSession.right()
+            }
+            coEvery { oidcService.getUserInfoClaims(any(), any()) } returns emptyList<KbffClaim>().right()
+            coEvery { oidcService.getLogoutUrl(any()) } returns null.right()
+            every { oidcService.close() } returns Unit
+            val configuration = testAuthConfiguration().apply {
+                security { enableCsrf = false }
+            }
+            application {
+                install(ContentNegotiation) { json() }
+                install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+                routing {
+                    kbffAuthRoutes(
+                        oidcService,
+                        configuration,
+                        loginPath = "/instance-a/login",
+                        callbackPath = "/instance-a/callback",
+                        logoutPath = "/instance-a/logout",
+                        sessionStorage = storage,
+                        loginTransactionStorage = loginStorage,
+                        loginCoordinator = coordinator
+                    )
+                    kbffAuthRoutes(
+                        oidcService,
+                        configuration,
+                        loginPath = "/instance-b/login",
+                        callbackPath = "/instance-b/callback",
+                        logoutPath = "/instance-b/logout",
+                        sessionStorage = storage,
+                        loginTransactionStorage = loginStorage,
+                        loginCoordinator = coordinator
+                    )
+                }
+            }
+
+            val client = createClient { followRedirects = false }
+            val loginResponse = client.get("/instance-a/login")
+            val loginCookies = cookieHeader(loginResponse)
+            coroutineScope {
+                val callback = async {
+                    client.get("/instance-a/callback?code=code&state=${state.get()}") {
+                        header(HttpHeaders.Cookie, loginCookies)
+                    }
+                }
+                exchangeStarted.await()
+                val logout = client.post("/instance-b/logout") {
+                    header(HttpHeaders.Cookie, loginCookies)
+                }
+                assertEquals(HttpStatusCode.Found, logout.status)
+
+                releaseExchange.complete(Unit)
+                val rejectedCallback = callback.await()
+                assertEquals(HttpStatusCode.BadRequest, rejectedCallback.status)
+                assertEquals(
+                    null,
+                    rejectedCallback.headers.getAll(HttpHeaders.SetCookie)
+                        ?.firstOrNull { it.startsWith("KBFF_SESSION=") }
+                )
+            }
+        }
 
     @Test
     fun `logout revokes a pending first browser generation before its cookie arrives`() = testApplication {
@@ -1074,7 +1218,12 @@ class KbffAuthRoutesTest {
                 testApplication {
                     application {
                         install(Sessions) { configureSessions(storage) }
-                        routing { kbffAuthRoutes(mockk(relaxed = true), validProdConfig(), sessionStorage = storage) }
+                        routing {
+                            kbffAuthRoutes(
+                                mockk(relaxed = true), validProdConfig(), sessionStorage = storage,
+                                loginCoordinator = testCoordinatorWithDistributedSupport()
+                            )
+                        }
                     }
                     startApplication()
                 }
@@ -1094,7 +1243,12 @@ class KbffAuthRoutesTest {
                         cookie.extensions["SameSite"] = "Lax"
                     }
                 }
-                routing { kbffAuthRoutes(mockk(relaxed = true), validProdConfig(), sessionStorage = validStorage) }
+                routing {
+                    kbffAuthRoutes(
+                        mockk(relaxed = true), validProdConfig(), sessionStorage = validStorage,
+                        loginCoordinator = testCoordinatorWithDistributedSupport()
+                    )
+                }
             }
             startApplication()
         }
@@ -1473,7 +1627,10 @@ class KbffAuthRoutesTest {
                     call.sessions.set(existingSession.asActiveTestSession())
                     call.respondText("ok")
                 }
-                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
+                kbffAuthRoutes(
+                    oidcService, config, sessionStorage = storage,
+                    loginCoordinator = testCoordinatorWithDistributedSupport()
+                )
                 get("/session-probe") {
                     call.respondText(call.sessions.get<KbffSession>()?.accessToken ?: "none")
                 }
@@ -2440,7 +2597,7 @@ class KbffAuthRoutesTest {
         }
         assertEquals(HttpStatusCode.Found, oversizedRes.status)
 
-        val coordinator = requireNotNull(appRef.attributes.getOrNull(KbffLoginBindingCoordinatorKey))
+        val coordinator = requireNotNull(appRef.attributes.getOrNull(KbffLoginBindingCoordinatorKey)) as LoginBindingCoordinator
         // Zero parent session entries retained from nonexistent or oversized cookies
         assertEquals(0, coordinator.trackedCounts().third)
 
@@ -2510,7 +2667,7 @@ class KbffAuthRoutesTest {
             header(HttpHeaders.Cookie, parentCookie)
         }
         assertEquals(HttpStatusCode.ServiceUnavailable, sizeFailed.status)
-        val coordinator = requireNotNull(appRef.attributes.getOrNull(KbffLoginBindingCoordinatorKey))
+        val coordinator = requireNotNull(appRef.attributes.getOrNull(KbffLoginBindingCoordinatorKey)) as LoginBindingCoordinator
         assertEquals(Triple(0, 0, 0), coordinator.trackedCounts())
 
         // Also verify capacity failure rollback directly with maxSessions = 1
@@ -2889,6 +3046,11 @@ private fun testAuthConfiguration(): KbffConfiguration = KbffConfiguration().app
         redirectUri = "https://app.example.com/signin-oidc"
     }
 }
+
+private fun testCoordinatorWithDistributedSupport(): KbffLoginCoordinator =
+    object : KbffLoginCoordinator by LoginBindingCoordinator() {
+        override val supportsDistributedCoordination: Boolean = true
+    }
 
 private object PrefixSessionTransformer : SessionTransportTransformer {
     override fun transformRead(transportValue: String): String? =
