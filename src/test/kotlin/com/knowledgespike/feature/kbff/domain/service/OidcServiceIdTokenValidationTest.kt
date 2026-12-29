@@ -146,23 +146,133 @@ class OidcServiceIdTokenValidationTest {
             ),
             "wrong issuer" to signedIdToken(signingKey, tokenIssuer = "https://other.example.com"),
             "wrong audience" to signedIdToken(signingKey, audience = "other-client"),
+            "untrusted additional audience" to signedIdToken(
+                signingKey,
+                additionalAudiences = listOf("other-client")
+            ),
+            "mismatched authorized party" to signedIdToken(
+                signingKey,
+                additionalAudiences = listOf("other-client"),
+                authorizedParty = "other-client"
+            ),
+            "future not-before" to signedIdToken(
+                signingKey,
+                notBefore = Date.from(Instant.now().plusSeconds(3600))
+            ),
+            "malformed not-before" to signedIdToken(signingKey, rawNotBefore = "later"),
             "wrong nonce" to signedIdToken(signingKey, nonce = "different-nonce"),
             "wrong signature" to signedIdToken(otherSigningKey, nonce = expectedNonce)
         )
 
         invalidTokens.forEach { (case, token) ->
-            val (service, client) = createService(jwksUri, tokenResponse(token))
+            val trustedAudiences = if (case == "mismatched authorized party") listOf("other-client") else emptyList()
+            val (service, client) = createService(
+                jwksUri,
+                tokenResponse(token),
+                trustedIdTokenAudiences = trustedAudiences
+            )
             try {
                 val result = runBlocking {
                     service.exchangeCodeForTokens("authorization-code", "verifier", loginSession())
                 }
-                assertTrue(result is Either.Left<*>, "Expected $case ID token to be rejected")
-                assertEquals("Failed to validate ID token", (result as Either.Left).value.message)
+                assertTrue(result is Either.Left<*>, "Expected $case ID token to be rejected, got $result")
+                val expectedError = when (case) {
+                    "untrusted additional audience" -> "ID token audience was not trusted for this client"
+                    "mismatched authorized party" -> "ID token authorized party did not match this client"
+                    "future not-before" -> "ID token is not yet valid"
+                    else -> "Failed to validate ID token"
+                }
+                assertEquals(expectedError, (result as Either.Left).value.message)
             } finally {
                 client.close()
             }
         }
     }
+
+    @Test
+    fun `explicitly trusted additional audience is accepted with this client as authorized party`() =
+        withJwksServer { jwksUri, signingKey ->
+            val token = signedIdToken(
+                signingKey,
+                additionalAudiences = listOf("trusted-resource"),
+                authorizedParty = "test-client"
+            )
+            val (service, client) = createService(
+                jwksUri,
+                tokenResponse(token),
+                trustedIdTokenAudiences = listOf("trusted-resource")
+            )
+            try {
+                val result = runBlocking {
+                    service.exchangeCodeForTokens("authorization-code", "verifier", loginSession())
+                }
+
+                assertTrue(result is Either.Right)
+            } finally {
+                service.close()
+                client.close()
+            }
+        }
+
+    @Test
+    fun `not-before accepts absent past and values within the configured clock skew`() =
+        withJwksServer { jwksUri, signingKey ->
+            val tokens = listOf(
+                signedIdToken(signingKey),
+                signedIdToken(signingKey, notBefore = Date.from(Instant.now().minusSeconds(30))),
+                signedIdToken(signingKey, notBefore = Date.from(Instant.now().plusSeconds(30)))
+            )
+            tokens.forEach { token ->
+                val (service, client) = createService(jwksUri, tokenResponse(token))
+                try {
+                    val result = runBlocking {
+                        service.exchangeCodeForTokens("authorization-code", "verifier", loginSession())
+                    }
+                    assertTrue(result is Either.Right, "Expected token within the not-before policy to be accepted")
+                } finally {
+                    service.close()
+                    client.close()
+                }
+            }
+        }
+
+    @Test
+    fun `refresh rejects mismatched authorized party and future not-before claims`() =
+        withJwksServer { jwksUri, signingKey ->
+            val invalidTokens = listOf(
+                "mismatched authorized party" to signedIdToken(
+                    signingKey,
+                    nonce = null,
+                    additionalAudiences = listOf("trusted-resource"),
+                    authorizedParty = "other-client"
+                ),
+                "future not-before" to signedIdToken(
+                    signingKey,
+                    nonce = null,
+                    notBefore = Date.from(Instant.now().plusSeconds(3600))
+                )
+            )
+            invalidTokens.forEach { (case, token) ->
+                val requests = AtomicInteger()
+                val (service, client) = createService(
+                    jwksUri,
+                    tokenResponse(token),
+                    tokenRequests = requests,
+                    trustedIdTokenAudiences = listOf("trusted-resource")
+                )
+                try {
+                    val result = runBlocking {
+                        service.refreshTokens("previous-refresh-token", loginSession())
+                    }
+
+                    assertTrue(result is Either.Left<*>, "Expected refresh to reject $case")
+                    assertEquals(1, requests.get(), "Expected refresh token request to be exercised for $case")
+                } finally {
+                    service.close()
+                    client.close()
+                }
+            }
+        }
 
     @Test
     fun `missing jwkSetURI in metadata is rejected cleanly`() = withJwksServer { jwksUri, signingKey ->
@@ -399,9 +509,11 @@ class OidcServiceIdTokenValidationTest {
 
     @Test
     fun `refresh without replacement ID token rejects stale identity claims`() = withJwksServer { jwksUri, _ ->
+        val requests = AtomicInteger()
         val (service, client) = createService(
             jwksUri,
             tokenResponse(idToken = null, refreshToken = null),
+            tokenRequests = requests,
             userInfoBody = """{"sub":"user-123","roles":["user"]}"""
         )
         val previousSession = loginSession().copy(
@@ -409,7 +521,9 @@ class OidcServiceIdTokenValidationTest {
             idToken = "previous-id-token",
             refreshToken = "previous-refresh-token",
             claims = listOf(
+                KbffClaim("iss", issuer),
                 KbffClaim("sub", "user-123"),
+                KbffClaim("aud", "test-client"),
                 KbffClaim("roles", "admin")
             )
         )
@@ -419,6 +533,11 @@ class OidcServiceIdTokenValidationTest {
             }
 
             assertTrue(result is Either.Left<*>, "A response without a replacement ID token must require reauthentication")
+            assertEquals(
+                "Token refresh response did not contain an ID token; reauthentication is required",
+                (result as Either.Left).value.message
+            )
+            assertEquals(1, requests.get(), "The refresh regression must reach the token endpoint")
         } finally {
             client.close()
         }
@@ -1095,7 +1214,8 @@ class OidcServiceIdTokenValidationTest {
         requestTimeoutMillis: Long = 10_000,
         tokenBodyProvider: () -> String = { tokenBody },
         certificatePath: String? = null,
-        jwksQueueCapacity: Int = 64
+        jwksQueueCapacity: Int = 64,
+        trustedIdTokenAudiences: List<String> = emptyList()
     ): Pair<OidcService, HttpClient> {
         val metadata = """
             {
@@ -1140,6 +1260,7 @@ class OidcServiceIdTokenValidationTest {
                 redirectUri = "https://app.example.com/callback"
                 postLogoutRedirectUri = "https://app.example.com/logout-callback"
                 allowedEndpointOrigins = listOf(jwksUri.toOrigin())
+                this.trustedIdTokenAudiences = trustedIdTokenAudiences
                 this.requestTimeoutMillis = requestTimeoutMillis
                 sslCertificatePath = certificatePath
             }
@@ -1183,7 +1304,10 @@ class OidcServiceIdTokenValidationTest {
         subject: String = "user-123",
         additionalAudiences: List<String> = emptyList(),
         expiration: Date = Date.from(Instant.now().plusSeconds(3600)),
-        authenticationTime: Date? = null
+        authenticationTime: Date? = null,
+        authorizedParty: String? = audience.takeIf { additionalAudiences.isNotEmpty() },
+        notBefore: Date? = null,
+        rawNotBefore: String? = null
     ): String {
         val claims = JWTClaimsSet.Builder()
             .issuer(tokenIssuer)
@@ -1194,7 +1318,8 @@ class OidcServiceIdTokenValidationTest {
             .apply {
                 nonce?.let { claim("nonce", it) }
                 authenticationTime?.let { claim("auth_time", it.time / 1_000) }
-                if (additionalAudiences.isNotEmpty()) claim("azp", audience)
+                authorizedParty?.let { claim("azp", it) }
+                if (rawNotBefore != null) claim("nbf", rawNotBefore) else notBefore?.let { notBeforeTime(it) }
             }
             .build()
         val jwt = SignedJWT(

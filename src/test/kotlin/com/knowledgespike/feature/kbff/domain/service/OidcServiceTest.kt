@@ -31,6 +31,7 @@ import java.net.InetSocketAddress
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.X509TrustManager
 import kotlin.test.assertEquals
@@ -40,9 +41,11 @@ import kotlin.time.Duration.Companion.milliseconds
 class OidcServiceTest {
 
     @Test
-    fun `injected CIO engine requires explicit hostname checks as well as CA trust`() =
+    fun `injected CIO engine rejects IP literal OIDC endpoints`() =
         withPrivateCaServer { server, caPath, _ ->
+            val discoveryRequests = AtomicLong()
             server.createContext("/.well-known/openid-configuration") { exchange ->
+                discoveryRequests.incrementAndGet()
                 val authority = "https://${exchange.requestHeaders.getFirst("Host")}"
                 val body = """
                     {
@@ -121,8 +124,10 @@ class OidcServiceTest {
             }
             val service = OidcService(chainOnlyClient, configuration)
             try {
+                val requestsBefore = discoveryRequests.get()
                 val result = runBlocking { service.getAuthorizationUrl("state", "nonce", "challenge") }
-                assertTrue(result is Either.Right, "CIO chain-only configuration unexpectedly rejected the IP mismatch")
+                assertTrue(result is Either.Left, "IP-literal OIDC endpoints must fail closed")
+                assertEquals(requestsBefore, discoveryRequests.get(), "IP-literal endpoints must not receive requests")
             } finally {
                 service.close()
                 chainOnlyClient.close()
@@ -157,6 +162,12 @@ class OidcServiceTest {
           "id_token_signing_alg_values_supported": ["RS256"]
         }
     """.trimIndent()
+
+    private fun refreshIdentityClaims(subject: String) = listOf(
+        KbffClaim("iss", "https://auth.example.com"),
+        KbffClaim("sub", subject),
+        KbffClaim("aud", "test-client")
+    )
 
     private fun createService(
         mockEngine: MockEngine,
@@ -403,6 +414,7 @@ class OidcServiceTest {
 
     @Test
     fun `refresh without replacement ID token rejects stale UserInfo roles`() = runBlocking {
+        val tokenRequests = AtomicInteger()
         val mockEngine = MockEngine { request ->
             when (request.url.encodedPath) {
                 "/.well-known/openid-configuration" -> respond(
@@ -410,16 +422,19 @@ class OidcServiceTest {
                     HttpStatusCode.OK,
                     headersOf(HttpHeaders.ContentType, "application/json")
                 )
-                "/connect/token" -> respond(
-                    buildJsonObject {
-                        put("access_token", "new-access")
-                        put("token_type", "Bearer")
-                        put("refresh_token", "new-refresh")
-                        put("expires_in", 3600)
-                    }.toString(),
-                    HttpStatusCode.OK,
-                    headersOf(HttpHeaders.ContentType, "application/json")
-                )
+                "/connect/token" -> {
+                    tokenRequests.incrementAndGet()
+                    respond(
+                        buildJsonObject {
+                            put("access_token", "new-access")
+                            put("token_type", "Bearer")
+                            put("refresh_token", "new-refresh")
+                            put("expires_in", 3600)
+                        }.toString(),
+                        HttpStatusCode.OK,
+                        headersOf(HttpHeaders.ContentType, "application/json")
+                    )
+                }
                 "/connect/userinfo" -> {
                     assertEquals("Bearer new-access", request.headers[HttpHeaders.Authorization])
                     respond(
@@ -434,15 +449,22 @@ class OidcServiceTest {
         val previousSession = KbffSession(
             sessionId = "refresh-session",
             refreshToken = "old-refresh",
-            claims = listOf(KbffClaim("sub", "user123")),
+            claims = refreshIdentityClaims("user123") + KbffClaim("roles", "admin"),
             userInfoClaims = listOf(KbffClaim("sub", "user123"), KbffClaim("roles", "admin"))
         )
         val result = createService(mockEngine).refreshTokens("old-refresh", previousSession)
         assertTrue(result is Either.Left<*>)
+        assertEquals(
+            "Token refresh response did not contain an ID token; reauthentication is required",
+            (result as Either.Left).value.message
+        )
+        assertEquals(1, tokenRequests.get(), "The refresh regression must reach the token endpoint")
     }
 
     @Test
     fun `refresh without replacement ID token rejects before checking UserInfo subject`() = runBlocking {
+        val tokenRequests = AtomicInteger()
+        val userInfoRequests = AtomicInteger()
         val mockEngine = MockEngine { request ->
             when (request.url.encodedPath) {
                 "/.well-known/openid-configuration" -> respond(
@@ -450,36 +472,51 @@ class OidcServiceTest {
                     HttpStatusCode.OK,
                     headersOf(HttpHeaders.ContentType, "application/json")
                 )
-                "/connect/token" -> respond(
-                    buildJsonObject {
-                        put("access_token", "new-access")
-                        put("token_type", "Bearer")
-                        put("refresh_token", "new-refresh")
-                        put("expires_in", 3600)
-                    }.toString(),
-                    HttpStatusCode.OK,
-                    headersOf(HttpHeaders.ContentType, "application/json")
-                )
-                "/connect/userinfo" -> respond(
-                    """{"sub":"different-user","roles":["admin"]}""",
-                    HttpStatusCode.OK,
-                    headersOf(HttpHeaders.ContentType, "application/json")
-                )
+                "/connect/token" -> {
+                    tokenRequests.incrementAndGet()
+                    respond(
+                        buildJsonObject {
+                            put("access_token", "new-access")
+                            put("token_type", "Bearer")
+                            put("refresh_token", "new-refresh")
+                            put("expires_in", 3600)
+                        }.toString(),
+                        HttpStatusCode.OK,
+                        headersOf(HttpHeaders.ContentType, "application/json")
+                    )
+                }
+                "/connect/userinfo" -> {
+                    userInfoRequests.incrementAndGet()
+                    respond(
+                        """{"sub":"different-user","roles":["admin"]}""",
+                        HttpStatusCode.OK,
+                        headersOf(HttpHeaders.ContentType, "application/json")
+                    )
+                }
                 else -> respondError(HttpStatusCode.NotFound)
             }
         }
         val previousSession = KbffSession(
             sessionId = "refresh-session",
             refreshToken = "old-refresh",
-            claims = listOf(KbffClaim("sub", "user123")),
+            claims = refreshIdentityClaims("user123"),
             userInfoClaims = listOf(KbffClaim("roles", "admin"))
         )
 
-        assertTrue(createService(mockEngine).refreshTokens("old-refresh", previousSession) is Either.Left<*>)
+        val result = createService(mockEngine).refreshTokens("old-refresh", previousSession)
+        assertTrue(result is Either.Left<*>)
+        assertEquals(
+            "Token refresh response did not contain an ID token; reauthentication is required",
+            (result as Either.Left).value.message
+        )
+        assertEquals(1, tokenRequests.get(), "The refresh regression must reach the token endpoint")
+        assertEquals(0, userInfoRequests.get(), "A missing ID token must fail before UserInfo is queried")
     }
 
     @Test
     fun `refresh without replacement ID token rejects before relying on unavailable UserInfo`() = runBlocking {
+        val tokenRequests = AtomicInteger()
+        val userInfoRequests = AtomicInteger()
         val mockEngine = MockEngine { request ->
             when (request.url.encodedPath) {
                 "/.well-known/openid-configuration" -> respond(
@@ -487,28 +524,41 @@ class OidcServiceTest {
                     HttpStatusCode.OK,
                     headersOf(HttpHeaders.ContentType, "application/json")
                 )
-                "/connect/token" -> respond(
-                    buildJsonObject {
-                        put("access_token", "new-access")
-                        put("token_type", "Bearer")
-                        put("refresh_token", "new-refresh")
-                        put("expires_in", 3600)
-                    }.toString(),
-                    HttpStatusCode.OK,
-                    headersOf(HttpHeaders.ContentType, "application/json")
-                )
-                "/connect/userinfo" -> respondError(HttpStatusCode.ServiceUnavailable)
+                "/connect/token" -> {
+                    tokenRequests.incrementAndGet()
+                    respond(
+                        buildJsonObject {
+                            put("access_token", "new-access")
+                            put("token_type", "Bearer")
+                            put("refresh_token", "new-refresh")
+                            put("expires_in", 3600)
+                        }.toString(),
+                        HttpStatusCode.OK,
+                        headersOf(HttpHeaders.ContentType, "application/json")
+                    )
+                }
+                "/connect/userinfo" -> {
+                    userInfoRequests.incrementAndGet()
+                    respondError(HttpStatusCode.ServiceUnavailable)
+                }
                 else -> respondError(HttpStatusCode.NotFound)
             }
         }
         val previousSession = KbffSession(
             sessionId = "refresh-session",
             refreshToken = "old-refresh",
-            claims = listOf(KbffClaim("sub", "user123")),
+            claims = refreshIdentityClaims("user123"),
             userInfoClaims = listOf(KbffClaim("roles", "admin"))
         )
 
-        assertTrue(createService(mockEngine).refreshTokens("old-refresh", previousSession) is Either.Left<*>)
+        val result = createService(mockEngine).refreshTokens("old-refresh", previousSession)
+        assertTrue(result is Either.Left<*>)
+        assertEquals(
+            "Token refresh response did not contain an ID token; reauthentication is required",
+            (result as Either.Left).value.message
+        )
+        assertEquals(1, tokenRequests.get(), "The refresh regression must reach the token endpoint")
+        assertEquals(0, userInfoRequests.get(), "A missing ID token must fail before UserInfo is queried")
     }
 
     @Test

@@ -110,6 +110,24 @@ class KbffConfigurationSecurityTest {
     }
 
     @Test
+    fun `trusted ID token audiences must be unique nonblank values distinct from client ID`() {
+        val valid = validProductionConfiguration {
+            trustedIdTokenAudiences = listOf("resource-api")
+        }
+        valid.validate()
+        assertEquals(listOf("resource-api"), valid.oidc.trustedIdTokenAudiences)
+
+        listOf(
+            listOf(""),
+            listOf("resource-api", "resource-api"),
+            listOf("test-client")
+        ).forEach { audiences ->
+            val invalid = validProductionConfiguration { trustedIdTokenAudiences = audiences }
+            assertFailsWith<IllegalArgumentException> { invalid.validate() }
+        }
+    }
+
+    @Test
     fun `production rejects insecure provider endpoint origins`() {
         val configuration = validProductionConfiguration {
             allowedEndpointOrigins = listOf("http://keys.example.com")

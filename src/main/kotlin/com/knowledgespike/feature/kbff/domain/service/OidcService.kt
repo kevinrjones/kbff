@@ -601,6 +601,30 @@ class OidcService(
             if (claims.subject?.value.isNullOrBlank()) {
                 return ValidationError("ID token did not contain a non-blank subject").left()
             }
+            val jwtClaims = SignedJWT.parse(idToken).jwtClaimsSet
+            val audiences = jwtClaims.audience
+            val trustedAudiences = configuration.oidc.trustedIdTokenAudiences + configuration.oidc.clientId
+            if (
+                audiences.isEmpty() || audiences.size != audiences.toSet().size ||
+                configuration.oidc.clientId !in audiences || audiences.any { it !in trustedAudiences }
+            ) {
+                return ValidationError("ID token audience was not trusted for this client").left()
+            }
+            val authorizedParty = jwtClaims.getStringClaim("azp")
+            if (
+                (authorizedParty != null && authorizedParty != configuration.oidc.clientId) ||
+                (audiences.size > 1 && authorizedParty != configuration.oidc.clientId)
+            ) {
+                return ValidationError("ID token authorized party did not match this client").left()
+            }
+            val rawNotBefore = jwtClaims.getClaim("nbf")
+            val notBefore = jwtClaims.notBeforeTime
+            if (rawNotBefore != null && notBefore == null) {
+                return ValidationError("ID token not-before claim was invalid").left()
+            }
+            if (notBefore != null && notBefore.time > System.currentTimeMillis() + ID_TOKEN_NBF_CLOCK_SKEW_MILLIS) {
+                return ValidationError("ID token is not yet valid").left()
+            }
             if (!requireNonce && claims.getStringClaim("nonce")?.let { !constantTimeEquals(nonce, it) } == true) {
                 return ValidationError("Refreshed ID token nonce did not match the original nonce").left()
             }
@@ -1094,8 +1118,17 @@ class OidcService(
     private fun isTrustedEndpoint(endpoint: URI): Boolean {
         if (endpoint.rawUserInfo != null || endpoint.rawFragment != null) return false
         if (!isAllowedEndpointScheme(endpoint)) return false
+        if (endpoint.scheme.equals("https", ignoreCase = true) && endpoint.host?.let(::isIpLiteralHost) == true) {
+            return false
+        }
         val endpointOrigin = normalizedOrigin(endpoint) ?: return false
         return endpointOrigin in configuredTrustedOrigins()
+    }
+
+    private fun isIpLiteralHost(host: String): Boolean {
+        val normalizedHost = host.removePrefix("[").removeSuffix("]")
+        return normalizedHost.isNotEmpty() &&
+            (':' in normalizedHost || normalizedHost.all { it.isDigit() || it == '.' })
     }
 
     private fun disconnectJwksConnection(connection: HttpURLConnection) {
@@ -1170,6 +1203,7 @@ class OidcService(
     internal companion object {
         const val MAX_JWKS_BYTES = 1024 * 1024
         const val MAX_OIDC_RESPONSE_BYTES = 1024 * 1024
+        private const val ID_TOKEN_NBF_CLOCK_SKEW_MILLIS = 60_000L
         private const val JWKS_CACHE_TTL_MILLIS = 300_000L
         private const val JWKS_REFRESH_INTERVAL_MILLIS = 1_000L
         private const val DEFAULT_READ_BUFFER_SIZE = 8192

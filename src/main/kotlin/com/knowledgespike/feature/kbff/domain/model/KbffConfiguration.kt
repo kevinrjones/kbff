@@ -49,11 +49,12 @@ data class OidcConfiguration(
     val socketTimeoutMillis: Long = 5000L,
     val requestTimeoutMillis: Long = 10_000L,
     val allowedEndpointOrigins: List<String> = emptyList(),
-    val clientAuthenticationMethod: OidcClientAuthenticationMethod = OidcClientAuthenticationMethod.CLIENT_SECRET_BASIC
+    val clientAuthenticationMethod: OidcClientAuthenticationMethod = OidcClientAuthenticationMethod.CLIENT_SECRET_BASIC,
+    val trustedIdTokenAudiences: List<String> = emptyList()
 ) {
     @Suppress("DEPRECATION")
     override fun toString(): String {
-        return "OidcConfiguration(authority='$authority', discoveryUrl='$discoveryUrl', clientId='$clientId', clientSecret='****', scopes=$scopes, redirectUri='$redirectUri', postLogoutRedirectUri='$postLogoutRedirectUri', includeIdTokenHintInLogout=$includeIdTokenHintInLogout, sslTrustAll=$sslTrustAll, sslCertificatePath=$sslCertificatePath, connectTimeoutMillis=$connectTimeoutMillis, socketTimeoutMillis=$socketTimeoutMillis, requestTimeoutMillis=$requestTimeoutMillis, allowedEndpointOrigins=$allowedEndpointOrigins, clientAuthenticationMethod=$clientAuthenticationMethod)"
+        return "OidcConfiguration(authority='$authority', discoveryUrl='$discoveryUrl', clientId='$clientId', clientSecret='****', scopes=$scopes, redirectUri='$redirectUri', postLogoutRedirectUri='$postLogoutRedirectUri', includeIdTokenHintInLogout=$includeIdTokenHintInLogout, sslTrustAll=$sslTrustAll, sslCertificatePath=$sslCertificatePath, connectTimeoutMillis=$connectTimeoutMillis, socketTimeoutMillis=$socketTimeoutMillis, requestTimeoutMillis=$requestTimeoutMillis, allowedEndpointOrigins=$allowedEndpointOrigins, clientAuthenticationMethod=$clientAuthenticationMethod, trustedIdTokenAudiences=$trustedIdTokenAudiences)"
     }
 }
 
@@ -163,6 +164,7 @@ class OidcConfigurationBuilder {
     var requestTimeoutMillis: Long = 10_000L
     var allowedEndpointOrigins: List<String> = emptyList()
     var clientAuthenticationMethod: OidcClientAuthenticationMethod = OidcClientAuthenticationMethod.CLIENT_SECRET_BASIC
+    var trustedIdTokenAudiences: List<String> = emptyList()
 
     @Suppress("DEPRECATION")
     fun build() = OidcConfiguration(
@@ -180,7 +182,8 @@ class OidcConfigurationBuilder {
         socketTimeoutMillis,
         requestTimeoutMillis,
         allowedEndpointOrigins,
-        clientAuthenticationMethod
+        clientAuthenticationMethod,
+        trustedIdTokenAudiences
     )
 }
 
@@ -295,7 +298,11 @@ class KbffConfiguration {
     @Synchronized
     internal fun snapshot(): KbffConfiguration = KbffConfiguration().also {
         it.isProduction = isProduction
-        it.oidc = oidc.copy(scopes = oidc.scopes.toList(), allowedEndpointOrigins = oidc.allowedEndpointOrigins.toList())
+        it.oidc = oidc.copy(
+            scopes = oidc.scopes.toList(),
+            allowedEndpointOrigins = oidc.allowedEndpointOrigins.toList(),
+            trustedIdTokenAudiences = oidc.trustedIdTokenAudiences.toList()
+        )
         it.security = security.copy(exposedClaims = security.exposedClaims.toList())
         it.proxy = proxy.copy(endpoints = proxy.endpoints.map { endpoint ->
             endpoint.copy(safeMethods = endpoint.safeMethods.toSet(), allowedMethods = endpoint.allowedMethods.toSet())
@@ -324,6 +331,15 @@ class KbffConfiguration {
         security.validate()
         require("openid" in oidc.scopes) {
             "oidc.scopes must include 'openid'"
+        }
+        require(oidc.trustedIdTokenAudiences.all { it.isNotBlank() && it.none(Char::isISOControl) }) {
+            "oidc.trustedIdTokenAudiences must contain only non-blank values without control characters"
+        }
+        require(oidc.trustedIdTokenAudiences.distinct().size == oidc.trustedIdTokenAudiences.size) {
+            "oidc.trustedIdTokenAudiences must not contain duplicates"
+        }
+        require(oidc.clientId !in oidc.trustedIdTokenAudiences) {
+            "oidc.trustedIdTokenAudiences must not repeat oidc.clientId"
         }
         if (oidc.authority.isNotBlank()) {
             val authorityUri = runCatching { URI.create(oidc.authority.trim()) }.getOrNull()
