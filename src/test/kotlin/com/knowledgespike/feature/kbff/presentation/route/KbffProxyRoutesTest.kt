@@ -48,6 +48,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import org.slf4j.LoggerFactory
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class KbffProxyRoutesTest {
@@ -2434,6 +2435,211 @@ class KbffProxyRoutesTest {
             releaseSlow.complete(Unit)
             assertEquals(HttpStatusCode.OK, userASlow.await().status)
         }
+    }
+
+    @Test
+    fun `standard KbffSessionStorage logout during suspended token refresh blocks upstream call and leaves cache empty`() = testApplication {
+        val backingMap = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val revokedIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val standardStorage = object : com.knowledgespike.feature.kbff.domain.repository.KbffSessionStorage {
+            override suspend fun read(id: String): String =
+                readSession(id).fold(ifLeft = { throw NoSuchElementException(it.message) }, ifRight = { it })
+
+            override suspend fun write(id: String, value: String) {
+                check(id !in revokedIds) { "Session $id was revoked" }
+                backingMap[id] = value
+            }
+
+            override suspend fun invalidate(id: String) {
+                revokedIds.add(id)
+                backingMap.remove(id)
+            }
+
+            override suspend fun readSession(id: String): arrow.core.Either<com.knowledgespike.feature.kbff.domain.model.KbffError, String> {
+                if (id in revokedIds) return com.knowledgespike.feature.kbff.domain.model.SessionError("Revoked").left()
+                val stored = backingMap[id] ?: return com.knowledgespike.feature.kbff.domain.model.SessionError("Missing").left()
+                return stored.right()
+            }
+        }
+
+        val now = System.currentTimeMillis()
+        val transportId = "standard-transport-logout"
+        val serializer = jsonSessionSerializer()
+        val initialSession = KbffSession(
+            sessionId = "standard-session-logout",
+            accessToken = "expired-access",
+            refreshToken = "standard-refresh-1",
+            csrfToken = "csrf-standard-logout",
+            expiresAt = now - 1_000,
+            createdAt = now - 10_000,
+            lastAccessedAt = now - 1_000
+        )
+        standardStorage.write(transportId, serializer.serialize(initialSession))
+
+        val refreshStarted = CompletableDeferred<Unit>()
+        val allowRefreshToFinish = CompletableDeferred<Unit>()
+        val oidcService = mockk<OidcService>(relaxed = true)
+        coEvery { oidcService.getLogoutUrl(any()) } returns "https://idp.example.com/logout".right()
+        coEvery { oidcService.refreshTokens("standard-refresh-1", any()) } coAnswers {
+            refreshStarted.complete(Unit)
+            allowRefreshToFinish.await()
+            initialSession.copy(
+                accessToken = "refreshed-after-logout",
+                refreshToken = "standard-refresh-2",
+                expiresAt = System.currentTimeMillis() + 60_000
+            ).right()
+        }
+
+        val upstreamHits = AtomicInteger(0)
+        val httpClient = HttpClient(MockEngine {
+            upstreamHits.incrementAndGet()
+            respond("secret-payload")
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api") }
+            security { enableCsrf = true }
+        }
+        lateinit var appRef: Application
+        application {
+            appRef = this
+            install(ContentNegotiation) { json() }
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", standardStorage) {
+                    this.serializer = serializer
+                }
+            }
+            routing {
+                kbffAuthRoutes(oidcService, config, sessionStorage = standardStorage)
+                kbffProxyRoutes(config, httpClient, oidcService)
+            }
+        }
+
+        coroutineScope {
+            val inFlightProxy = async {
+                client.get("/api/data") {
+                    header(HttpHeaders.Cookie, "KBFF_SESSION=$transportId")
+                }
+            }
+            refreshStarted.await()
+
+            val logoutResponse = client.post("/bff/logout") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=$transportId")
+                header("X-CSRF", "csrf-standard-logout")
+                header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+            }
+            assertEquals(HttpStatusCode.OK, logoutResponse.status)
+
+            allowRefreshToFinish.complete(Unit)
+            val proxyResponse = inFlightProxy.await()
+            assertEquals(HttpStatusCode.Unauthorized, proxyResponse.status)
+        }
+
+        assertEquals(0, upstreamHits.get())
+        val coordinator = assertNotNull(appRef.attributes.getOrNull(KbffRefreshCoordinatorKey))
+        assertEquals(null, coordinator.peekCachedSession(transportId))
+        val cachedAfterLogout = coordinator.withRefreshLock(transportId, initialSession.sessionId) { cached, _ -> cached }
+        assertEquals(null, cachedAfterLogout)
+    }
+
+    @Test
+    fun `distinct server-side transport sessions isolate refresh cache and concurrency even with identical payload sessionId and reject blank sessionId`() = testApplication {
+        val storage = InMemoryKbffSessionStorage()
+        val serializer = jsonSessionSerializer()
+        val now = System.currentTimeMillis()
+        val sharedPayloadSid = "identical-payload-session-id"
+        val alphaSession = KbffSession(
+            sessionId = sharedPayloadSid,
+            accessToken = "expired-alpha",
+            refreshToken = "rt-alpha",
+            expiresAt = now - 1_000,
+            createdAt = now - 5_000,
+            lastAccessedAt = now - 1_000
+        )
+        val betaSession = KbffSession(
+            sessionId = sharedPayloadSid,
+            accessToken = "expired-beta",
+            refreshToken = "rt-beta",
+            expiresAt = now - 1_000,
+            createdAt = now - 5_000,
+            lastAccessedAt = now - 1_000
+        )
+        val blankSidSession = KbffSession(
+            sessionId = "   ",
+            accessToken = "valid-looking-token",
+            expiresAt = now + 60_000,
+            createdAt = now - 5_000,
+            lastAccessedAt = now - 1_000
+        )
+        storage.write("transport-alpha", serializer.serialize(alphaSession))
+        storage.write("transport-beta", serializer.serialize(betaSession))
+        storage.write("transport-blank", serializer.serialize(blankSidSession))
+
+        val oidcService = mockk<OidcService>()
+        coEvery { oidcService.refreshTokens("rt-alpha", any()) } returns alphaSession.copy(
+            accessToken = "fresh-alpha",
+            refreshToken = "rt-alpha-2",
+            expiresAt = now + 60_000
+        ).right()
+        coEvery { oidcService.refreshTokens("rt-beta", any()) } returns betaSession.copy(
+            accessToken = "fresh-beta",
+            refreshToken = "rt-beta-2",
+            expiresAt = now + 60_000
+        ).right()
+
+        val alphaSlowStarted = CompletableDeferred<Unit>()
+        val releaseAlphaSlow = CompletableDeferred<Unit>()
+        val seenAuthHeaders = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val upstreamHits = AtomicInteger(0)
+        val httpClient = HttpClient(MockEngine { request ->
+            upstreamHits.incrementAndGet()
+            val path = request.url.encodedPath
+            seenAuthHeaders[path] = request.headers[HttpHeaders.Authorization].orEmpty()
+            if (path.endsWith("/slow")) {
+                alphaSlowStarted.complete(Unit)
+                releaseAlphaSlow.await()
+            }
+            respond("ok")
+        })
+        val config = testProxyConfiguration().apply {
+            proxy {
+                endpoint("/api", "https://downstream.com/api")
+                maxConcurrentRequests = 10
+                maxConcurrentRequestsPerSession = 1
+            }
+            security { enableCsrf = false }
+        }
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage) {
+                    this.serializer = serializer
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, oidcService) }
+        }
+
+        coroutineScope {
+            val alphaDeferred = async {
+                client.get("/api/slow") { header(HttpHeaders.Cookie, "KBFF_SESSION=transport-alpha") }
+            }
+            alphaSlowStarted.await()
+
+            val betaResponse = client.get("/api/fast") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=transport-beta")
+            }
+            assertEquals(HttpStatusCode.OK, betaResponse.status)
+            assertEquals("Bearer fresh-alpha", seenAuthHeaders["/api/slow"])
+            assertEquals("Bearer fresh-beta", seenAuthHeaders["/api/fast"])
+
+            releaseAlphaSlow.complete(Unit)
+            assertEquals(HttpStatusCode.OK, alphaDeferred.await().status)
+        }
+
+        val hitsBeforeBlank = upstreamHits.get()
+        val blankResponse = client.get("/api/blank") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=transport-blank")
+        }
+        assertEquals(HttpStatusCode.Unauthorized, blankResponse.status)
+        assertEquals(hitsBeforeBlank, upstreamHits.get())
     }
 
 

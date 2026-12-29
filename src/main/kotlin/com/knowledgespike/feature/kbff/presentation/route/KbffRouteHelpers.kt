@@ -5,6 +5,7 @@ import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.response.*
 import io.ktor.server.sessions.*
+import io.ktor.utils.io.InternalAPI
 import java.net.URI
 
 /**
@@ -129,22 +130,48 @@ private fun normalizePathForComparison(path: String): String {
     return if (segments.isEmpty()) "/" else "/" + segments.joinToString("/")
 }
 
+@OptIn(InternalAPI::class)
+internal fun ApplicationCall.resolveKbffSessionProvider(): SessionProvider<KbffSession>? {
+    val provider = application.attributes.getOrNull(SessionProvidersKey)
+        ?.singleOrNull { it.type == KbffSession::class }
+        ?: return null
+    @Suppress("UNCHECKED_CAST")
+    return provider as SessionProvider<KbffSession>
+}
+
+@OptIn(InternalAPI::class)
+internal fun ApplicationCall.resolveKbffSessionTracker(): SessionTrackerById<KbffSession>? {
+    val provider = resolveKbffSessionProvider() ?: return null
+    @Suppress("UNCHECKED_CAST")
+    return provider.tracker as? SessionTrackerById<KbffSession>
+}
+
+internal fun ApplicationCall.hasServerSideKbffSessionProvider(): Boolean =
+    resolveKbffSessionTracker() != null
+
+internal fun ApplicationCall.resolveKbffTransportSessionId(): String? {
+    val provider = resolveKbffSessionProvider() ?: return null
+    if (provider.tracker !is SessionTrackerById<*>) return null
+    return try {
+        provider.transport.receive(this)
+    } catch (_: Exception) {
+        null
+    }?.takeIf { it.isNotBlank() }
+}
+
 internal suspend fun ApplicationCall.requireAuthenticatedSession(
     requireUnexpiredAccessToken: Boolean = true
 ): KbffSession? {
     val session = sessions.get<KbffSession>()
-    val hasServerSideSession = try {
-        sessionId<KbffSession>() != null
-    } catch (_: IllegalStateException) {
-        false
-    }
-    if (session == null || !hasServerSideSession) {
+    val transportId = resolveKbffTransportSessionId()
+    if (session == null || transportId == null) {
         respondUnauthorized()
         return null
     }
 
     val now = System.currentTimeMillis()
-    val invalidSession = session.isExpired(now) ||
+    val invalidSession = !session.hasValidSessionId() ||
+        session.isExpired(now) ||
         session.accessToken.isNullOrBlank() ||
         (requireUnexpiredAccessToken && (session.expiresAt == null || session.expiresAt <= now))
     if (invalidSession) {

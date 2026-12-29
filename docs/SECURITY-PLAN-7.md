@@ -32,24 +32,24 @@ Dependencies:
 ### Workstream 1: Refresh Coordinator Concurrency, Logout Invalidation, and Key Isolation (High)
 
 #### Objective
-- [ ] Eliminate the `SessionRefreshCoordinator` data race, stop in-flight token refreshes from re-caching tokens or forwarding upstream requests after logout, and isolate coordinator keys by server-side transport session ID (`HIGH-1`).
+- [x] Eliminate the `SessionRefreshCoordinator` data race, stop in-flight token refreshes from re-caching tokens or forwarding upstream requests after logout, and isolate coordinator keys by server-side transport session ID (`HIGH-1`).
 
 #### Affected files
-- [ ] `presentation/route/KbffProxyRoutes.kt`, `presentation/route/KbffAuthRoutes.kt`, and `domain/model/KbffSession.kt`.
-- [ ] `KbffProxyRoutesTest.kt` and `KbffAuthRoutesTest.kt`.
+- [x] `presentation/route/KbffProxyRoutes.kt`, `presentation/route/KbffAuthRoutes.kt`, and `domain/model/KbffSession.kt`.
+- [x] `KbffProxyRoutesTest.kt` and `KbffAuthRoutesTest.kt`.
 
 #### Implementation steps
-- [ ] Synchronize all reads and writes to `SessionRefreshCoordinator.Entry` fields (`refreshedSession`, `cacheExpiresAt`, `refreshFailedUntil`) and add a monotonic `invalidationEpoch: Long` guarded under `synchronized(entries)`.
-- [ ] Capture `invalidationEpoch` before starting `performOidcRefresh`; if `invalidate` advances the epoch during refresh, discard the refreshed session, preserve the failure/revocation state, and return `null`.
-- [ ] Re-check session storage revocation before forwarding the upstream proxy request when `refreshStorage == null` (standard `KbffSessionStorage` SPI).
-- [ ] Validate that `session.sessionId` is non-blank, and key both `SessionRefreshCoordinator` and `PerSessionConcurrencyLimiter` on the validated non-blank server-side `transportId` (or `(transportId, session.sessionId)`) rather than payload `session.sessionId` alone.
+- [x] Synchronize all reads and writes to `SessionRefreshCoordinator.Entry` fields (`refreshedSession`, `cacheExpiresAt`, `refreshFailedUntil`) and add a monotonic `invalidationEpoch: Long` guarded under `synchronized(entries)`.
+- [x] Capture `invalidationEpoch` before starting `performOidcRefresh`; if `invalidate` advances the epoch during refresh, discard the refreshed session, preserve the failure/revocation state, and return `null`.
+- [x] Re-check session storage revocation before forwarding the upstream proxy request when `refreshStorage == null` (standard `KbffSessionStorage` SPI).
+- [x] Validate that `session.sessionId` is non-blank, and key both `SessionRefreshCoordinator` and `PerSessionConcurrencyLimiter` on the validated non-blank server-side `transportId` (or `(transportId, session.sessionId)`) rather than payload `session.sessionId` alone.
 
 #### Test updates
-- [ ] Run a coroutine test with a non-`KbffRefreshSessionStorage` `KbffSessionStorage` where `oidcService.refreshTokens` suspends on a `CompletableDeferred`, `POST /bff/logout` completes, and `refreshTokens` resumes; verify `0` upstream requests are sent and `refreshedSession` stays `null`.
-- [ ] Confirm that two distinct server-side transport sessions cannot share cached refreshed tokens or concurrency buckets even if seeded with identical payload `sessionId` values, and reject blank `sessionId` values.
+- [x] Run a coroutine test with a non-`KbffRefreshSessionStorage` `KbffSessionStorage` where `oidcService.refreshTokens` suspends on a `CompletableDeferred`, `POST /bff/logout` completes, and `refreshTokens` resumes; verify `0` upstream requests are sent and `refreshedSession` stays `null`.
+- [x] Confirm that two distinct server-side transport sessions cannot share cached refreshed tokens or concurrency buckets even if seeded with identical payload `sessionId` values, and reject blank `sessionId` values.
 
 #### Done criteria
-- [ ] `SessionRefreshCoordinator` has no unsynchronized field accesses, logout cannot be overwritten by an in-flight refresh, and no upstream Bearer request is sent after logout completes.
+- [x] `SessionRefreshCoordinator` has no unsynchronized field accesses, logout cannot be overwritten by an in-flight refresh, and no upstream Bearer request is sent after logout completes.
 
 ### Workstream 2: Concurrent Refresh Session Availability, Multi-Instance Safety, and Session Mutation (High)
 
@@ -368,7 +368,7 @@ Dependencies:
 
 ### Traceability Matrix
 
-- [ ] `HIGH-1` -> Workstream 1 -> coordinator synchronization, logout epoch invalidation, and transport-ID isolation evidence.
+- [x] `HIGH-1` -> Workstream 1 -> coordinator synchronization, logout epoch invalidation, and transport-ID isolation evidence.
 - [ ] `HIGH-2` -> Workstream 2 -> concurrent SPA refresh availability, multi-instance claim safety, and post-refresh `sessions.set` evidence.
 - [ ] `HIGH-3` -> Workstream 3 -> validated `parentSessionId` registration, `returnUrl` length bounds, coordinator rollback, and proxy IP trust evidence.
 - [ ] `HIGH-4` -> Workstream 4 -> re-authentication prior-session revocation, concurrent refresh-commit logout completion, and pre-write tombstone evidence.

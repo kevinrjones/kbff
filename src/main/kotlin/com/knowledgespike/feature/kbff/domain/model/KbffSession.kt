@@ -37,7 +37,10 @@ data class KbffSession(
     }
 }
 
+fun KbffSession.hasValidSessionId(): Boolean = sessionId.isNotBlank()
+
 fun KbffSession.isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean {
+    if (!hasValidSessionId()) return true
     val createdAt = createdAt ?: return true
     val lastAccessedAt = lastAccessedAt ?: return true
     val skew = KbffSession.CLOCK_SKEW_TOLERANCE_MILLIS

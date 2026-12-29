@@ -131,7 +131,6 @@ internal class LoginBindingCoordinator(
 
     fun remove(bindingId: String): Unit = synchronized(bindings) {
         bindings.remove(bindingId)
-        Unit
     }
 
     suspend fun revoke(bindingId: String): Set<String> {
@@ -412,7 +411,7 @@ fun Route.kbffAuthRoutes(
             }
 
             val existingSession = call.sessions.get<KbffSession>()
-            val transportSessionId = call.kbffSessionTransportId()
+            val transportSessionId = if (existingSession != null) call.resolveKbffTransportSessionId() else null
             var claimedPriorContext: LogoutSessionContext? = null
             if (existingSession != null) {
                 if (transportSessionId.isNullOrBlank()) {
@@ -515,13 +514,18 @@ fun Route.kbffAuthRoutes(
                 logger.info("Successfully authenticated user")
                 val rotatedTransportId = generateSecureToken()
                 committed = loginBindingCoordinator.commit(bindingId, rotatedTransportId) {
+                    val refreshCoordinator = call.application.attributes.getOrNull(KbffRefreshCoordinatorKey)
                     when {
-                        transportSessionId != null -> configuredStorage.invalidate(transportSessionId)
+                        transportSessionId != null -> {
+                            configuredStorage.invalidate(transportSessionId)
+                            refreshCoordinator?.invalidate(transportSessionId)
+                        }
                         claimedPriorContext?.claimedSnapshot != null && claimedPriorContext.transportId != null -> {
                             (configuredStorage as? KbffRefreshSessionStorage)?.invalidateClaimedSession(
                                 claimedPriorContext.transportId,
                                 claimedPriorContext.claimedSnapshot
                             )
+                            refreshCoordinator?.invalidate(claimedPriorContext.transportId)
                         }
                     }
                     call.attributes.put(KTOR_SESSION_ID_ATTRIBUTE, rotatedTransportId)
@@ -601,8 +605,9 @@ fun Route.kbffAuthRoutes(
                 return@post
             }
 
-            session?.sessionId?.let { sessionId ->
-                call.application.attributes.getOrNull(KbffRefreshCoordinatorKey)?.invalidate(sessionId)
+            val refreshCoordinator = call.application.attributes.getOrNull(KbffRefreshCoordinatorKey)
+            idsToRevoke.forEach { revokedTransportId ->
+                refreshCoordinator?.invalidate(revokedTransportId)
             }
             call.clearLoginBindingCookie(cookieName, config)
             call.clearBrowserGenerationCookie(browserCookieName, config)
@@ -687,9 +692,8 @@ private suspend fun ApplicationCall.resolveLogoutSessionContext(
     } catch (_: IllegalStateException) {
         null
     }
-    val loadedTransportId = kbffSessionTransportId()
     if (session != null) {
-        if (transportId == null || loadedTransportId != transportId) return null
+        if (transportId == null) return null
         return LogoutSessionContext(storage, transportId, session, null)
     }
     if (transportId == null) return LogoutSessionContext(storage, null, null, null)
@@ -784,20 +788,7 @@ private fun ApplicationCall.disableAuthCaching() {
     response.headers.append(HttpHeaders.Pragma, "no-cache")
 }
 
-private fun ApplicationCall.hasServerSideKbffSessionProvider(): Boolean =
-    try {
-        sessionId<KbffSession>()
-        true
-    } catch (_: IllegalStateException) {
-        false
-    }
-
-private fun ApplicationCall.kbffSessionTransportId(): String? =
-    try {
-        sessionId<KbffSession>()
-    } catch (_: IllegalStateException) {
-        null
-    }
+private fun ApplicationCall.kbffSessionTransportId(): String? = resolveKbffTransportSessionId()
 
 private fun ApplicationCall.acceptsJson(): Boolean =
     request.headers.getAll(HttpHeaders.Accept).orEmpty()

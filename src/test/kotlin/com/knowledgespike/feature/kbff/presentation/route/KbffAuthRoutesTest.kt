@@ -2292,6 +2292,42 @@ class KbffAuthRoutesTest {
         }
         assertEquals(HttpStatusCode.Unauthorized, userResponse.status)
     }
+
+    @Test
+    fun `user endpoint rejects session with blank sessionId`() = testApplication {
+        val oidcService = mockk<OidcService>(relaxed = true)
+        val storage = InMemoryKbffSessionStorage()
+        val now = System.currentTimeMillis()
+        val blankSession = KbffSession(
+            sessionId = "   ",
+            accessToken = "access-token",
+            csrfToken = "csrf-token",
+            expiresAt = now + 60_000,
+            createdAt = now,
+            lastAccessedAt = now
+        )
+        application {
+            install(ContentNegotiation) { json() }
+            val config = testAuthConfiguration()
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage)
+            }
+            routing {
+                get("/seed-blank") {
+                    call.sessions.set(blankSession)
+                    call.respondText("seeded")
+                }
+                kbffAuthRoutes(oidcService, config, sessionStorage = storage)
+            }
+        }
+
+        val testClient = createClient { followRedirects = false }
+        val cookie = testClient.get("/seed-blank").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val response = testClient.get("/bff/user") {
+            header(HttpHeaders.Cookie, cookie)
+        }
+        assertEquals(HttpStatusCode.Unauthorized, response.status)
+    }
 }
 
 private fun testAuthConfiguration(): KbffConfiguration = KbffConfiguration().apply {

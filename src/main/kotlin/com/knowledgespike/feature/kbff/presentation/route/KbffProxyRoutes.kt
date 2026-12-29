@@ -3,8 +3,10 @@ package com.knowledgespike.feature.kbff.presentation.route
 import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
 import com.knowledgespike.feature.kbff.domain.model.ProxyEndpoint
+import com.knowledgespike.feature.kbff.domain.model.hasValidSessionId
 import com.knowledgespike.feature.kbff.domain.model.isExpired
 import com.knowledgespike.feature.kbff.domain.repository.KbffRefreshSessionStorage
+import com.knowledgespike.feature.kbff.domain.repository.KbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.service.OidcService
 import com.knowledgespike.feature.kbff.domain.util.UriUtils
 import com.knowledgespike.feature.kbff.presentation.auth.verifyCsrfToken
@@ -35,81 +37,154 @@ private val logger = LoggerFactory.getLogger("com.knowledgespike.feature.kbff.pr
 
 internal val KbffRefreshCoordinatorKey = AttributeKey<SessionRefreshCoordinator>("KbffRefreshCoordinator")
 
-internal class PerSessionConcurrencyLimiter(private val maxPerSession: Int) {
-    private val inFlight = HashMap<String, Int>()
-
-    fun tryAcquire(sessionId: String): Boolean = synchronized(inFlight) {
-        val count = inFlight[sessionId] ?: 0
-        if (count >= maxPerSession) return@synchronized false
-        inFlight[sessionId] = count + 1
-        true
-    }
-
-    fun release(sessionId: String) = synchronized(inFlight) {
-        val count = inFlight[sessionId] ?: return@synchronized
-        if (count <= 1) inFlight.remove(sessionId) else inFlight[sessionId] = count - 1
+internal data class SessionIsolationKey(
+    val transportId: String,
+    val sessionId: String
+) {
+    init {
+        require(transportId.isNotBlank()) { "transportId must not be blank" }
+        require(sessionId.isNotBlank()) { "sessionId must not be blank" }
     }
 }
 
-internal class SessionRefreshCoordinator {
+internal class PerSessionConcurrencyLimiter(private val maxPerSession: Int) {
+    private val inFlight = HashMap<SessionIsolationKey, Int>()
+
+    fun tryAcquire(key: SessionIsolationKey): Boolean = synchronized(inFlight) {
+        val count = inFlight[key] ?: 0
+        if (count >= maxPerSession) return@synchronized false
+        inFlight[key] = count + 1
+        true
+    }
+
+    fun release(key: SessionIsolationKey) = synchronized(inFlight) {
+        val count = inFlight[key] ?: return@synchronized
+        if (count <= 1) inFlight.remove(key) else inFlight[key] = count - 1
+    }
+}
+
+internal class SessionRefreshCoordinator(
+    private val clockMillis: () -> Long = System::currentTimeMillis
+) {
     private class Entry(
         val mutex: Mutex = Mutex(),
         var waiters: Int = 0,
+        var invalidationEpoch: Long = 0L,
         var refreshedSession: KbffSession? = null,
-        var cacheExpiresAt: Long = 0,
-        var refreshFailedUntil: Long = 0
+        var cacheExpiresAt: Long = 0L,
+        var refreshFailedUntil: Long = 0L
     )
 
     private val entries = HashMap<String, Entry>()
 
-    fun invalidate(sessionId: String) {
+    fun invalidate(transportId: String) {
+        if (transportId.isBlank()) return
         synchronized(entries) {
-            val entry = entries[sessionId] ?: return
-            entry.refreshedSession = null
-            entry.cacheExpiresAt = 0
-            entry.refreshFailedUntil = System.currentTimeMillis() + FAILED_REFRESH_CACHE_MILLIS
-            if (entry.waiters == 0) {
-                entries.remove(sessionId)
+            val now = clockMillis()
+            pruneExpiredLocked(now)
+            if (transportId !in entries) {
+                evictOneIdleIfAtCapacityLocked()
             }
+            val entry = entries.getOrPut(transportId) { Entry() }
+            entry.invalidationEpoch += 1L
+            entry.refreshedSession = null
+            entry.cacheExpiresAt = 0L
+            entry.refreshFailedUntil = now + FAILED_REFRESH_CACHE_MILLIS
         }
     }
 
+    internal fun peekCachedSession(transportId: String): KbffSession? = synchronized(entries) {
+        val now = clockMillis()
+        val entry = entries[transportId] ?: return@synchronized null
+        if (entry.refreshFailedUntil > now || entry.cacheExpiresAt <= now) return@synchronized null
+        entry.refreshedSession
+    }
+
     suspend fun withRefreshLock(
-        sessionId: String,
+        transportId: String,
         block: suspend (cachedRefreshed: KbffSession?) -> KbffSession?
+    ): KbffSession? = withRefreshLock(transportId, expectedSessionId = null) { cached, _ ->
+        block(cached)
+    }
+
+    suspend fun withRefreshLock(
+        transportId: String,
+        expectedSessionId: String?,
+        block: suspend (cachedRefreshed: KbffSession?, isInvalidated: () -> Boolean) -> KbffSession?
     ): KbffSession? {
+        require(transportId.isNotBlank()) { "transportId must not be blank" }
+        require(expectedSessionId == null || expectedSessionId.isNotBlank()) { "expectedSessionId must not be blank" }
         val entry = synchronized(entries) {
-            val now = System.currentTimeMillis()
-            entries.entries.removeIf { (_, value) -> value.waiters == 0 && value.cacheExpiresAt <= now }
-            if (sessionId !in entries && entries.size >= MAX_CACHED_REFRESHES) {
-                entries.entries
-                    .filter { (_, value) -> value.waiters == 0 }
-                    .minByOrNull { (_, value) -> value.cacheExpiresAt }
-                    ?.key
-                    ?.let(entries::remove)
+            val now = clockMillis()
+            pruneExpiredLocked(now)
+            if (transportId !in entries) {
+                evictOneIdleIfAtCapacityLocked()
             }
-            entries.getOrPut(sessionId) { Entry() }.also { it.waiters += 1 }
+            entries.getOrPut(transportId) { Entry() }.also { it.waiters += 1 }
         }
         return try {
             entry.mutex.withLock {
-                if (entry.refreshFailedUntil > System.currentTimeMillis()) return@withLock null
-                val result = block(entry.refreshedSession)
-                if (result != null) {
-                    entry.refreshedSession = result
-                    entry.cacheExpiresAt = System.currentTimeMillis() + REFRESH_RESULT_CACHE_MILLIS
-                    entry.refreshFailedUntil = 0
-                } else {
-                    entry.refreshedSession = null
-                    entry.cacheExpiresAt = System.currentTimeMillis() + FAILED_REFRESH_CACHE_MILLIS
-                    entry.refreshFailedUntil = entry.cacheExpiresAt
+                val (startEpoch, cached) = synchronized(entries) {
+                    val now = clockMillis()
+                    if (entry.refreshFailedUntil > now) return@withLock null
+                    val validCached = entry.refreshedSession?.takeIf {
+                        entry.cacheExpiresAt > now && (expectedSessionId == null || it.sessionId == expectedSessionId)
+                    }
+                    entry.invalidationEpoch to validCached
                 }
-                result
+                val isInvalidated = {
+                    synchronized(entries) { entry.invalidationEpoch != startEpoch }
+                }
+                val result = block(cached, isInvalidated)
+                synchronized(entries) {
+                    val now = clockMillis()
+                    if (entry.invalidationEpoch != startEpoch) {
+                        entry.refreshedSession = null
+                        entry.cacheExpiresAt = 0L
+                        entry.refreshFailedUntil = maxOf(entry.refreshFailedUntil, now + FAILED_REFRESH_CACHE_MILLIS)
+                        null
+                    } else if (result != null && result.hasValidSessionId()) {
+                        entry.refreshedSession = result
+                        entry.cacheExpiresAt = now + REFRESH_RESULT_CACHE_MILLIS
+                        entry.refreshFailedUntil = 0L
+                        result
+                    } else {
+                        entry.refreshedSession = null
+                        entry.cacheExpiresAt = now + FAILED_REFRESH_CACHE_MILLIS
+                        entry.refreshFailedUntil = entry.cacheExpiresAt
+                        null
+                    }
+                }
             }
         } finally {
             synchronized(entries) {
                 entry.waiters -= 1
+                val now = clockMillis()
+                if (
+                    entry.waiters == 0 &&
+                    entry.cacheExpiresAt <= now &&
+                    entry.refreshFailedUntil <= now &&
+                    entries[transportId] === entry
+                ) {
+                    entries.remove(transportId)
+                }
             }
         }
+    }
+
+    private fun pruneExpiredLocked(now: Long) {
+        entries.entries.removeIf { (_, value) ->
+            value.waiters == 0 && value.cacheExpiresAt <= now && value.refreshFailedUntil <= now
+        }
+    }
+
+    private fun evictOneIdleIfAtCapacityLocked() {
+        if (entries.size < MAX_CACHED_REFRESHES) return
+        entries.entries
+            .filter { (_, value) -> value.waiters == 0 }
+            .minByOrNull { (_, value) -> maxOf(value.cacheExpiresAt, value.refreshFailedUntil) }
+            ?.key
+            ?.let(entries::remove)
     }
 
     private companion object {
@@ -177,12 +252,19 @@ private suspend fun RoutingCall.handleProxyRequest(
     }
 
     val session = requireAuthenticatedSession(requireUnexpiredAccessToken = false) ?: return
+    val transportId = resolveKbffTransportSessionId()
+    if (transportId == null || !session.hasValidSessionId()) {
+        sessions.clear<KbffSession>()
+        respondUnauthorized()
+        return
+    }
     val targetUrl = resolveProxyTarget(this, configuration, endpoint) ?: return
     executeProxyWithLimits(
         call = this,
         endpoint = endpoint,
         targetUrl = targetUrl,
         session = session,
+        transportId = transportId,
         proxyHttpClient = proxyHttpClient,
         configuration = configuration,
         concurrencyLimiter = concurrencyLimiter,
@@ -222,6 +304,7 @@ private suspend fun executeProxyWithLimits(
     endpoint: ProxyEndpoint,
     targetUrl: Url,
     session: KbffSession,
+    transportId: String,
     proxyHttpClient: HttpClient,
     configuration: KbffConfiguration,
     concurrencyLimiter: Semaphore,
@@ -229,7 +312,8 @@ private suspend fun executeProxyWithLimits(
     oidcService: OidcService,
     refreshCoordinator: SessionRefreshCoordinator
 ) {
-    if (!perSessionLimiter.tryAcquire(session.sessionId)) {
+    val isolationKey = SessionIsolationKey(transportId = transportId, sessionId = session.sessionId)
+    if (!perSessionLimiter.tryAcquire(isolationKey)) {
         call.respond(HttpStatusCode.TooManyRequests, "Too many concurrent requests for this session")
         return
     }
@@ -238,8 +322,24 @@ private suspend fun executeProxyWithLimits(
     var globalPermitAcquired = false
     try {
         withTimeout(configuration.proxy.requestTimeoutMillis) {
-            val currentSession = ensureValidSession(call, session, oidcService, refreshCoordinator)
+            val tracker = call.resolveKbffSessionTracker()
+            val refreshStorage = tracker?.storage as? KbffRefreshSessionStorage
+            val currentSession = ensureValidSession(
+                call = call,
+                session = session,
+                transportId = transportId,
+                tracker = tracker,
+                refreshStorage = refreshStorage,
+                oidcService = oidcService,
+                refreshCoordinator = refreshCoordinator
+            )
             if (currentSession != null) {
+                if (refreshStorage == null && !isStandardSessionStorageActive(tracker, transportId)) {
+                    refreshCoordinator.invalidate(transportId)
+                    call.sessions.clear<KbffSession>()
+                    call.respondUnauthorized()
+                    return@withTimeout
+                }
                 if (!concurrencyLimiter.tryAcquire()) {
                     call.respond(HttpStatusCode.ServiceUnavailable, "Proxy capacity is full")
                     return@withTimeout
@@ -274,7 +374,23 @@ private suspend fun executeProxyWithLimits(
         if (!responseStarted) call.respond(HttpStatusCode.BadGateway, "Downstream API unavailable")
     } finally {
         if (globalPermitAcquired) concurrencyLimiter.release()
-        perSessionLimiter.release(session.sessionId)
+        perSessionLimiter.release(isolationKey)
+    }
+}
+
+private suspend fun isStandardSessionStorageActive(
+    tracker: SessionTrackerById<KbffSession>?,
+    transportId: String
+): Boolean {
+    if (tracker == null || transportId.isBlank()) return false
+    return when (val storage = tracker.storage) {
+        is KbffSessionStorage -> storage.readSession(transportId).isRight()
+        else -> try {
+            storage.read(transportId)
+            true
+        } catch (_: NoSuchElementException) {
+            false
+        }
     }
 }
 
@@ -293,10 +409,18 @@ private suspend fun executeProxyWithLimits(
 private suspend fun ensureValidSession(
     call: ApplicationCall,
     session: KbffSession,
+    transportId: String,
+    tracker: SessionTrackerById<KbffSession>?,
+    refreshStorage: KbffRefreshSessionStorage?,
     oidcService: OidcService,
     refreshCoordinator: SessionRefreshCoordinator,
     window: Int = 10000,
 ): KbffSession? {
+    if (!session.hasValidSessionId() || transportId.isBlank()) {
+        call.sessions.clear<KbffSession>()
+        call.respondUnauthorized()
+        return null
+    }
     val now = System.currentTimeMillis()
     val expiresAt = session.expiresAt
     val mustRefresh = expiresAt == null || expiresAt <= now + window
@@ -304,17 +428,9 @@ private suspend fun ensureValidSession(
         return session
     }
 
-    val tracker = call.resolveKbffSessionTracker()
-    val refreshStorage = tracker?.storage as? KbffRefreshSessionStorage
-    val transportId = try {
-        call.sessionId<KbffSession>()
-    } catch (_: IllegalStateException) {
-        null
-    }
-
-    val refreshed = refreshCoordinator.withRefreshLock(session.sessionId) { cachedRefreshed ->
+    val refreshed = refreshCoordinator.withRefreshLock(transportId, session.sessionId) { cachedRefreshed, isInvalidated ->
         val lockNow = System.currentTimeMillis()
-        if (refreshStorage != null && transportId != null) {
+        if (refreshStorage != null && tracker != null) {
             return@withRefreshLock refreshWithAuthoritativeStorage(
                 transportId = transportId,
                 tracker = tracker,
@@ -325,8 +441,13 @@ private suspend fun ensureValidSession(
             )
         }
 
+        if (isInvalidated() || !isStandardSessionStorageActive(tracker, transportId)) {
+            return@withRefreshLock null
+        }
+
         if (
             cachedRefreshed != null &&
+            cachedRefreshed.hasValidSessionId() &&
             !cachedRefreshed.isExpired(lockNow) &&
             !cachedRefreshed.accessToken.isNullOrBlank() &&
             cachedRefreshed.expiresAt != null &&
@@ -356,18 +477,23 @@ private suspend fun ensureValidSession(
 
         logger.info("Access token expired or about to expire, attempting refresh")
         val refreshedSession = performOidcRefresh(oidcService, refreshToken, currentStored)
+        val finishNow = System.currentTimeMillis()
+        if (isInvalidated() || !isStandardSessionStorageActive(tracker, transportId)) {
+            return@withRefreshLock null
+        }
         if (
             refreshedSession == null ||
-            refreshedSession.isExpired(lockNow) ||
+            !refreshedSession.hasValidSessionId() ||
+            refreshedSession.isExpired(finishNow) ||
             refreshedSession.accessToken.isNullOrBlank() ||
             refreshedSession.expiresAt == null ||
-            refreshedSession.expiresAt <= lockNow
+            refreshedSession.expiresAt <= finishNow
         ) {
             call.sessions.clear<KbffSession>()
             return@withRefreshLock null
         }
 
-        val activeSession = refreshedSession.copy(lastAccessedAt = lockNow)
+        val activeSession = refreshedSession.copy(lastAccessedAt = finishNow)
         call.sessions.set(activeSession)
         activeSession
     }
@@ -454,15 +580,6 @@ private suspend fun performOidcRefresh(
 } catch (error: Exception) {
     logger.warn("Token refresh failed during proxy request: {}", error::class.simpleName)
     null
-}
-
-@OptIn(InternalAPI::class)
-private fun ApplicationCall.resolveKbffSessionTracker(): SessionTrackerById<KbffSession>? {
-    val provider = application.attributes.getOrNull(SessionProvidersKey)
-        ?.singleOrNull { it.type == KbffSession::class }
-        ?: return null
-    @Suppress("UNCHECKED_CAST")
-    return provider.tracker as? SessionTrackerById<KbffSession>
 }
 
 /**
