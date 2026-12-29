@@ -24,7 +24,7 @@ Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src
 Dependencies:
 
 - [x] Coordinate Workstreams 1, 2, and 4 together so `SessionRefreshCoordinator`, `KbffRefreshSessionStorage`, re-authentication, and logout share consistent claim, epoch, and revocation rules.
-- [ ] Complete Workstream 8 session transport-ID isolation alongside Workstreams 1 and 9 before finalizing session and principal keying in `KbffProxyRoutes` and `KbffAuthRoutes`.
+- [x] Complete Workstream 8 session transport-ID isolation alongside Workstreams 1 and 9 before finalizing session and principal keying in `KbffProxyRoutes` and `KbffAuthRoutes`.
 - [ ] Coordinate Workstreams 3 and 13 when updating `normalizeReturnUrl` and login transaction bounds.
 - [ ] Coordinate Workstreams 5 and 11 when updating `OidcService` token, ID-token, and `UserInfo` claim validation.
 - [ ] Coordinate Workstreams 6, 12, and 15 when updating `KbffProxyRoutes` request validation, endpoint path rules, and upstream response framing.
@@ -204,20 +204,20 @@ Dependencies:
 ### Workstream 9: Per-Principal Proxy Concurrency Quotas (Medium)
 
 #### Objective
-- [ ] Stop one authenticated user from opening multiple sessions to exhaust all global proxy concurrency permits (`503`) via slow-read downloads (`MEDIUM-4`).
+- [x] Stop one authenticated user from opening multiple sessions to exhaust all global proxy concurrency permits (`503`) via slow-read downloads (`MEDIUM-4`).
 
 #### Affected files
-- [ ] `presentation/route/KbffProxyRoutes.kt`, `domain/model/KbffConfiguration.kt`, and `KbffProxyRoutesTest.kt`.
+- [x] `presentation/route/KbffProxyRoutes.kt`, `domain/model/KbffConfiguration.kt`, and `KbffProxyRoutesTest.kt`.
 
 #### Implementation steps
-- [ ] Enforce a per-principal (`sub` claim) concurrency quota in addition to the per-session quota (or tighten default per-actor limits relative to `maxConcurrentRequests`).
-- [ ] Release per-principal and per-session permits reliably when response streaming finishes, times out, or cancels.
+- [x] Enforce a per-principal (`sub` claim) concurrency quota in addition to the per-session quota (or tighten default per-actor limits relative to `maxConcurrentRequests`).
+- [x] Release per-principal and per-session permits reliably when response streaming finishes, times out, or cancels.
 
 #### Test updates
-- [ ] Open multiple distinct sessions sharing the same `sub` claim holding slow-reading streaming downloads and verify that one user cannot consume all global permits or block requests from a different `sub`.
+- [x] Open multiple distinct sessions sharing the same `sub` claim holding slow-reading streaming downloads and verify that one user cannot consume all global permits or block requests from a different `sub`.
 
 #### Done criteria
-- [ ] A single authenticated user across multiple browser sessions cannot starve global proxy capacity for other users.
+- [x] A single authenticated user across multiple browser sessions cannot starve global proxy capacity for other users.
 
 ### Workstream 10: Extended TLS Trust Manager and `HttpClient` Trust Boundaries (Medium)
 
@@ -376,7 +376,7 @@ Dependencies:
 - [x] `MEDIUM-1` -> Workstream 6 -> canonical uppercase HTTP method enforcement and read-only body rejection evidence.
 - [x] `MEDIUM-2` -> Workstream 7 -> `/bff/user` Fetch-Metadata guards, `nosniff` header, and non-blank `csrfToken` evidence.
 - [x] `MEDIUM-3` -> Workstream 8 -> standalone startup cookie validation, `kbffOidc` CSRF synchronization, and multi-cookie `SessionId` isolation evidence.
-- [ ] `MEDIUM-4` -> Workstream 9 -> per-principal (`sub`) proxy concurrency quota enforcement under slow-read streaming evidence.
+- [x] `MEDIUM-4` -> Workstream 9 -> per-principal (`sub`) proxy concurrency quota enforcement under slow-read streaming evidence.
 - [ ] `MEDIUM-5` -> Workstream 10 -> `X509ExtendedTrustManager` hostname/SAN verification, `sslTrustAll` removal/deprecation, and TLS client separation evidence.
 - [ ] `MEDIUM-6` -> Workstream 11 -> `Bearer` `token_type` validation, duplicate callback parameter rejection, empty `error=` handling, and non-blank `sub` evidence.
 - [ ] `LOW-1` -> Workstream 12 -> `1xx` upstream rejection and bodyless `204`/`205`/`304` proxy framing evidence.

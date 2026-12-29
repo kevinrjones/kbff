@@ -21,6 +21,7 @@ import io.ktor.http.*
 import io.ktor.http.content.OutgoingContent
 import io.ktor.serialization.kotlinx.json.*
 import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.writeFully
 import io.ktor.server.application.*
 import io.ktor.server.auth.*
 import io.ktor.server.response.*
@@ -33,6 +34,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.core.read.ListAppender
 import kotlinx.coroutines.CancellationException
@@ -3025,6 +3027,104 @@ class KbffProxyRoutesTest {
                 startApplication()
             }
         }
+    }
+
+    @Test
+    fun `single principal opening multiple sessions with slow streaming downloads cannot exhaust global permits or starve another user`() = testApplication {
+        val storage = InMemoryKbffSessionStorage()
+        val serializer = jsonSessionSerializer()
+        val now = System.currentTimeMillis()
+
+        // Seed 25 distinct server-side sessions for the same principal (sub = "user-a")
+        (1..25).forEach { idx ->
+            val sessionA = KbffSession(
+                sessionId = "sid-user-a-$idx",
+                accessToken = "token-a-$idx",
+                expiresAt = now + 120_000,
+                createdAt = now,
+                lastAccessedAt = now,
+                claims = listOf(com.knowledgespike.feature.kbff.domain.model.KbffClaim("sub", "user-a"))
+            )
+            storage.write("cookie-a-$idx", serializer.serialize(sessionA))
+        }
+        val sessionB = KbffSession(
+            sessionId = "sid-user-b",
+            accessToken = "token-b",
+            expiresAt = now + 120_000,
+            createdAt = now,
+            lastAccessedAt = now,
+            claims = listOf(com.knowledgespike.feature.kbff.domain.model.KbffClaim("sub", "user-b"))
+        )
+        storage.write("cookie-b", serializer.serialize(sessionB))
+
+        val activeStreams = AtomicInteger(0)
+        val twentyStreamsStarted = CompletableDeferred<Unit>()
+        val releaseStreams = CompletableDeferred<Unit>()
+        val httpClient = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath.endsWith("/stream")) {
+                val streamChannel = io.ktor.utils.io.ByteChannel(autoFlush = true)
+                kotlinx.coroutines.CoroutineScope(kotlin.coroutines.coroutineContext).launch {
+                    streamChannel.writeFully("chunk-1".toByteArray())
+                    if (activeStreams.incrementAndGet() == 20) {
+                        twentyStreamsStarted.complete(Unit)
+                    }
+                    releaseStreams.await()
+                    streamChannel.close()
+                }
+                respond(
+                    content = streamChannel,
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Plain.toString())
+                )
+            } else {
+                respond("fast-ok", headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Plain.toString()))
+            }
+        })
+        val config = testProxyConfiguration().apply {
+            proxy {
+                endpoint("/api", "https://downstream.com/api")
+                maxConcurrentRequests = 25
+                maxConcurrentRequestsPerSession = 1
+            }
+            security { enableCsrf = false }
+        }
+
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage) { this.serializer = serializer }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk<OidcService>()) }
+        }
+
+        coroutineScope {
+            val userADeferreds = (1..25).map { idx ->
+                async {
+                    client.get("/api/stream") {
+                        header(HttpHeaders.Cookie, "KBFF_SESSION=cookie-a-$idx")
+                    }
+                }
+            }
+            twentyStreamsStarted.await()
+            kotlinx.coroutines.delay(50)
+
+            // User B must still succeed with 200 OK because User A is capped below maxConcurrentRequests
+            val userBResponse = client.get("/api/fast") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=cookie-b")
+            }
+            assertEquals(HttpStatusCode.OK, userBResponse.status)
+            assertEquals("fast-ok", userBResponse.bodyAsText())
+
+            releaseStreams.complete(Unit)
+            val statuses = userADeferreds.map { it.await().status }
+            assertEquals(20, statuses.count { it == HttpStatusCode.OK })
+            assertEquals(5, statuses.count { it == HttpStatusCode.TooManyRequests })
+        }
+
+        // Permits are released after streams complete so User A can make subsequent requests
+        val recoveryResponse = client.get("/api/fast") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=cookie-a-1")
+        }
+        assertEquals(HttpStatusCode.OK, recoveryResponse.status)
     }
 
 

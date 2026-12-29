@@ -49,21 +49,24 @@ internal data class SessionIsolationKey(
     }
 }
 
-internal class PerSessionConcurrencyLimiter(private val maxPerSession: Int) {
-    private val inFlight = HashMap<SessionIsolationKey, Int>()
+internal class KeyedConcurrencyLimiter<K : Any>(private val maxPerKey: Int) {
+    private val inFlight = HashMap<K, Int>()
 
-    fun tryAcquire(key: SessionIsolationKey): Boolean = synchronized(inFlight) {
+    fun tryAcquire(key: K): Boolean = synchronized(inFlight) {
         val count = inFlight[key] ?: 0
-        if (count >= maxPerSession) return@synchronized false
+        if (count >= maxPerKey) return@synchronized false
         inFlight[key] = count + 1
         true
     }
 
-    fun release(key: SessionIsolationKey) = synchronized(inFlight) {
+    fun release(key: K) = synchronized(inFlight) {
         val count = inFlight[key] ?: return@synchronized
         if (count <= 1) inFlight.remove(key) else inFlight[key] = count - 1
     }
 }
+
+internal typealias PerSessionConcurrencyLimiter = KeyedConcurrencyLimiter<SessionIsolationKey>
+internal typealias PerPrincipalConcurrencyLimiter = KeyedConcurrencyLimiter<String>
 
 internal class SessionRefreshCoordinator(
     private val clockMillis: () -> Long = System::currentTimeMillis
@@ -259,6 +262,7 @@ fun Route.kbffProxyRoutes(
     application.attributes.put(KbffOidcServiceKey, oidcService)
     val concurrencyLimiter = Semaphore(config.proxy.maxConcurrentRequests)
     val perSessionLimiter = PerSessionConcurrencyLimiter(config.proxy.maxConcurrentRequestsPerSession)
+    val perPrincipalLimiter = PerPrincipalConcurrencyLimiter(config.proxy.maxConcurrentRequestsPerPrincipal)
     val refreshCoordinator = application.attributes.computeIfAbsent(KbffRefreshCoordinatorKey) {
         SessionRefreshCoordinator()
     }
@@ -280,6 +284,7 @@ fun Route.kbffProxyRoutes(
                     oidcService,
                     concurrencyLimiter,
                     perSessionLimiter,
+                    perPrincipalLimiter,
                     refreshCoordinator
                 )
             }
@@ -294,6 +299,7 @@ private suspend fun RoutingCall.handleProxyRequest(
     oidcService: OidcService,
     concurrencyLimiter: Semaphore,
     perSessionLimiter: PerSessionConcurrencyLimiter,
+    perPrincipalLimiter: PerPrincipalConcurrencyLimiter,
     refreshCoordinator: SessionRefreshCoordinator
 ) {
     logger.debug("Handling proxy request for endpoint {}", endpoint.path)
@@ -327,6 +333,7 @@ private suspend fun RoutingCall.handleProxyRequest(
         configuration = configuration,
         concurrencyLimiter = concurrencyLimiter,
         perSessionLimiter = perSessionLimiter,
+        perPrincipalLimiter = perPrincipalLimiter,
         oidcService = oidcService,
         refreshCoordinator = refreshCoordinator
     )
@@ -394,6 +401,7 @@ private suspend fun executeProxyWithLimits(
     configuration: KbffConfiguration,
     concurrencyLimiter: Semaphore,
     perSessionLimiter: PerSessionConcurrencyLimiter,
+    perPrincipalLimiter: PerPrincipalConcurrencyLimiter,
     oidcService: OidcService,
     refreshCoordinator: SessionRefreshCoordinator
 ) {
@@ -404,6 +412,7 @@ private suspend fun executeProxyWithLimits(
 
     var responseStarted = false
     var globalPermitAcquired = false
+    var acquiredPrincipalKey: String? = null
     try {
         withTimeout(configuration.proxy.requestTimeoutMillis) {
             val tracker = call.resolveKbffSessionTracker()
@@ -422,6 +431,12 @@ private suspend fun executeProxyWithLimits(
                         call.respondUnauthorized()
                         return@withTimeout
                     }
+                    val principalKey = resolvePrincipalKey(currentSession, isolationKey)
+                    if (!perPrincipalLimiter.tryAcquire(principalKey)) {
+                        call.respond(HttpStatusCode.TooManyRequests, "Too many concurrent requests for this user")
+                        return@withTimeout
+                    }
+                    acquiredPrincipalKey = principalKey
                     if (!concurrencyLimiter.tryAcquire()) {
                         call.respond(HttpStatusCode.ServiceUnavailable, "Proxy capacity is full")
                         return@withTimeout
@@ -466,7 +481,18 @@ private suspend fun executeProxyWithLimits(
         if (!responseStarted) call.respond(HttpStatusCode.BadGateway, "Downstream API unavailable")
     } finally {
         if (globalPermitAcquired) concurrencyLimiter.release()
+        acquiredPrincipalKey?.let(perPrincipalLimiter::release)
         perSessionLimiter.release(isolationKey)
+    }
+}
+
+private fun resolvePrincipalKey(session: KbffSession, fallbackIsolationKey: SessionIsolationKey): String {
+    val sub = session.claims.firstOrNull { it.type == "sub" }?.value?.takeIf { it.isNotBlank() }
+    val iss = session.claims.firstOrNull { it.type == "iss" }?.value?.takeIf { it.isNotBlank() }
+    return when {
+        sub != null && iss != null -> "sub:$iss|$sub"
+        sub != null -> "sub:$sub"
+        else -> "session:${fallbackIsolationKey.transportId}|${fallbackIsolationKey.sessionId}"
     }
 }
 
