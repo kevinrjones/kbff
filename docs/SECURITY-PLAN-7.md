@@ -16,7 +16,7 @@ Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src
 
 ### Execution Order & Milestones
 
-- [ ] Milestone 1 (High): Workstreams 1–5 complete and verified.
+- [x] Milestone 1 (High): Workstreams 1–5 complete and verified.
 - [ ] Milestone 2 (Medium): Workstreams 6–11 complete and closed.
 - [ ] Milestone 3 (Low / Hardening): Workstreams 12–16 complete and closed.
 - [ ] Milestone 4 (Release Gate): all findings closed and ready for release.
@@ -123,23 +123,23 @@ Dependencies:
 ### Workstream 5: UserInfo Authentication-Context Claim Isolation and Null Claim Handling (High)
 
 #### Objective
-- [ ] Prevent unsigned `UserInfo` responses from spoofing signed ID-token authentication-context claims and stop JSON `null` values from coercing to `"null"` or `""` (`HIGH-5`).
+- [x] Prevent unsigned `UserInfo` responses from spoofing signed ID-token authentication-context claims and stop JSON `null` values from coercing to `"null"` or `""` (`HIGH-5`).
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt`, `presentation/auth/KbffOidcAuthenticationProvider.kt`, and `presentation/route/KbffAuthRoutes.kt`.
-- [ ] `OidcServiceTest.kt` and `OidcServiceIdTokenValidationTest.kt`.
+- [x] `domain/service/OidcService.kt`, `presentation/auth/KbffOidcAuthenticationProvider.kt`, and `presentation/route/KbffAuthRoutes.kt`.
+- [x] `OidcServiceTest.kt` and `OidcServiceIdTokenValidationTest.kt`.
 
 #### Implementation steps
-- [ ] Filter out JWT and OIDC protocol and authentication-context claims (`iss`, `aud`, `azp`, `exp`, `iat`, `nbf`, `auth_time`, `nonce`, `acr`, `amr`, `at_hash`, `c_hash`, `sid`, `jti`) in `OidcService.getUserInfoClaims` so those claims come only from the cryptographically verified ID token.
-- [ ] Replace `element.content` on `JsonPrimitive` in `getUserInfoClaims` with `element.contentOrNull` (or an explicit `element !is JsonNull` check) so JSON `null` values are omitted instead of becoming `"null"`.
-- [ ] Skip `null` claim values in `parseAndValidateIdToken` instead of converting them to empty strings (`""`).
+- [x] Filter out JWT and OIDC protocol and authentication-context claims (`iss`, `aud`, `azp`, `exp`, `iat`, `nbf`, `auth_time`, `nonce`, `acr`, `amr`, `at_hash`, `c_hash`, `sid`, `jti`) in `OidcService.getUserInfoClaims` so those claims come only from the cryptographically verified ID token.
+- [x] Replace `element.content` on `JsonPrimitive` in `getUserInfoClaims` with `element.contentOrNull` (or an explicit `element !is JsonNull` check) so JSON `null` values are omitted instead of becoming `"null"`.
+- [x] Skip `null` claim values in `parseAndValidateIdToken` instead of converting them to empty strings (`""`).
 
 #### Test updates
-- [ ] Test `OidcService.getUserInfoClaims` with `{"sub":"user-123","role":null,"email":null,"auth_time":9999999999,"acr":"urn:mfa","amr":["mfa"],"iss":"https://evil.example.com"}` and confirm protocol/authentication-context claims and `null` fields are absent from the returned claims.
-- [ ] Test `parseAndValidateIdToken` with explicit `null` claim values in the ID token payload and confirm no `""` claims are emitted.
+- [x] Test `OidcService.getUserInfoClaims` with `{"sub":"user-123","role":null,"email":null,"auth_time":9999999999,"acr":"urn:mfa","amr":["mfa"],"iss":"https://evil.example.com"}` and confirm protocol/authentication-context claims and `null` fields are absent from the returned claims.
+- [x] Test `parseAndValidateIdToken` with explicit `null` claim values in the ID token payload and confirm no `""` claims are emitted.
 
 #### Done criteria
-- [ ] `UserInfo` responses cannot inject or override `auth_time`, `acr`, `amr`, or JWT protocol claims, and `null` claim values are omitted cleanly.
+- [x] `UserInfo` responses cannot inject or override `auth_time`, `acr`, `amr`, or JWT protocol claims, and `null` claim values are omitted cleanly.
 
 ### Workstream 6: Canonical HTTP Method Enforcement on Proxy Routes (Medium)
 
@@ -372,7 +372,7 @@ Dependencies:
 - [x] `HIGH-2` -> Workstream 2 -> concurrent SPA refresh availability, multi-instance claim safety, and post-refresh `sessions.set` evidence.
 - [x] `HIGH-3` -> Workstream 3 -> validated `parentSessionId` registration, `returnUrl` length bounds, coordinator rollback, and proxy IP trust evidence.
 - [x] `HIGH-4` -> Workstream 4 -> re-authentication prior-session revocation, concurrent refresh-commit logout completion, and pre-write tombstone evidence.
-- [ ] `HIGH-5` -> Workstream 5 -> `UserInfo` authentication-context claim denylist and `JsonNull` / null-claim omission evidence.
+- [x] `HIGH-5` -> Workstream 5 -> `UserInfo` authentication-context claim denylist and `JsonNull` / null-claim omission evidence.
 - [ ] `MEDIUM-1` -> Workstream 6 -> canonical uppercase HTTP method enforcement and read-only body rejection evidence.
 - [ ] `MEDIUM-2` -> Workstream 7 -> `/bff/user` Fetch-Metadata guards, `nosniff` header, and non-blank `csrfToken` evidence.
 - [ ] `MEDIUM-3` -> Workstream 8 -> standalone startup cookie validation, `kbffOidc` CSRF synchronization, and multi-cookie `SessionId` isolation evidence.

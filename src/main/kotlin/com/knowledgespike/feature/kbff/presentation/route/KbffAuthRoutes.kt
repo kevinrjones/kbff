@@ -7,6 +7,7 @@ import com.knowledgespike.feature.kbff.domain.repository.KbffClaimedSessionSnaps
 import com.knowledgespike.feature.kbff.domain.repository.KbffRefreshSessionStorage
 import com.knowledgespike.feature.kbff.domain.repository.KbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.service.OidcService
+import com.knowledgespike.feature.kbff.domain.service.mergeSignedAndUserInfoClaims
 import com.knowledgespike.feature.kbff.domain.util.constantTimeEquals
 import com.knowledgespike.feature.kbff.presentation.auth.verifyCsrfToken
 import com.knowledgespike.feature.kbff.presentation.auth.installKbffCsrfProtection
@@ -786,9 +787,8 @@ fun Route.kbffAuthRoutes(
             }
 
             val exposedClaimTypes = config.security.exposedClaims.toSet()
-            val mergedClaims = (session.claims + session.userInfoClaims)
-                .filter { it.type in exposedClaimTypes && !it.type.startsWith("bff:", ignoreCase = true) }
-                .distinctBy { it.type to it.value }
+            val mergedClaims = mergeSignedAndUserInfoClaims(session.claims, session.userInfoClaims)
+                .filter { it.type in exposedClaimTypes }
             val logoutUrlClaim = KbffClaim("bff:logout_url", logoutPath)
             val claimsArray = buildJsonObject {
                 put("claims", buildJsonArray {

@@ -1583,4 +1583,44 @@ class OidcServiceTest {
         val dnsResult = dnsFailureService.refreshTokensWithoutSessionValidation("old-refresh")
         assertTrue(dnsResult is Either.Left && dnsResult.value is com.knowledgespike.feature.kbff.domain.model.NetworkError)
     }
+
+    @Test
+    fun `getUserInfoClaims strips authentication-context protocol claims and omits JsonNull scalars and null array items`(): Unit = runBlocking {
+        val userInfoJson = """
+            {
+              "sub": "user-123",
+              "acr": "mfa",
+              "amr": ["hwk"],
+              "auth_time": 1700000000,
+              "azp": "spoofed-client",
+              "iss": "https://spoofed.example.com",
+              "aud": "spoofed-aud",
+              "nonce": "spoofed-nonce",
+              "at_hash": "spoofed-at-hash",
+              "c_hash": "spoofed-c-hash",
+              "sid": "spoofed-sid",
+              "iat": 1700000001,
+              "exp": 1700003600,
+              "nbf": 1700000000,
+              "jti": "spoofed-jti",
+              "bff:logout_url": "/evil",
+              "email": null,
+              "roles": ["user", null]
+            }
+        """.trimIndent()
+        val service = createService(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/.well-known/openid-configuration" -> respond(metadataResponse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                "/connect/userinfo" -> respond(userInfoJson, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                else -> respondError(HttpStatusCode.NotFound)
+            }
+        })
+
+        val result = service.getUserInfoClaims("access-token", expectedSubject = "user-123")
+        assertTrue(result is Either.Right)
+        assertEquals(
+            listOf(KbffClaim("sub", "user-123"), KbffClaim("roles", "user")),
+            result.value
+        )
+    }
 }

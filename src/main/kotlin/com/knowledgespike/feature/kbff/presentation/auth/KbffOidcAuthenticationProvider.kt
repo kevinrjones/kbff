@@ -4,6 +4,7 @@ import com.knowledgespike.feature.kbff.domain.model.KbffClaim
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
 import com.knowledgespike.feature.kbff.domain.model.SecurityConfiguration
 import com.knowledgespike.feature.kbff.domain.service.OidcService
+import com.knowledgespike.feature.kbff.domain.service.mergeSignedAndUserInfoClaims
 import com.knowledgespike.feature.kbff.presentation.route.KbffOidcServiceKey
 import com.knowledgespike.feature.kbff.presentation.route.KbffSessionResolution
 import com.knowledgespike.feature.kbff.presentation.route.clearKbffSessionIfNotClaimed
@@ -187,9 +188,7 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
             if (session.accessToken.isNullOrBlank()) {
                 null
             } else {
-                val mergedClaims = (session.claims + session.userInfoClaims)
-                    .filterNot { it.type.startsWith("bff:", ignoreCase = true) }
-                    .distinctBy { it.type to it.value }
+                val mergedClaims = mergeSignedAndUserInfoClaims(session.claims, session.userInfoClaims)
                 val displayName = mergedClaims.find { it.type == "name" }?.value
                     ?: mergedClaims.find { it.type == "preferred_username" }?.value
                     ?: mergedClaims.find { it.type == "sub" }?.value

@@ -997,6 +997,43 @@ class OidcServiceIdTokenValidationTest {
         }
     }
 
+    @Test
+    fun `ID token validation omits null custom claims and null array elements instead of coercing to empty strings`(): Unit =
+        withJwksServer { jwksUri, signingKey ->
+            val nowEpoch = Instant.now().epochSecond
+            val rawPayload = """
+                {
+                  "iss": "$issuer",
+                  "sub": "user-123",
+                  "aud": "test-client",
+                  "iat": ${nowEpoch - 10},
+                  "exp": ${nowEpoch + 3600},
+                  "nonce": "$expectedNonce",
+                  "custom_null": null,
+                  "groups": ["engineering", null]
+                }
+            """.trimIndent()
+            val jwt = SignedJWT(
+                JWSHeader.Builder(JWSAlgorithm.RS256).keyID(signingKey.keyID).build(),
+                JWTClaimsSet.parse(rawPayload)
+            ).apply { sign(RSASSASigner(signingKey)) }.serialize()
+
+            val (service, client) = createService(jwksUri, tokenResponse(jwt))
+            try {
+                val result = runBlocking {
+                    service.exchangeCodeForTokens("code", "verifier", loginSession())
+                }
+                assertTrue(result is Either.Right)
+                val claims = result.value.claims
+                assertTrue(claims.none { it.type == "custom_null" })
+                assertEquals(listOf(KbffClaim("groups", "engineering")), claims.filter { it.type == "groups" })
+                assertTrue(claims.none { it.value.isEmpty() && (it.type == "custom_null" || it.type == "groups") })
+            } finally {
+                service.close()
+                client.close()
+            }
+        }
+
     private fun createService(
         jwksUri: String,
         tokenBody: String,

@@ -544,12 +544,22 @@ class OidcService(
             }
 
             json.entries.flatMap { (key, element) ->
-                when (element) {
-                    is JsonArray -> element.mapNotNull { item ->
-                        (item as? JsonPrimitive)?.contentOrNull?.let { KbffClaim(key, it) }
+                if (isUserInfoProtocolClaim(key)) {
+                    emptyList()
+                } else {
+                    when (element) {
+                        is JsonArray -> element.mapNotNull { item ->
+                            (item as? JsonPrimitive)?.takeUnless { it is JsonNull }?.contentOrNull?.let {
+                                KbffClaim(key, it)
+                            }
+                        }
+                        is JsonPrimitive -> if (element is JsonNull) {
+                            emptyList()
+                        } else {
+                            element.contentOrNull?.let { listOf(KbffClaim(key, it)) }.orEmpty()
+                        }
+                        else -> emptyList()
                     }
-                    is JsonPrimitive -> listOf(KbffClaim(key, element.content))
-                    else -> emptyList()
                 }
             }.right()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -602,8 +612,9 @@ class OidcService(
             }
             claims.toJSONObject().entries.flatMap { (key, value) ->
                 when (value) {
-                    is Iterable<*> -> value.map { KbffClaim(key, it?.toString() ?: "") }
-                    else -> listOf(KbffClaim(key, value?.toString() ?: ""))
+                    null -> emptyList()
+                    is Iterable<*> -> value.mapNotNull { item -> item?.toString()?.let { KbffClaim(key, it) } }
+                    else -> listOf(KbffClaim(key, value.toString()))
                 }
             }.right()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -1077,8 +1088,10 @@ class OidcService(
     }
 
     private fun disconnectJwksConnection(connection: HttpURLConnection) {
-        runCatching {
+        try {
             jwksDisconnectExecutor.execute { connection.disconnect() }
+        } catch (_: Exception) {
+            // Best-effort async disconnect on timeout/interruption
         }
     }
 
@@ -1162,4 +1175,37 @@ class OidcService(
         CLIENT_SECRET_BASIC
     }
 
+}
+
+private val USERINFO_PROTOCOL_CLAIM_DENYLIST = setOf(
+    "iss",
+    "aud",
+    "azp",
+    "nonce",
+    "auth_time",
+    "acr",
+    "amr",
+    "at_hash",
+    "c_hash",
+    "sid",
+    "iat",
+    "exp",
+    "nbf",
+    "jti"
+)
+
+internal fun isUserInfoProtocolClaim(claimType: String): Boolean =
+    claimType.lowercase(Locale.ROOT) in USERINFO_PROTOCOL_CLAIM_DENYLIST ||
+        claimType.startsWith("bff:", ignoreCase = true)
+
+internal fun mergeSignedAndUserInfoClaims(
+    signedClaims: List<KbffClaim>,
+    userInfoClaims: List<KbffClaim>
+): List<KbffClaim> {
+    val filteredSigned = signedClaims.filterNot { it.type.startsWith("bff:", ignoreCase = true) }
+    val hasSignedSub = filteredSigned.any { it.type.equals("sub", ignoreCase = true) }
+    val filteredUserInfo = userInfoClaims.filterNot { claim ->
+        isUserInfoProtocolClaim(claim.type) || (hasSignedSub && claim.type.equals("sub", ignoreCase = true))
+    }
+    return (filteredSigned + filteredUserInfo).distinctBy { it.type to it.value }
 }

@@ -587,4 +587,57 @@ class KbffOidcAuthenticationProviderTest {
         assertEquals(HttpStatusCode.Found, challengeResponse.status)
         assertTrue(standaloneStorage.readSession(transportId).isRight(), "Standalone kbffOidc must not revoke refreshable session")
     }
+
+    @Test
+    fun `kbffOidc strips protocol claims from userInfoClaims and gives signed ID token claims precedence`() = testApplication {
+        val now = System.currentTimeMillis()
+        val session = KbffSession(
+            sessionId = "sid-precedence",
+            accessToken = "access-token",
+            csrfToken = "csrf-1",
+            expiresAt = now + 60_000,
+            createdAt = now,
+            lastAccessedAt = now,
+            claims = listOf(
+                KbffClaim("sub", "user-123"),
+                KbffClaim("acr", "bronze"),
+                KbffClaim("name", "Signed Alice")
+            ),
+            userInfoClaims = listOf(
+                KbffClaim("sub", "spoofed-sub"),
+                KbffClaim("acr", "mfa"),
+                KbffClaim("amr", "hwk"),
+                KbffClaim("auth_time", "9999999999"),
+                KbffClaim("azp", "spoofed-azp"),
+                KbffClaim("bff:logout_url", "/evil"),
+                KbffClaim("name", "UserInfo Bob"),
+                KbffClaim("roles", "user")
+            )
+        )
+        val storage = InMemoryKbffSessionStorage()
+        application {
+            install(Authentication) { kbffOidc("kbff") }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            routing {
+                get("/seed") {
+                    call.sessions.set(session)
+                    call.respond("ok")
+                }
+                authenticate("kbff") {
+                    get("/claims") {
+                        val principal = call.principal<KbffUserPrincipal>()!!
+                        call.respond("${principal.name}::" + principal.claims.joinToString("|") { "${it.type}=${it.value}" })
+                    }
+                }
+            }
+        }
+
+        val cookie = client.get("/seed").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val response = client.get("/claims") { header(HttpHeaders.Cookie, cookie) }
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals(
+            "Signed Alice::sub=user-123|acr=bronze|name=Signed Alice|name=UserInfo Bob|roles=user",
+            response.bodyAsText()
+        )
+    }
 }
