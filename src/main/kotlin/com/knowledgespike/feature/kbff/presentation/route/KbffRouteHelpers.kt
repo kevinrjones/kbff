@@ -233,6 +233,13 @@ internal fun validateKbffSessionConfiguration(
     if (sameSite == null || (!sameSite.equals("Lax", ignoreCase = true) && !sameSite.equals("Strict", ignoreCase = true))) {
         throw IllegalStateException("Production KbffSession cookie must set SameSite=Lax or SameSite=Strict")
     }
+    val maxAllowedCookieAgeSeconds = KbffSession.ABSOLUTE_TIMEOUT_MILLIS / 1_000L
+    val configuredMaxAge = cookie.maxAgeInSeconds
+    if (configuredMaxAge != null && (configuredMaxAge < 0L || configuredMaxAge > maxAllowedCookieAgeSeconds)) {
+        throw IllegalStateException(
+            "Production KbffSession cookie maxAgeInSeconds must be null/0 (session-scoped) or <= $maxAllowedCookieAgeSeconds seconds"
+        )
+    }
 }
 
 internal fun Application.installKbffRefreshSessionBridge() {

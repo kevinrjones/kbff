@@ -18,7 +18,7 @@ Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src
 
 - [x] Milestone 1 (High): Workstreams 1–5 complete and verified.
 - [x] Milestone 2 (Medium): Workstreams 6–11 complete and closed.
-- [ ] Milestone 3 (Low / Hardening): Workstreams 12–16 complete and closed.
+- [x] Milestone 3 (Low / Hardening): Workstreams 12–16 complete and closed.
 - [ ] Milestone 4 (Release Gate): all findings closed and ready for release.
 
 Dependencies:
@@ -338,24 +338,24 @@ Dependencies:
 ### Workstream 16: Release Artifact Signing, Version Catalog Hygiene, Cookie `Max-Age`, and `.gitignore` Secret Patterns (Low)
 
 #### Objective
-- [ ] Enforce release artifact signing on Central publications, centralize the Nimbus version in `libs.versions.toml`, bound persistent cookie `Max-Age`, and ignore local secret/OS files in `.gitignore` (`LOW-5`).
+- [x] Enforce release artifact signing on Central publications, centralize the Nimbus version in `libs.versions.toml`, bound persistent cookie `Max-Age`, and ignore local secret/OS files in `.gitignore` (`LOW-5`).
 
 #### Affected files
-- [ ] `build.gradle.kts`, `gradle/libs.versions.toml`, and `.gitignore`.
-- [ ] `presentation/route/KbffAuthRoutes.kt`, `README.md`, `docs/KBFF-USER-DOCS.md`, `BuildSecurityPolicyTest.kt`, and `SessionTest.kt`.
+- [x] `build.gradle.kts`, `gradle/libs.versions.toml`, and `.gitignore`.
+- [x] `presentation/route/KbffAuthRoutes.kt`, `README.md`, `docs/KBFF-USER-DOCS.md`, `BuildSecurityPolicyTest.kt`, and `SessionTest.kt`.
 
 #### Implementation steps
-- [ ] Fail the Gradle build when running non-local Maven Central publication tasks without `signingInMemoryKey` and `signingInMemoryKeyPassword`.
-- [ ] Move the inline `nimbus-oauth2-oidc-sdk` version (`11.39.1`) in `gradle/libs.versions.toml` into `[versions]` using `version.ref`.
-- [ ] Validate or bound `cookie.maxAgeInSeconds` in `validateKbffSessionConfiguration` (requiring session-scoped cookies or `<= ABSOLUTE_TIMEOUT_MILLIS / 1000` in production rather than Ktor's 7-day default) and document the setting.
-- [ ] Add `.DS_Store` and key/keystore patterns (`*.pem`, `*.key`, `*.p12`, `*.jks`, `*.keystore`, with `!src/test/resources/security/kbff-test-keystore.p12`) to `.gitignore`.
+- [x] Fail the Gradle build when running non-local Maven Central publication tasks without `signingInMemoryKey` and `signingInMemoryKeyPassword`.
+- [x] Move the inline `nimbus-oauth2-oidc-sdk` version (`11.39.1`) in `gradle/libs.versions.toml` into `[versions]` using `version.ref`.
+- [x] Validate or bound `cookie.maxAgeInSeconds` in `validateKbffSessionConfiguration` (requiring session-scoped cookies or `<= ABSOLUTE_TIMEOUT_MILLIS / 1000` in production rather than Ktor's 7-day default) and document the setting.
+- [x] Add `.DS_Store` and key/keystore patterns (`*.pem`, `*.key`, `*.p12`, `*.jks`, `*.keystore`, with `!src/test/resources/security/kbff-test-keystore.p12`) to `.gitignore`.
 
 #### Test updates
-- [ ] Extend `BuildSecurityPolicyTest` to verify catalog `version.ref` usage across `[libraries]`, `.gitignore` secret/keystore exclusions, and mandatory release signing enforcement.
-- [ ] Test `validateKbffSessionConfiguration` in production mode when `cookie.maxAgeInSeconds` exceeds the allowed session lifetime.
+- [x] Extend `BuildSecurityPolicyTest` to verify catalog `version.ref` usage across `[libraries]`, `.gitignore` secret/keystore exclusions, and mandatory release signing enforcement.
+- [x] Test `validateKbffSessionConfiguration` in production mode when `cookie.maxAgeInSeconds` exceeds the allowed session lifetime.
 
 #### Done criteria
-- [ ] Non-local releases fail fast without signing credentials, all catalog libraries use `[versions]`, `.gitignore` blocks secret artifacts, and production cookie `Max-Age` cannot exceed the session lifetime policy.
+- [x] Non-local releases fail fast without signing credentials, all catalog libraries use `[versions]`, `.gitignore` blocks secret artifacts, and production cookie `Max-Age` cannot exceed the session lifetime policy.
 
 ### Release Gate Checklist
 
@@ -383,4 +383,4 @@ Dependencies:
 - [x] `LOW-2` -> Workstream 13 -> embedded `//` and dot-segment rejection in `normalizeReturnUrl` evidence.
 - [x] `LOW-3` -> Workstream 14 -> atomic pre-request JWKS refresh rate-limiting on upstream errors evidence.
 - [x] `LOW-4` -> Workstream 15 -> `SecurityConfiguration` header validation, duplicate CSRF rejection, root/reserved proxy path rejection, and `clientSecret` serialization redaction evidence.
-- [ ] `LOW-5` -> Workstream 16 -> mandatory release signing, version catalog reference, `cookie.maxAgeInSeconds` bound, and `.gitignore` secret-pattern evidence.
+- [x] `LOW-5` -> Workstream 16 -> mandatory release signing, version catalog reference, `cookie.maxAgeInSeconds` bound, and `.gitignore` secret-pattern evidence.

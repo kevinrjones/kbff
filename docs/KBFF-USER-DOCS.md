@@ -141,7 +141,8 @@ fun Application.module() {
         cookie<KbffSession>("BFF_SESSION", sessionStorage) {
             cookie.path = "/"
             cookie.httpOnly = true
-            cookie.secure = false // Local HTTP only. Use true for every deployed environment.
+            cookie.secure = false // Local HTTP only. Use true and "__Host-BFF_SESSION" in production.
+            cookie.maxAgeInSeconds = 0 // Session-scoped cookie (production requires 0 or <= 28800s).
             cookie.extensions["SameSite"] = "Lax"
         }
     }
@@ -180,7 +181,7 @@ Use the **same `KbffSessionStorage` instance** in the Ktor `cookie<KbffSession>`
 
 For production, implement `KbffSessionStorage` with a durable, shared store. It must support `read`, `write`, and `invalidate`. It must also implement `consume` as an atomic read-and-delete operation across all application instances. KBFF stores state, nonce, PKCE verifier, and the return path in a separate one-time login transaction. The default `consume` implementation fails closed, so callback processing will fail if the production store does not provide atomic consumption.
 
-Use HTTPS in production. The session cookie should be `HttpOnly`, `Secure`, and `SameSite=Lax`. Do not set a cookie `Domain` unless you have a reviewed need to share it across subdomains. Keep the store available to every instance that can receive the callback or later browser requests.
+Use HTTPS in production. In production mode (`isProduction = true`), KBFF validates at startup that the `KbffSession` cookie uses the `__Host-` prefix, `HttpOnly`, `Secure`, `path = "/"`, no `Domain` attribute, `SameSite=Lax` or `SameSite=Strict`, and `cookie.maxAgeInSeconds = 0` (session-scoped) or at most `28800` seconds (8 hours, rather than Ktor's 7-day default). Keep the store available to every instance that can receive the callback or later browser requests.
 
 ### Local HTTP development
 

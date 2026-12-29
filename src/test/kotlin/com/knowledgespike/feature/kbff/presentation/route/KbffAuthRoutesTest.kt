@@ -1090,6 +1090,7 @@ class KbffAuthRoutesTest {
                         cookie.httpOnly = true
                         cookie.secure = true
                         cookie.path = "/"
+                        cookie.maxAgeInSeconds = 0
                         cookie.extensions["SameSite"] = "Lax"
                     }
                 }
@@ -1463,6 +1464,7 @@ class KbffAuthRoutesTest {
                     cookie.path = "/"
                     cookie.httpOnly = true
                     cookie.secure = true
+                    cookie.maxAgeInSeconds = 0
                     cookie.extensions["SameSite"] = "Lax"
                 }
             }

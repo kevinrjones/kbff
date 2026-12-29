@@ -132,6 +132,15 @@ gradle-app.setting
 !**/.env.example
 /SonatypeUserToken.xml
 /local.properties
+.DS_Store
+
+# Local private keys, certificates, and keystores
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+!src/test/resources/security/kbff-test-keystore.p12
 
 
 docs/PUBLISH.md

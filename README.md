@@ -96,6 +96,7 @@ fun Application.module() {
             cookie.path = "/"
             cookie.httpOnly = true
             cookie.secure = kbffConfig.isProduction
+            cookie.maxAgeInSeconds = 0 // Session-scoped cookie (production requires 0 or <= 28800s)
             cookie.extensions["SameSite"] = "Lax"
         }
     }

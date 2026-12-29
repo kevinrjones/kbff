@@ -65,4 +65,33 @@ class BuildSecurityPolicyTest {
         assertFalse(build.contains("implementation(libs.logback)"))
         assertFalse(build.contains("implementation(libs.koin.ktor)"))
     }
+
+    @Test
+    fun `version catalog libraries use version ref gitignore excludes secrets and non-local publishing requires signing`() {
+        val catalogLines = Files.readAllLines(Path.of("gradle/libs.versions.toml"))
+        var inLibraries = false
+        val libraryEntries = mutableListOf<String>()
+        for (rawLine in catalogLines) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            if (line.startsWith("[")) {
+                inLibraries = line == "[libraries]"
+                continue
+            }
+            if (inLibraries) libraryEntries += line
+        }
+        assertTrue(libraryEntries.isNotEmpty())
+        libraryEntries.forEach { entry ->
+            assertTrue(entry.contains("version.ref ="), "Library entry must use version.ref: $entry")
+        }
+
+        val gitignore = Files.readString(Path.of(".gitignore"))
+        listOf(".DS_Store", "*.pem", "*.key", "*.p12", "*.jks", "*.keystore", "!src/test/resources/security/kbff-test-keystore.p12")
+            .forEach { pattern ->
+                assertTrue(gitignore.contains(pattern), "Expected .gitignore to contain '$pattern'")
+            }
+
+        val build = Files.readString(Path.of("build.gradle.kts"))
+        assertTrue(build.contains("Non-local publication requires non-blank 'signingInMemoryKey' and 'signingInMemoryKeyPassword'"))
+    }
 }

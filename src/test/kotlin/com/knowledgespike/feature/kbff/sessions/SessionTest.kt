@@ -153,4 +153,56 @@ class SessionTest {
         assertTrue(otherStorage.readSession(kbffTransportId).isLeft())
         assertTrue(kbffStorage.readSession(otherTransportId).isLeft())
     }
+
+    @Test
+    fun `production cookie validation rejects maxAgeInSeconds exceeding absolute session timeout and accepts bounded or session-scoped cookies`() {
+        val prodConfig = KbffConfiguration().apply {
+            environment(isProduction = true)
+            oidc {
+                authority = "https://auth.example.com"
+                clientId = "client"
+                clientSecret = "secret"
+                redirectUri = "https://app.example.com/signin-oidc"
+            }
+        }
+        val storage = InMemoryKbffSessionStorage()
+
+        // Default 7-day maxAgeInSeconds (604800s > 28800s) is rejected in production
+        assertFailsWith<IllegalStateException> {
+            testApplication {
+                application {
+                    install(Sessions) {
+                        cookie<KbffSession>("__Host-KBFF_SESSION", storage) {
+                            cookie.path = "/"
+                            cookie.httpOnly = true
+                            cookie.secure = true
+                            cookie.extensions["SameSite"] = "Lax"
+                        }
+                    }
+                    routing { kbffAuthRoutes(mockk<OidcService>(relaxed = true), prodConfig, sessionStorage = storage) }
+                }
+                startApplication()
+            }
+        }
+
+        // Session-scoped (maxAgeInSeconds = null or 0) and 8-hour bounded (28800s) cookies succeed
+        listOf<Long?>(null, 0L, KbffSession.ABSOLUTE_TIMEOUT_MILLIS / 1_000L).forEach { validMaxAge ->
+            val okStorage = InMemoryKbffSessionStorage()
+            testApplication {
+                application {
+                    install(Sessions) {
+                        cookie<KbffSession>("__Host-KBFF_SESSION", okStorage) {
+                            cookie.path = "/"
+                            cookie.httpOnly = true
+                            cookie.secure = true
+                            cookie.maxAgeInSeconds = validMaxAge
+                            cookie.extensions["SameSite"] = "Lax"
+                        }
+                    }
+                    routing { kbffAuthRoutes(mockk<OidcService>(relaxed = true), prodConfig, sessionStorage = okStorage) }
+                }
+                startApplication()
+            }
+        }
+    }
 }

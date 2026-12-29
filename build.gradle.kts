@@ -87,13 +87,28 @@ kotlin {
     }
 }
 
+val hasSigningCredentials =
+    providers.gradleProperty("signingInMemoryKey").map { it.isNotBlank() }.getOrElse(false) &&
+        providers.gradleProperty("signingInMemoryKeyPassword").map { it.isNotBlank() }.getOrElse(false)
+
+gradle.taskGraph.whenReady {
+    val nonLocalPublishTasks = allTasks.filter { task ->
+        val lower = task.name.lowercase()
+        lower.startsWith("publish") &&
+            !lower.contains("mavenlocal") &&
+            task.name != "publishLocal"
+    }
+    if (nonLocalPublishTasks.isNotEmpty() && !hasSigningCredentials) {
+        throw GradleException(
+            "Non-local publication requires non-blank 'signingInMemoryKey' and 'signingInMemoryKeyPassword' Gradle properties."
+        )
+    }
+}
+
 mavenPublishing {
     publishToMavenCentral()
 //    publishToMavenCentral(automaticRelease = true)
-    if (
-        providers.gradleProperty("signingInMemoryKey").isPresent &&
-        providers.gradleProperty("signingInMemoryKeyPassword").isPresent
-    ) {
+    if (hasSigningCredentials) {
         signAllPublications()
     }
 
