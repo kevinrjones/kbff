@@ -1988,34 +1988,22 @@ class KbffProxyRoutesTest {
     }
 
     @Test
-    fun `root proxy endpoint rewrites upstream redirect without scheme-relative double slash`() = testApplication {
-        val session = newActiveSession()
-        val httpClient = HttpClient(MockEngine {
-            respond(
-                content = "",
-                status = HttpStatusCode.Found,
-                headers = headersOf(HttpHeaders.Location, "https://downstream.com/evil.com?next=1")
-            )
-        })
-        val config = testProxyConfiguration().apply {
+    fun `root proxy endpoint is rejected at startup while sanitizeUpstreamLocation still guards scheme-relative double slash`() = testApplication {
+        // Defense-in-depth unit check on sanitizeUpstreamLocation if given a root ProxyEndpoint directly
+        val rewritten = sanitizeUpstreamLocation(
+            rawLocation = "https://downstream.com/evil.com?next=1",
+            endpoint = com.knowledgespike.feature.kbff.domain.model.ProxyEndpoint("/", "https://downstream.com"),
+            targetUrl = Url("https://downstream.com/start")
+        )
+        assertEquals("/evil.com?next=1", rewritten)
+
+        // Root proxy path '/' is rejected during configuration validation to prevent route shadowing
+        val rootConfig = testProxyConfiguration().apply {
             proxy { endpoint("/", "https://downstream.com") }
-            security { enableCsrf = false }
         }
-        application {
-            install(Sessions) {
-                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
-                    serializer = proxySessionSerializer(session)
-                }
-            }
-            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        kotlin.test.assertFailsWith<IllegalArgumentException> {
+            rootConfig.validate()
         }
-
-        val response = createClient { followRedirects = false }.get("/start") {
-            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
-        }
-
-        assertEquals(HttpStatusCode.Found, response.status)
-        assertEquals("/evil.com?next=1", response.headers[HttpHeaders.Location])
     }
 
     @Test

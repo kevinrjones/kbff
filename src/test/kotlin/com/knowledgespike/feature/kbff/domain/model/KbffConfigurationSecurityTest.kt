@@ -296,4 +296,57 @@ class KbffConfigurationSecurityTest {
         }
         assertFailsWith<IllegalArgumentException> { badCsrfHeader.validate() }
     }
+
+    @Test
+    fun `configuration rejects control chars in security headers invalid frameOptions root or reserved proxy paths and redacts clientSecret in JSON`() {
+        listOf(
+            SecurityConfiguration(csp = "default-src 'self'\r\nX-Injected: 1"),
+            SecurityConfiguration(frameOptions = "ALLOW-FROM https://evil.example.com"),
+            SecurityConfiguration(frameOptions = "DENY\n"),
+            SecurityConfiguration(contentTypeOptions = "nosniff\r\n"),
+            SecurityConfiguration(permissionsPolicy = "geolocation=()\u0000")
+        ).forEach { badSecurity ->
+            val cfg = KbffConfiguration().apply {
+                environment(isProduction = false)
+                security {
+                    csp = badSecurity.csp
+                    frameOptions = badSecurity.frameOptions
+                    contentTypeOptions = badSecurity.contentTypeOptions
+                    permissionsPolicy = badSecurity.permissionsPolicy
+                }
+            }
+            assertFailsWith<IllegalArgumentException>("Expected failure for $badSecurity") {
+                cfg.validate()
+            }
+        }
+
+        listOf("/", "/bff", "/bff/user", "/signin-oidc", "/signin-oidc/sub", "/custom-cb", "/custom-cb/nested").forEach { reservedPath ->
+            val cfg = KbffConfiguration().apply {
+                environment(isProduction = false)
+                oidc { redirectUri = "http://localhost:8080/custom-cb" }
+                proxy { endpoint(reservedPath, "https://api.example.com") }
+            }
+            assertFailsWith<IllegalArgumentException>("Expected failure for reserved proxy path '$reservedPath'") {
+                cfg.validate()
+            }
+        }
+
+        val secretSentinel = "super-secret-oidc-credential-value"
+        val configWithSecret = KbffConfiguration().apply {
+            environment(isProduction = false)
+            oidc {
+                authority = "https://auth.example.com"
+                clientId = "my-client"
+                clientSecret = secretSentinel
+            }
+        }
+        val encodedConfig = Json.encodeToString(KbffConfiguration.serializer(), configWithSecret)
+        val encodedOidc = Json.encodeToString(OidcConfiguration.serializer(), configWithSecret.oidc)
+        assertFalse(encodedConfig.contains(secretSentinel), "KbffConfiguration JSON leaked clientSecret: $encodedConfig")
+        assertFalse(encodedOidc.contains(secretSentinel), "OidcConfiguration JSON leaked clientSecret: $encodedOidc")
+
+        // Deserializing explicit config JSON still populates clientSecret
+        val decodedOidc = Json.decodeFromString<OidcConfiguration>("""{"clientId":"c","clientSecret":"$secretSentinel"}""")
+        assertEquals(secretSentinel, decodedOidc.clientSecret)
+    }
 }

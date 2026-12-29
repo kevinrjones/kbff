@@ -143,16 +143,25 @@ internal fun ApplicationCall.verifyCsrfToken(security: SecurityConfiguration, se
         return true
     }
 
-    val csrfHeader = request.headers[security.csrfHeaderName]
+    val csrfHeaders = request.headers.getAll(security.csrfHeaderName).orEmpty()
+    if (csrfHeaders.size != 1) {
+        logger.warn(
+            "CSRF verification failed: header count: {}, session token present: {}",
+            csrfHeaders.size,
+            !session?.csrfToken.isNullOrBlank()
+        )
+        return false
+    }
+    val csrfHeader = csrfHeaders.single()
     val sessionCsrf = session?.csrfToken
 
-    val matches = !csrfHeader.isNullOrBlank() &&
+    val matches = csrfHeader.isNotBlank() &&
         !sessionCsrf.isNullOrBlank() &&
         constantTimeEquals(sessionCsrf, csrfHeader)
     if (!matches) {
         logger.warn(
             "CSRF verification failed: header present: {}, session token present: {}, match: {}",
-            !csrfHeader.isNullOrBlank(),
+            csrfHeader.isNotBlank(),
             !sessionCsrf.isNullOrBlank(),
             false
         )

@@ -885,8 +885,9 @@ private fun generateSecureToken(): String {
 
 private fun ApplicationCall.isSameOriginExpiredSessionLogout(security: SecurityConfiguration): Boolean {
     val fetchSite = request.headers["Sec-Fetch-Site"]?.trim()
-    val hasCustomCsrfHeader = !request.headers[security.csrfHeaderName].isNullOrBlank()
-    return fetchSite.equals("same-origin", ignoreCase = true) && hasCustomCsrfHeader
+    val csrfHeaders = request.headers.getAll(security.csrfHeaderName).orEmpty()
+    val hasSingleCustomCsrfHeader = csrfHeaders.size == 1 && csrfHeaders.single().isNotBlank()
+    return fetchSite.equals("same-origin", ignoreCase = true) && hasSingleCustomCsrfHeader
 }
 
 private val ALLOWED_USER_FETCH_SITES = setOf("same-origin", "none")

@@ -1,9 +1,26 @@
 package com.knowledgespike.feature.kbff.domain.model
 
 import com.knowledgespike.feature.kbff.domain.util.loadCombinedTrustManager
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import org.slf4j.LoggerFactory
 import java.net.URI
+import java.util.Locale
+
+internal object RedactingSecretSerializer : KSerializer<String> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("RedactedSecret", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: String) {
+        encoder.encodeString(if (value.isEmpty()) "" else "****")
+    }
+
+    override fun deserialize(decoder: Decoder): String = decoder.decodeString()
+}
 
 private val logger = LoggerFactory.getLogger("com.knowledgespike.feature.kbff.domain.model.Configuration")
 
@@ -19,6 +36,7 @@ data class OidcConfiguration(
     val authority: String = "",
     val discoveryUrl: String = "",
     val clientId: String = "",
+    @Serializable(with = RedactingSecretSerializer::class)
     val clientSecret: String = "",
     val scopes: List<String> = listOf("openid", "profile"),
     val redirectUri: String = "",
@@ -38,6 +56,8 @@ data class OidcConfiguration(
         return "OidcConfiguration(authority='$authority', discoveryUrl='$discoveryUrl', clientId='$clientId', clientSecret='****', scopes=$scopes, redirectUri='$redirectUri', postLogoutRedirectUri='$postLogoutRedirectUri', includeIdTokenHintInLogout=$includeIdTokenHintInLogout, sslTrustAll=$sslTrustAll, sslCertificatePath=$sslCertificatePath, connectTimeoutMillis=$connectTimeoutMillis, socketTimeoutMillis=$socketTimeoutMillis, requestTimeoutMillis=$requestTimeoutMillis, allowedEndpointOrigins=$allowedEndpointOrigins, clientAuthenticationMethod=$clientAuthenticationMethod)"
     }
 }
+
+private val ALLOWED_FRAME_OPTIONS = setOf("DENY", "SAMEORIGIN")
 
 @Serializable
 data class SecurityConfiguration(
@@ -64,6 +84,24 @@ data class SecurityConfiguration(
     fun validate() {
         require(csrfHeaderName.isNotBlank() && KbffConfiguration.HTTP_TOKEN_REGEX.matches(csrfHeaderName)) {
             "security.csrfHeaderName must be a valid non-blank HTTP header name"
+        }
+        require(csp.none(Char::isISOControl)) {
+            "security.csp must not contain control characters"
+        }
+        require(frameOptions.none(Char::isISOControl)) {
+            "security.frameOptions must not contain control characters"
+        }
+        require(frameOptions.isEmpty() || frameOptions.uppercase(Locale.ROOT) in ALLOWED_FRAME_OPTIONS) {
+            "security.frameOptions must be 'DENY', 'SAMEORIGIN', or empty"
+        }
+        require(contentTypeOptions.none(Char::isISOControl)) {
+            "security.contentTypeOptions must not contain control characters"
+        }
+        require(contentTypeOptions.isEmpty() || contentTypeOptions.equals("nosniff", ignoreCase = true)) {
+            "security.contentTypeOptions must be 'nosniff' or empty"
+        }
+        require(permissionsPolicy == null || permissionsPolicy.none(Char::isISOControl)) {
+            "security.permissionsPolicy must not contain control characters"
         }
     }
 }
@@ -293,8 +331,13 @@ class KbffConfiguration {
                 "oidc.authority must be a valid URI without query or fragment"
             }
         }
+        val configuredCallbackPath = oidc.redirectUri.trim()
+            .takeIf { it.isNotEmpty() }
+            ?.let { raw -> runCatching { URI.create(raw).path }.getOrNull() }
+            ?.removeSuffix("/")
+            ?.takeIf { it.isNotEmpty() }
         proxy.endpoints.forEach { endpoint ->
-            validateProxyEndpointPath(endpoint.path)
+            validateProxyEndpointPath(endpoint.path, configuredCallbackPath)
         }
         if (!isProduction) return
 
@@ -333,8 +376,9 @@ class KbffConfiguration {
         }
     }
 
-    private fun validateProxyEndpointPath(path: String) {
+    private fun validateProxyEndpointPath(path: String, configuredCallbackPath: String? = null) {
         require(path.startsWith("/")) { "Proxy endpoint path must start with '/': $path" }
+        require(path != "/") { "Proxy endpoint path must not be root '/': $path" }
         require(!path.startsWith("//") && "//" !in path) { "Proxy endpoint path must not contain '//': $path" }
         require(path.none { it.isISOControl() || it.isWhitespace() }) { "Proxy endpoint path must not contain whitespace or control characters: $path" }
         require('\\' !in path && '%' !in path && ';' !in path && '?' !in path && '#' !in path) {
@@ -342,6 +386,19 @@ class KbffConfiguration {
         }
         require(path.split('/').none { it == "." || it == ".." }) {
             "Proxy endpoint path must not contain dot segments: $path"
+        }
+        val normalized = path.removeSuffix("/")
+        val reservedPrefixes = buildSet {
+            add("/bff")
+            add("/signin-oidc")
+            if (configuredCallbackPath != null && configuredCallbackPath.startsWith("/")) {
+                add(configuredCallbackPath)
+            }
+        }
+        reservedPrefixes.forEach { reserved ->
+            require(!normalized.equals(reserved, ignoreCase = true) && !normalized.startsWith("$reserved/", ignoreCase = true)) {
+                "Proxy endpoint path '$path' conflicts with reserved authentication prefix '$reserved'"
+            }
         }
     }
 

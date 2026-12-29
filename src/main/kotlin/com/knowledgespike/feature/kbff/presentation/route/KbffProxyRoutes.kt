@@ -1153,7 +1153,7 @@ private fun ApplicationCall.hasConflictingContentHeaders(download: Boolean): Boo
         (download && headers[HttpHeaders.ContentDisposition] != null)
 }
 
-private fun sanitizeUpstreamLocation(rawLocation: String, endpoint: ProxyEndpoint, targetUrl: Url): String? {
+internal fun sanitizeUpstreamLocation(rawLocation: String, endpoint: ProxyEndpoint, targetUrl: Url): String? {
     val locationUri = resolveSafeRedirect(rawLocation, targetUrl) ?: return null
     val endpointUri = runCatching { URI(endpoint.targetUrl) }.getOrNull() ?: return null
     if (!endpointUri.hasSameOrigin(locationUri)) {

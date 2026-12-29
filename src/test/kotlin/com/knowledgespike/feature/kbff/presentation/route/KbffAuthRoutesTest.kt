@@ -2825,6 +2825,57 @@ class KbffAuthRoutesTest {
             assertEquals("/", normalizeReturnUrl(payload, "/signin-oidc"), "Expected '/' for '$payload'")
         }
     }
+
+    @Test
+    fun `duplicate X-CSRF headers are rejected with 403 Forbidden`() = testApplication {
+        val oidcService = mockk<OidcService>(relaxed = true)
+        coEvery { oidcService.getLogoutUrl(any()) } returns "https://idp.example.com/logout".right()
+        val storage = InMemoryKbffSessionStorage()
+        val session = KbffSession(
+            sessionId = "sid-dup-csrf",
+            accessToken = "access-token",
+            csrfToken = "csrf-secret-123"
+        ).asActiveTestSession()
+
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            routing {
+                get("/seed") {
+                    call.sessions.set(session)
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(oidcService, testAuthConfiguration(), sessionStorage = storage)
+            }
+        }
+
+        val testClient = createClient { followRedirects = false }
+        val cookie = testClient.get("/seed").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+
+        val duplicateMatching = testClient.post("/bff/logout") {
+            header(HttpHeaders.Cookie, cookie)
+            headers.append("X-CSRF", "csrf-secret-123")
+            headers.append("X-CSRF", "csrf-secret-123")
+            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+        }
+        assertEquals(HttpStatusCode.Forbidden, duplicateMatching.status)
+
+        val duplicateMismatched = testClient.post("/bff/logout") {
+            header(HttpHeaders.Cookie, cookie)
+            headers.append("X-CSRF", "csrf-secret-123")
+            headers.append("X-CSRF", "attacker-token")
+            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+        }
+        assertEquals(HttpStatusCode.Forbidden, duplicateMismatched.status)
+
+        // Single valid X-CSRF header succeeds
+        val singleValid = testClient.post("/bff/logout") {
+            header(HttpHeaders.Cookie, cookie)
+            header("X-CSRF", "csrf-secret-123")
+            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+        }
+        assertEquals(HttpStatusCode.OK, singleValid.status)
+    }
 }
 
 private fun testAuthConfiguration(): KbffConfiguration = KbffConfiguration().apply {

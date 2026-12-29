@@ -27,7 +27,7 @@ Dependencies:
 - [x] Complete Workstream 8 session transport-ID isolation alongside Workstreams 1 and 9 before finalizing session and principal keying in `KbffProxyRoutes` and `KbffAuthRoutes`.
 - [x] Coordinate Workstreams 3 and 13 when updating `normalizeReturnUrl` and login transaction bounds.
 - [x] Coordinate Workstreams 5 and 11 when updating `OidcService` token, ID-token, and `UserInfo` claim validation.
-- [ ] Coordinate Workstreams 6, 12, and 15 when updating `KbffProxyRoutes` request validation, endpoint path rules, and upstream response framing.
+- [x] Coordinate Workstreams 6, 12, and 15 when updating `KbffProxyRoutes` request validation, endpoint path rules, and upstream response framing.
 
 ### Workstream 1: Refresh Coordinator Concurrency, Logout Invalidation, and Key Isolation (High)
 
@@ -316,24 +316,24 @@ Dependencies:
 ### Workstream 15: Security Header Validation, Duplicate CSRF Rejection, Root Proxy Path Guard, and Secret Serialization (Low)
 
 #### Objective
-- [ ] Harden `KbffConfiguration` validation, reject duplicate `X-CSRF` headers, prevent root/auth route shadowing in proxy paths, and stop accidental `clientSecret` JSON serialization (`LOW-4`).
+- [x] Harden `KbffConfiguration` validation, reject duplicate `X-CSRF` headers, prevent root/auth route shadowing in proxy paths, and stop accidental `clientSecret` JSON serialization (`LOW-4`).
 
 #### Affected files
-- [ ] `domain/model/KbffConfiguration.kt` and `presentation/auth/KbffSecurity.kt`.
-- [ ] `KbffConfigurationSecurityTest.kt` and `KbffAuthRoutesTest.kt`.
+- [x] `domain/model/KbffConfiguration.kt` and `presentation/auth/KbffSecurity.kt`.
+- [x] `KbffConfigurationSecurityTest.kt` and `KbffAuthRoutesTest.kt`.
 
 #### Implementation steps
-- [ ] Validate `csp`, `frameOptions`, `contentTypeOptions`, and `permissionsPolicy` against CR/LF/control characters in `KbffConfiguration.validate()`, and restrict `frameOptions` to valid values (`DENY`, `SAMEORIGIN`, or explicit empty opt-out).
-- [ ] Require `request.headers.getAll(security.csrfHeaderName)` to have at most one value in `verifyCsrfToken`, rejecting duplicate CSRF headers with `403 Forbidden`.
-- [ ] Reject `endpoint.path == "/"` and reserved auth/callback prefixes (`/bff` and `callbackPath`) in `validateProxyEndpointPath`.
-- [ ] Prevent `Json.encodeToString` from emitting `OidcConfiguration.clientSecret` in cleartext by default (for example, via a redacting serializer, `@Transient` default, or explicit secret wrapper).
+- [x] Validate `csp`, `frameOptions`, `contentTypeOptions`, and `permissionsPolicy` against CR/LF/control characters in `KbffConfiguration.validate()`, and restrict `frameOptions` to valid values (`DENY`, `SAMEORIGIN`, or explicit empty opt-out).
+- [x] Require `request.headers.getAll(security.csrfHeaderName)` to have at most one value in `verifyCsrfToken`, rejecting duplicate CSRF headers with `403 Forbidden`.
+- [x] Reject `endpoint.path == "/"` and reserved auth/callback prefixes (`/bff` and `callbackPath`) in `validateProxyEndpointPath`.
+- [x] Prevent `Json.encodeToString` from emitting `OidcConfiguration.clientSecret` in cleartext by default (for example, via a redacting serializer, `@Transient` default, or explicit secret wrapper).
 
 #### Test updates
-- [ ] Add tests in `KbffConfigurationSecurityTest` for control characters in `SecurityConfiguration`, invalid `frameOptions`, `endpoint("/", ...)`, reserved `/bff` proxy paths, and `clientSecret` JSON serialization redaction.
-- [ ] Add tests confirming requests with duplicate `X-CSRF` headers fail with `403 Forbidden`.
+- [x] Add tests in `KbffConfigurationSecurityTest` for control characters in `SecurityConfiguration`, invalid `frameOptions`, `endpoint("/", ...)`, reserved `/bff` proxy paths, and `clientSecret` JSON serialization redaction.
+- [x] Add tests confirming requests with duplicate `X-CSRF` headers fail with `403 Forbidden`.
 
 #### Done criteria
-- [ ] Malformed security headers, root/reserved proxy paths, and duplicate CSRF headers are rejected, and `clientSecret` is never emitted in cleartext by default serialization.
+- [x] Malformed security headers, root/reserved proxy paths, and duplicate CSRF headers are rejected, and `clientSecret` is never emitted in cleartext by default serialization.
 
 ### Workstream 16: Release Artifact Signing, Version Catalog Hygiene, Cookie `Max-Age`, and `.gitignore` Secret Patterns (Low)
 
@@ -382,5 +382,5 @@ Dependencies:
 - [x] `LOW-1` -> Workstream 12 -> `1xx` upstream rejection and bodyless `204`/`205`/`304` proxy framing evidence.
 - [x] `LOW-2` -> Workstream 13 -> embedded `//` and dot-segment rejection in `normalizeReturnUrl` evidence.
 - [x] `LOW-3` -> Workstream 14 -> atomic pre-request JWKS refresh rate-limiting on upstream errors evidence.
-- [ ] `LOW-4` -> Workstream 15 -> `SecurityConfiguration` header validation, duplicate CSRF rejection, root/reserved proxy path rejection, and `clientSecret` serialization redaction evidence.
+- [x] `LOW-4` -> Workstream 15 -> `SecurityConfiguration` header validation, duplicate CSRF rejection, root/reserved proxy path rejection, and `clientSecret` serialization redaction evidence.
 - [ ] `LOW-5` -> Workstream 16 -> mandatory release signing, version catalog reference, `cookie.maxAgeInSeconds` bound, and `.gitignore` secret-pattern evidence.
