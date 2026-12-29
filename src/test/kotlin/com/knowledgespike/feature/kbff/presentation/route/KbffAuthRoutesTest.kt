@@ -2682,6 +2682,82 @@ class KbffAuthRoutesTest {
         assertTrue(setCookies.any { it.startsWith("KBFF_SESSION=") && (it.contains("Max-Age=0") || it.contains("Expires=")) })
         assertTrue(delegate.readSession(transportId).isLeft())
     }
+
+    @Test
+    fun `user endpoint enforces Fetch-Metadata guards always sets nosniff and fails closed on missing csrfToken`() = testApplication {
+        val oidcService = mockk<OidcService>(relaxed = true)
+        val storage = InMemoryKbffSessionStorage()
+        val validSession = KbffSession(
+            sessionId = "sid-fetch-meta",
+            accessToken = "access-token",
+            csrfToken = "valid-csrf-token",
+            claims = listOf(KbffClaim("sub", "user-1"), KbffClaim("name", "Alice"))
+        ).asActiveTestSession()
+        val nullCsrfSession = validSession.copy(sessionId = "sid-null-csrf", csrfToken = null)
+        val blankCsrfSession = validSession.copy(sessionId = "sid-blank-csrf", csrfToken = "   ")
+
+        application {
+            install(ContentNegotiation) { json() }
+            // Deliberately do NOT install installKbffSecurityHeaders to verify auth routes set nosniff directly
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            routing {
+                get("/seed-valid") {
+                    call.sessions.set(validSession)
+                    call.respondText("ok")
+                }
+                get("/seed-null-csrf") {
+                    call.sessions.set(nullCsrfSession)
+                    call.respondText("ok")
+                }
+                get("/seed-blank-csrf") {
+                    call.sessions.set(blankCsrfSession)
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(oidcService, testAuthConfiguration(), sessionStorage = storage)
+            }
+        }
+
+        val testClient = createClient { followRedirects = false }
+        val validCookie = testClient.get("/seed-valid").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+
+        listOf(
+            "Sec-Fetch-Site" to "cross-site",
+            "Sec-Fetch-Site" to "same-site",
+            "Sec-Fetch-Dest" to "document",
+            "Sec-Fetch-Dest" to "iframe",
+            "Sec-Fetch-Dest" to "frame",
+            "Sec-Fetch-Dest" to "embed",
+            "Sec-Fetch-Dest" to "object"
+        ).forEach { (headerName, headerValue) ->
+            val rejected = testClient.get("/bff/user") {
+                header(HttpHeaders.Cookie, validCookie)
+                header(headerName, headerValue)
+            }
+            assertEquals(HttpStatusCode.Forbidden, rejected.status, "Expected 403 for $headerName: $headerValue")
+            assertEquals("nosniff", rejected.headers["X-Content-Type-Options"])
+        }
+
+        val allowed = testClient.get("/bff/user") {
+            header(HttpHeaders.Cookie, validCookie)
+            header("Sec-Fetch-Site", "same-origin")
+            header("Sec-Fetch-Mode", "cors")
+        }
+        assertEquals(HttpStatusCode.OK, allowed.status)
+        assertEquals("nosniff", allowed.headers["X-Content-Type-Options"])
+        assertTrue(allowed.bodyAsText().contains("valid-csrf-token"))
+
+        listOf("/seed-null-csrf", "/seed-blank-csrf").forEach { seedPath ->
+            val badCookie = testClient.get(seedPath).headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+            val failed = testClient.get("/bff/user") {
+                header(HttpHeaders.Cookie, badCookie)
+            }
+            assertTrue(
+                failed.status == HttpStatusCode.Unauthorized || failed.status == HttpStatusCode.Forbidden,
+                "Expected 401 or 403 for $seedPath, got ${failed.status}"
+            )
+            assertFalse(failed.bodyAsText().contains("\"csrfToken\":null"))
+        }
+    }
 }
 
 private fun testAuthConfiguration(): KbffConfiguration = KbffConfiguration().apply {
