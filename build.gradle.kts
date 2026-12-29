@@ -32,6 +32,10 @@ repositories {
     mavenCentral()
 }
 
+dependencyLocking {
+    lockAllConfigurations()
+}
+
 dependencies {
     implementation(platform(libs.netty.bom))
     implementation(platform(libs.ktor.bom))

@@ -27,7 +27,7 @@ jobs:
       uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
 
     - name: Build with Gradle
-      run: ./gradlew build
+      run: ./gradlew --dependency-verification=strict build
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -50,7 +50,7 @@ jobs:
     # Builds, verifies, signs, and publishes from the exact tagged commit (github.sha) on a clean
     # runner so Maven Central and GitHub Releases ship the same verified JAR artifacts.
     - name: Verify and Publish to Maven Central
-      run: ./gradlew check publishAllPublicationsToMavenCentralRepository --no-configuration-cache
+      run: ./gradlew --dependency-verification=strict check publishAllPublicationsToMavenCentralRepository --no-configuration-cache
       env:
         ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
         ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
