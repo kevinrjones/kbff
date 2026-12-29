@@ -230,15 +230,15 @@ class InMemoryKbffSessionStorageTest {
     }
 
     @Test
-    fun `invalidating nonexistent session ids does not block new session creation`(): Unit = runBlocking {
+    fun `revocation capacity fails closed for nonexistent identifiers`() = runBlocking {
         val now = AtomicLong(1_000)
         val storage = InMemoryKbffSessionStorage(maxSessions = 5, maxRevokedSessionIds = 5, clockMillis = now::get)
-        repeat(20) { index ->
+        repeat(5) { index ->
             storage.invalidate("nonexistent-$index")
         }
 
-        storage.write("fresh-session", "token")
-        assertEquals("token", storage.read("fresh-session"))
+        assertFailsWith<SessionCapacityExceededException> { storage.invalidate("nonexistent-over-capacity") }
+        assertFailsWith<SessionCapacityExceededException> { storage.write("fresh-session", "token") }
     }
 
     @Test
@@ -321,25 +321,43 @@ class InMemoryKbffSessionStorageTest {
     }
 
     @Test
-    fun `high-churn session revocations stay bounded without locking out new logins`() = runBlocking {
+    fun `revoked identifier stays blocked after configured tombstone retention`() = runBlocking {
         val now = AtomicLong(1_000)
         val storage = InMemoryKbffSessionStorage(
-            maxSessions = 2,
-            maxRevokedSessionIds = 4,
+            maxRevokedSessionIds = 1,
+            revocationRetentionMillis = 5,
+            clockMillis = now::get
+        )
+        storage.write("revoked-session", "current-session")
+        storage.invalidate("revoked-session")
+        now.addAndGet(6)
+
+        assertFailsWith<IllegalStateException> {
+            storage.write("revoked-session", "delayed-stale-session")
+        }
+        assertTrue(storage.readSession("revoked-session") is Either.Left<*>)
+    }
+
+    @Test
+    fun `revocation capacity fails closed instead of evicting old tombstones`() = runBlocking {
+        val now = AtomicLong(1_000)
+        val storage = InMemoryKbffSessionStorage(
+            maxSessions = 3,
+            maxRevokedSessionIds = 2,
             revocationRetentionMillis = 300_000,
             clockMillis = now::get
         )
-        repeat(10) { index ->
+        storage.write("pending-logout", "active")
+        repeat(2) { index ->
             val id = "session-$index"
             storage.write(id, "value-$index")
             storage.invalidate(id)
         }
 
-        // Most recently revoked session is still blocked from recreation
-        assertFailsWith<IllegalStateException> { storage.write("session-9", "stale") }
-        // New logins continue to succeed without a global lockout
-        storage.write("new-session", "session-value")
-        assertEquals("session-value", storage.read("new-session"))
+        assertFailsWith<SessionCapacityExceededException> { storage.write("new-session", "session-value") }
+        assertFailsWith<SessionCapacityExceededException> { storage.invalidate("pending-logout") }
+        assertEquals("active", storage.read("pending-logout"))
+        assertFailsWith<IllegalStateException> { storage.write("session-0", "stale") }
     }
 
     @Test
