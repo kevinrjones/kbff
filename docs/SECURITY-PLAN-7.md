@@ -264,20 +264,20 @@ Dependencies:
 ### Workstream 12: Upstream `1xx`, `204`, `205`, and `304` Proxy Framing and Header Handling (Low)
 
 #### Objective
-- [ ] Preserve valid HTTP framing on bodyless upstream statuses (`204`, `205`, `304`) and reject unexpected `1xx` upstream responses (`LOW-1`).
+- [x] Preserve valid HTTP framing on bodyless upstream statuses (`204`, `205`, `304`) and reject unexpected `1xx` upstream responses (`LOW-1`).
 
 #### Affected files
-- [ ] `presentation/route/KbffProxyRoutes.kt`, `KbffProxyRoutesTest.kt`, and `KbffProxySecurityIntegrationTest.kt`.
+- [x] `presentation/route/KbffProxyRoutes.kt`, `KbffProxyRoutesTest.kt`, and `KbffProxySecurityIntegrationTest.kt`.
 
 #### Implementation steps
-- [ ] Reject `100..199` upstream status codes (such as `101 Switching Protocols`) with `502 Bad Gateway`.
-- [ ] Handle `204 No Content`, `205 Reset Content`, `304 Not Modified`, and `HEAD` responses without injecting `Content-Type: application/octet-stream` or `Content-Disposition: attachment` and without streaming a body.
+- [x] Reject `100..199` upstream status codes (such as `101 Switching Protocols`) with `502 Bad Gateway`.
+- [x] Handle `204 No Content`, `205 Reset Content`, `304 Not Modified`, and `HEAD` responses without injecting `Content-Type: application/octet-stream` or `Content-Disposition: attachment` and without streaming a body.
 
 #### Test updates
-- [ ] Test upstream `204 No Content` (on `DELETE`), `205 Reset Content`, `304 Not Modified` (with `ETag`), and `101 Switching Protocols` through a real Netty engine in `KbffProxySecurityIntegrationTest`.
+- [x] Test upstream `204 No Content` (on `DELETE`), `205 Reset Content`, `304 Not Modified` (with `ETag`), and `101 Switching Protocols` through a real Netty engine in `KbffProxySecurityIntegrationTest`.
 
 #### Done criteria
-- [ ] Bodyless upstream responses return clean headers without framing failures or synthetic download headers, and `1xx` upstream responses fail closed with `502`.
+- [x] Bodyless upstream responses return clean headers without framing failures or synthetic download headers, and `1xx` upstream responses fail closed with `502`.
 
 ### Workstream 13: Embedded Slash and Dot-Segment Rejection in `normalizeReturnUrl` (Low)
 
@@ -379,7 +379,7 @@ Dependencies:
 - [x] `MEDIUM-4` -> Workstream 9 -> per-principal (`sub`) proxy concurrency quota enforcement under slow-read streaming evidence.
 - [x] `MEDIUM-5` -> Workstream 10 -> `X509ExtendedTrustManager` hostname/SAN verification, `sslTrustAll` removal/deprecation, and TLS client separation evidence.
 - [x] `MEDIUM-6` -> Workstream 11 -> `Bearer` `token_type` validation, duplicate callback parameter rejection, empty `error=` handling, and non-blank `sub` evidence.
-- [ ] `LOW-1` -> Workstream 12 -> `1xx` upstream rejection and bodyless `204`/`205`/`304` proxy framing evidence.
+- [x] `LOW-1` -> Workstream 12 -> `1xx` upstream rejection and bodyless `204`/`205`/`304` proxy framing evidence.
 - [ ] `LOW-2` -> Workstream 13 -> embedded `//` and dot-segment rejection in `normalizeReturnUrl` evidence.
 - [ ] `LOW-3` -> Workstream 14 -> atomic pre-request JWKS refresh rate-limiting on upstream errors evidence.
 - [ ] `LOW-4` -> Workstream 15 -> `SecurityConfiguration` header validation, duplicate CSRF rejection, root/reserved proxy path rejection, and `clientSecret` serialization redaction evidence.

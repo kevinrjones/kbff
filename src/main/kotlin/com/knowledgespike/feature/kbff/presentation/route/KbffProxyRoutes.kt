@@ -979,26 +979,57 @@ private suspend fun executeProxyRequest(
             )
         }
     }.execute { proxiedResponse ->
-        if (canonicalMethod.value !in SAFE_PROXY_METHODS && proxiedResponse.status.value in 300..399) {
+        val statusValue = proxiedResponse.status.value
+        if (statusValue in 100..199) {
+            proxiedResponse.bodyAsChannel().cancel()
+            call.respond(HttpStatusCode.BadGateway, "Informational upstream responses are not supported")
+            return@execute
+        }
+        if (canonicalMethod.value !in SAFE_PROXY_METHODS && statusValue in 300..399) {
+            proxiedResponse.bodyAsChannel().cancel()
             call.respond(HttpStatusCode.BadGateway, "Upstream redirects are not allowed for unsafe requests")
             return@execute
         }
+        val isBodylessStatus = statusValue == 204 || statusValue == 205 || statusValue == 304
+        val isBodylessResponse = isBodylessStatus || canonicalMethod == HttpMethod.Head
         val contentLength = proxiedResponse.headers[HttpHeaders.ContentLength]?.toLongOrNull()
-        if (contentLength != null && contentLength > maxResponseBytes) {
+        if (!isBodylessResponse && contentLength != null && contentLength > maxResponseBytes) {
+            proxiedResponse.bodyAsChannel().cancel()
             call.respond(HttpStatusCode.BadGateway, "Upstream response exceeds the configured size limit")
             return@execute
         }
 
-        val download = !proxiedResponse.hasSafeContentType()
+        val hasSafeType = proxiedResponse.hasSafeContentType()
+        val download = !isBodylessResponse && !hasSafeType
         if (call.hasConflictingContentHeaders(download)) {
+            proxiedResponse.bodyAsChannel().cancel()
             call.respond(HttpStatusCode.BadGateway, "Conflicting response security headers")
             return@execute
         }
 
-        forwardResponseHeaders(proxiedResponse, call, endpoint, canonicalMethod, targetUrl, download)
-        call.respondBytesWriter(status = proxiedResponse.status) {
+        val stripEntityHeaders = isBodylessStatus || (canonicalMethod == HttpMethod.Head && !hasSafeType)
+        forwardResponseHeaders(
+            proxiedResponse = proxiedResponse,
+            call = call,
+            endpoint = endpoint,
+            canonicalMethod = canonicalMethod,
+            targetUrl = targetUrl,
+            download = download,
+            stripContentHeaders = download || stripEntityHeaders
+        )
+        if (isBodylessResponse) {
+            proxiedResponse.bodyAsChannel().cancel()
             onResponseStarted()
-            copyResponseBody(proxiedResponse.bodyAsChannel(), this, maxResponseBytes)
+            call.respond(
+                object : OutgoingContent.NoContent() {
+                    override val status: HttpStatusCode = proxiedResponse.status
+                }
+            )
+        } else {
+            call.respondBytesWriter(status = proxiedResponse.status) {
+                onResponseStarted()
+                copyResponseBody(proxiedResponse.bodyAsChannel(), this, maxResponseBytes)
+            }
         }
     }
 }
@@ -1063,7 +1094,8 @@ private fun forwardResponseHeaders(
     endpoint: ProxyEndpoint,
     canonicalMethod: HttpMethod,
     targetUrl: Url,
-    download: Boolean
+    download: Boolean,
+    stripContentHeaders: Boolean = download
 ) {
     val connectionHeaders = proxiedResponse.headers.getAll(HttpHeaders.Connection)
         .orEmpty()
@@ -1076,7 +1108,7 @@ private fun forwardResponseHeaders(
         if (
             lowerKey in FORWARDED_RESPONSE_HEADERS &&
             lowerKey !in connectionHeaders &&
-            !(download && lowerKey in setOf(HttpHeaders.ContentDisposition.lowercase(), HttpHeaders.ContentType.lowercase()))
+            !(stripContentHeaders && lowerKey in setOf(HttpHeaders.ContentDisposition.lowercase(), HttpHeaders.ContentType.lowercase()))
         ) {
             if (lowerKey == HttpHeaders.Location.lowercase()) {
                 if (values.size == 1 && canonicalMethod.value in SAFE_PROXY_METHODS) {

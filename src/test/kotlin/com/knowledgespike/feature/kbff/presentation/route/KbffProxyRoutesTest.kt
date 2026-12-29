@@ -3127,6 +3127,59 @@ class KbffProxyRoutesTest {
         assertEquals(HttpStatusCode.OK, recoveryResponse.status)
     }
 
+    @Test
+    fun `proxy rejects 1xx upstream responses with 502 and preserves clean headers on 204 205 304 and HEAD`() = testApplication {
+        val httpClient = HttpClient(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/api/upgrade" -> respond("", status = HttpStatusCode.SwitchingProtocols)
+                "/api/item" -> respond("", status = HttpStatusCode.NoContent)
+                "/api/reset" -> respond("", status = HttpStatusCode.ResetContent)
+                "/api/cached" -> respond("", status = HttpStatusCode.NotModified, headers = headersOf(HttpHeaders.ETag, "\"v1\""))
+                "/api/head-check" -> respond("", status = HttpStatusCode.OK, headers = headersOf(HttpHeaders.ETag, "\"h1\""))
+                else -> respond("ok")
+            }
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api") }
+            security { enableCsrf = false }
+        }
+        val session = KbffSession(sessionId = "sid-framing", accessToken = "token").asActiveTestSession()
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk<OidcService>()) }
+        }
+
+        val upgradeRes = client.get("/api/upgrade") { header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session") }
+        assertEquals(HttpStatusCode.BadGateway, upgradeRes.status)
+
+        val deleteRes = client.delete("/api/item") { header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session") }
+        assertEquals(HttpStatusCode.NoContent, deleteRes.status)
+        assertEquals(null, deleteRes.headers[HttpHeaders.ContentType])
+        assertEquals(null, deleteRes.headers[HttpHeaders.ContentDisposition])
+        assertEquals("", deleteRes.bodyAsText())
+
+        val resetRes = client.post("/api/reset") { header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session") }
+        assertEquals(HttpStatusCode.ResetContent, resetRes.status)
+        assertEquals(null, resetRes.headers[HttpHeaders.ContentType])
+        assertEquals(null, resetRes.headers[HttpHeaders.ContentDisposition])
+
+        val notModifiedRes = client.get("/api/cached") { header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session") }
+        assertEquals(HttpStatusCode.NotModified, notModifiedRes.status)
+        assertEquals("\"v1\"", notModifiedRes.headers[HttpHeaders.ETag])
+        assertEquals(null, notModifiedRes.headers[HttpHeaders.ContentType])
+        assertEquals(null, notModifiedRes.headers[HttpHeaders.ContentDisposition])
+
+        val headRes = client.head("/api/head-check") { header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session") }
+        assertEquals(HttpStatusCode.OK, headRes.status)
+        assertEquals("\"h1\"", headRes.headers[HttpHeaders.ETag])
+        assertEquals(null, headRes.headers[HttpHeaders.ContentType])
+        assertEquals(null, headRes.headers[HttpHeaders.ContentDisposition])
+    }
+
 
 }
 

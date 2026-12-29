@@ -956,6 +956,105 @@ class KbffProxySecurityIntegrationTest {
         }
     }
 
+    @Test
+    fun `netty proxy handles upstream 204 DELETE 205 304 ETag and rejects 101 Switching Protocols cleanly`() = runBlocking {
+        val rawUpgradeUpstream = java.net.ServerSocket(0, 10, java.net.InetAddress.getByName("127.0.0.1"))
+        val upgradeThread = Thread {
+            while (!rawUpgradeUpstream.isClosed) {
+                val accepted = try {
+                    rawUpgradeUpstream.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                accepted.use { sock ->
+                    val reader = sock.getInputStream().bufferedReader()
+                    while (reader.readLine()?.isNotEmpty() == true) {
+                        // drain request headers
+                    }
+                    sock.getOutputStream().write(
+                        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n".toByteArray()
+                    )
+                    sock.getOutputStream().flush()
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/api/delete-item") { exchange ->
+                exchange.sendResponseHeaders(204, -1)
+                exchange.close()
+            }
+            createContext("/api/reset-view") { exchange ->
+                exchange.sendResponseHeaders(205, -1)
+                exchange.close()
+            }
+            createContext("/api/not-modified") { exchange ->
+                exchange.responseHeaders.add("ETag", "\"etag-304\"")
+                exchange.sendResponseHeaders(304, -1)
+                exchange.close()
+            }
+            start()
+        }
+        val suppliedClient = HttpClient(CIO)
+        val testClient = HttpClient(CIO) { followRedirects = false }
+        val configuration = KbffConfiguration().apply {
+            environment(isProduction = false)
+            proxy {
+                endpoint("/api", "http://127.0.0.1:${upstream.address.port}/api")
+                endpoint("/ws", "http://127.0.0.1:${rawUpgradeUpstream.localPort}/ws")
+            }
+            security { enableCsrf = false }
+        }
+        val session = authenticatedSession()
+        val bff = embeddedServer(Netty, host = "127.0.0.1", port = 0) {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", StaticSessionStorage) {
+                    serializer = sessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(configuration, suppliedClient, mockk<OidcService>()) }
+        }.start(wait = false)
+
+        try {
+            val port = bff.engine.resolvedConnectors().single().port
+
+            val deleteRes = testClient.delete("http://127.0.0.1:$port/api/delete-item") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+            }
+            assertEquals(HttpStatusCode.NoContent, deleteRes.status)
+            assertEquals(null, deleteRes.headers[HttpHeaders.ContentType])
+            assertEquals(null, deleteRes.headers[HttpHeaders.ContentDisposition])
+            assertEquals("", deleteRes.bodyAsText())
+
+            val resetRes = testClient.post("http://127.0.0.1:$port/api/reset-view") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+            }
+            assertEquals(HttpStatusCode.ResetContent, resetRes.status)
+            assertEquals(null, resetRes.headers[HttpHeaders.ContentType])
+            assertEquals(null, resetRes.headers[HttpHeaders.ContentDisposition])
+
+            val notModifiedRes = testClient.get("http://127.0.0.1:$port/api/not-modified") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+            }
+            assertEquals(HttpStatusCode.NotModified, notModifiedRes.status)
+            assertEquals("\"etag-304\"", notModifiedRes.headers[HttpHeaders.ETag])
+            assertEquals(null, notModifiedRes.headers[HttpHeaders.ContentType])
+            assertEquals(null, notModifiedRes.headers[HttpHeaders.ContentDisposition])
+
+            val upgradeRes = testClient.get("http://127.0.0.1:$port/ws/chat") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=integration-session")
+            }
+            assertEquals(HttpStatusCode.BadGateway, upgradeRes.status)
+        } finally {
+            bff.stop(0, 1000)
+            testClient.close()
+            suppliedClient.close()
+            upstream.stop(0)
+            rawUpgradeUpstream.close()
+            upgradeThread.join(1_000)
+        }
+    }
+
     private fun proxyConfiguration(targetUrl: String) = KbffConfiguration().apply {
         environment(isProduction = false)
         proxy {
