@@ -177,9 +177,11 @@ fun Application.module() {
 
 Use the **same `KbffSessionStorage` instance** in the Ktor `cookie<KbffSession>` provider and in `kbffAuthRoutes`. Do not use `cookie<KbffSession>("BFF_SESSION")` without a server-side storage argument. A value-based cookie can contain access tokens, refresh tokens, and claims. KBFF rejects value-based sessions for login and authentication.
 
-`InMemoryKbffSessionStorage` is for local development and tests. It has a limit of 2,000 entries and 32 KiB per serialized session. It expires sessions after 30 minutes idle or 8 hours absolute. It is not shared across instances and loses data on restart.
+`InMemoryKbffSessionStorage` is for local development and tests. It has a limit of 2,000 entries and 32 KiB per serialized session. It expires sessions after 30 minutes idle or 8 hours absolute. Revocation tombstones remain until process exit; when the tombstone limit is reached, new session writes and additional revocations fail closed. It is not shared across instances and loses data on restart.
 
 For production, implement `KbffSessionStorage` with a durable, shared store. It must support `read`, `write`, and `invalidate`. It must also implement `consume` as an atomic read-and-delete operation across all application instances. KBFF stores state, nonce, PKCE verifier, and the return path in a separate one-time login transaction. The default `consume` implementation fails closed, so callback processing will fail if the production store does not provide atomic consumption.
+
+Production `kbffAuthRoutes` also requires a host-supplied `loginCoordinator` whose `supportsDistributedCoordination` is `true`. Its registration, callback commit, and revocation operations must be linearizable across instances and survive restarts. KBFF does not include a distributed coordinator. Pass shared atomic `loginTransactionStorage` if callbacks can reach another instance; otherwise that callback fails closed.
 
 Use HTTPS in production. In production mode (`isProduction = true`), KBFF validates at startup that the `KbffSession` cookie uses the `__Host-` prefix, `HttpOnly`, `Secure`, `path = "/"`, no `Domain` attribute, `SameSite=Lax` or `SameSite=Strict`, and `cookie.maxAgeInSeconds = 0` (session-scoped) or at most `28800` seconds (8 hours, rather than Ktor's 7-day default). Keep the store available to every instance that can receive the callback or later browser requests.
 
@@ -202,6 +204,8 @@ oidc {
 
 Keep this setting out of deployed configuration. `oidc.sslTrustAll` is deprecated and always fails validation; use `oidc.sslCertificatePath` and `kbffConfig.createOidcTrustManager()` on a dedicated OIDC `HttpClient` when testing against a private CA, and pass a separate `HttpClient` to `kbffProxyRoutes`. Local HTTP may also be unsuitable when the identity provider does not accept a loopback callback or when the browser's cookie policy blocks the chosen setup.
 
+KBFF rejects HTTPS OIDC URLs with IP-literal hosts. The host must still configure the injected OIDC HTTP engine to verify DNS hostnames. `sslCertificatePath` does not configure the host's discovery, token, PAR, or UserInfo engine.
+
 ## 6. Configure a proxy endpoint
 
 Each endpoint maps a local path prefix to a configured upstream base URL. For example, `/api/grounds/12` can be forwarded below the configured `/v1` path. KBFF authenticates the browser session, refreshes a near-expired token when possible, and sends one `Authorization: Bearer` header to the upstream.
@@ -221,7 +225,7 @@ Proxy `GET` and `HEAD` are enabled by default. `OPTIONS` is disabled unless it i
 
 All other proxy methods require the configured CSRF header when CSRF is enabled. The proxy does not forward the browser's cookies, caller `Authorization`, CSRF header, or identity and forwarding headers. It uses an explicit request-header allowlist and adds the session bearer token itself. It does not follow upstream redirects. Configure an endpoint to the final upstream URL; do not rely on an upstream redirect to another host.
 
-The proxy preserves query values separately from the path and rejects unsafe path segments. It streams responses with configured size, time, and concurrency limits. Defaults are 25 MiB per response, 30 seconds per request, and 100 concurrent requests. You can change these values inside `proxy { ... }` with `maxResponseBytes`, `requestTimeoutMillis`, and `maxConcurrentRequests`.
+The proxy preserves query values separately from the path and rejects unsafe path segments. It requests identity encoding and rejects encoded upstream responses, so the 25 MiB size cap applies to the forwarded response bytes. Defaults are 25 MiB per response, 30 seconds per request, 100 concurrent requests globally, 10 per session, and 20 per principal. You can change these values inside `proxy { ... }` with `maxResponseBytes`, `requestTimeoutMillis`, `maxConcurrentRequests`, `maxConcurrentRequestsPerSession`, and `maxConcurrentRequestsPerPrincipal`. All concurrency limits are local to one route installation.
 
 ## 7. Browser endpoints and response shapes
 
@@ -441,10 +445,10 @@ Register `postLogoutRedirectUri` at the identity provider. The provider may show
 ### OIDC and tokens
 
 - KBFF uses state, nonce, PKCE with `S256`, and a one-time server-side login transaction.
-- An initial login requires a valid ID token. KBFF validates its signature, expiry, issuer, audience, and nonce before it creates an authenticated session.
+- An initial login requires a valid ID token. KBFF validates its signature, expiry, issuer, audience, authorized party, not-before time, and nonce before it creates an authenticated session. By default, only the configured client ID is trusted in `aud`; use `oidc.trustedIdTokenAudiences` for exact additional audiences. A multi-audience token must set `azp` to this client. A future `nbf` is allowed up to 60 seconds for clock skew.
 - The UserInfo subject must match the validated ID-token subject.
 - Tokens remain on the server. The proxy refreshes an access token when it expires within 10 seconds if a refresh token is available.
-- A refresh response may omit a replacement ID token or refresh token. KBFF keeps the existing value. A returned ID token must match the existing issuer, subject, and audience.
+- A refresh response must contain a replacement ID token. KBFF validates its signature and identity claims. A missing ID token requires reauthentication; KBFF does not reuse stale identity or authorization claims. The current refresh token is retained when the provider does not return a replacement. A returned ID token must match the existing issuer, subject, and audience.
 - A missing or expired access-token expiry is not accepted as an authenticated session. Sessions expire after 30 minutes idle or 8 hours absolute.
 - Login transactions are stored separately from authenticated sessions with a 5-minute TTL. Apply rate limiting to `/bff/login` at your reverse proxy or edge layer to reduce unauthenticated login-flood traffic. When running behind a TLS-terminating reverse proxy, install Ktor's `ForwardedHeaders` or `XForwardedHeaders` plugin only if the proxy strips untrusted forwarding headers, and configure `useLastProxy()` or `skipKnownProxies(...)` instead of trusting the leftmost `X-Forwarded-For` value. Adjust `maxLoginStartsPerWindow` on `kbffAuthRoutes` when legitimate users share a proxy or NAT address.
 
@@ -458,7 +462,7 @@ CSRF is enabled by default. The default header is `X-CSRF`; set `security { csrf
 
 ### Proxy response and request handling
 
-The proxy uses an isolated client over the supplied client's HTTP engine. It does not inherit client plugins, cookies, default headers, or redirect behavior. The application owns the supplied client and should close it on shutdown. Configure engine-level connection and TLS timeouts as well as KBFF's proxy request timeout.
+The proxy uses an isolated client over the supplied client's HTTP engine. It does not inherit client plugins, cookies, default headers, or redirect behavior. The proxy replaces caller `Accept-Encoding` with `identity` and rejects encoded upstream responses with `502`, so the response-byte cap applies to the forwarded representation. The application owns the supplied client and should close it on shutdown. Configure engine-level connection and TLS timeouts as well as KBFF's proxy request timeout.
 
 The proxy does not forward `Set-Cookie` from upstream. HTML, XHTML, and SVG responses are forced to download and receive sandbox and `nosniff` headers. Authenticated proxy responses and `/bff/user` use `Cache-Control: no-store`. An unknown-length response that exceeds the configured body limit after streaming starts can be truncated.
 
@@ -491,7 +495,9 @@ Do not include full callback URLs, query strings, cookies, CSRF values, tokens, 
 | `oidc.redirectUri` | Absolute callback URI registered at the provider. Default callback path is `/signin-oidc`. |
 | `oidc.postLogoutRedirectUri` | Absolute return URI registered at the provider. |
 | `oidc.allowedEndpointOrigins` | Exact additional provider origins. Use origins only; do not use wildcards. |
+| `oidc.trustedIdTokenAudiences` | Exact additional ID-token audiences. Multi-audience tokens must set `azp` to the configured client ID. |
 | `oidc.clientAuthenticationMethod` | Defaults to `CLIENT_SECRET_BASIC`; use `CLIENT_SECRET_POST` or `NONE` only when required. |
+| `kbffAuthRoutes(loginCoordinator = ...)` | Production requires a host-supplied coordinator with shared, linearizable registration, commit, and revocation. |
 | `security.enableCsrf` | Defaults to `true`. Keep enabled for browser sessions. |
 | `security.csrfHeaderName` | Defaults to `X-CSRF`. |
 | `security.exposedClaims` | Claim names returned by `/bff/user`; defaults to common profile and role names. |
@@ -499,5 +505,7 @@ Do not include full callback URLs, query strings, cookies, CSRF values, tokens, 
 | `proxy.maxResponseBytes` | Defaults to 25 MiB per response. |
 | `proxy.requestTimeoutMillis` | Defaults to 30,000 milliseconds. |
 | `proxy.maxConcurrentRequests` | Defaults to 100. |
+| `proxy.maxConcurrentRequestsPerSession` | Defaults to 10. |
+| `proxy.maxConcurrentRequestsPerPrincipal` | Defaults to 20; also bounds refreshes across sessions for that identity. |
 
 For release information, see the [README](../README.md), [Maven Central](https://central.sonatype.com/artifact/com.knowledgespike/kbff), and the project's [security plan](SECURITY-PLAN-2.md).
