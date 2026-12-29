@@ -41,7 +41,8 @@ internal val KbffRefreshCoordinatorKey = AttributeKey<SessionRefreshCoordinator>
 
 internal data class SessionIsolationKey(
     val transportId: String,
-    val sessionId: String
+    val sessionId: String,
+    val principalKey: String = "session:$transportId|$sessionId"
 ) {
     init {
         require(transportId.isNotBlank()) { "transportId must not be blank" }
@@ -388,7 +389,8 @@ private suspend fun ApplicationCall.resolveProxySessionIdentity(): SessionIsolat
     ) {
         return null
     }
-    return SessionIsolationKey(transportId = transportId, sessionId = candidate.sessionId)
+    val isolationKey = SessionIsolationKey(transportId = transportId, sessionId = candidate.sessionId)
+    return isolationKey.copy(principalKey = resolvePrincipalKey(candidate, isolationKey))
 }
 
 private suspend fun executeProxyWithLimits(
@@ -408,19 +410,25 @@ private suspend fun executeProxyWithLimits(
     var globalPermitAcquired = false
     var acquiredPrincipalKey: String? = null
     try {
+        val principalKey = isolationKey.principalKey
+        if (!runtime.perPrincipalLimiter.tryAcquire(principalKey)) {
+            call.respond(HttpStatusCode.TooManyRequests, "Too many concurrent requests for this user")
+            return
+        }
+        acquiredPrincipalKey = principalKey
+        if (!runtime.concurrencyLimiter.tryAcquire()) {
+            call.respond(HttpStatusCode.ServiceUnavailable, "Proxy capacity is full")
+            return
+        }
+        globalPermitAcquired = true
         withTimeout(runtime.configuration.proxy.requestTimeoutMillis) {
             val currentSession = resolveActiveProxySession(call, isolationKey, runtime) ?: return@withTimeout
-            val principalKey = resolvePrincipalKey(currentSession, isolationKey)
-            if (!runtime.perPrincipalLimiter.tryAcquire(principalKey)) {
-                call.respond(HttpStatusCode.TooManyRequests, "Too many concurrent requests for this user")
+            if (resolvePrincipalKey(currentSession, isolationKey) != principalKey) {
+                logger.warn("Proxy session identity changed while resolving session {}", isolationKey.sessionId)
+                call.clearKbffSessionIfNotClaimed()
+                call.respondUnauthorized()
                 return@withTimeout
             }
-            acquiredPrincipalKey = principalKey
-            if (!runtime.concurrencyLimiter.tryAcquire()) {
-                call.respond(HttpStatusCode.ServiceUnavailable, "Proxy capacity is full")
-                return@withTimeout
-            }
-            globalPermitAcquired = true
             executeProxyRequest(
                 proxyHttpClient = runtime.proxyHttpClient,
                 endpoint = endpoint,
@@ -952,10 +960,15 @@ private suspend fun executeProxyRequest(
         url(targetUrl)
         headers {
             call.request.headers.forEach { name, values ->
-                if (name.lowercase() in PROXY_REQUEST_HEADERS && name.lowercase() !in connectionHeaders) {
+                if (
+                    name.lowercase() in PROXY_REQUEST_HEADERS &&
+                    name.lowercase() !in connectionHeaders &&
+                    !name.equals(HttpHeaders.AcceptEncoding, ignoreCase = true)
+                ) {
                     values.forEach { value -> append(name, value) }
                 }
             }
+            append(HttpHeaders.AcceptEncoding, "identity")
             append(HttpHeaders.Authorization, "Bearer ${session.accessToken}")
         }
         if (requestBody != null) {
@@ -978,6 +991,16 @@ private suspend fun executeProxyRequest(
         if (canonicalMethod.value !in SAFE_PROXY_METHODS && statusValue in 300..399) {
             proxiedResponse.bodyAsChannel().cancel()
             call.respond(HttpStatusCode.BadGateway, "Upstream redirects are not allowed for unsafe requests")
+            return@execute
+        }
+        val contentEncodings = proxiedResponse.headers.getAll(HttpHeaders.ContentEncoding)
+            .orEmpty()
+            .flatMap { it.split(',') }
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+        if (contentEncodings.any { !it.equals("identity", ignoreCase = true) }) {
+            proxiedResponse.bodyAsChannel().cancel()
+            call.respond(HttpStatusCode.BadGateway, "Encoded upstream responses are not supported")
             return@execute
         }
         val isBodylessStatus = statusValue == 204 || statusValue == 205 || statusValue == 304

@@ -3,6 +3,7 @@ package com.knowledgespike.feature.kbff.presentation.route
 import arrow.core.left
 import arrow.core.right
 import com.knowledgespike.feature.kbff.data.repository.InMemoryKbffSessionStorage
+import com.knowledgespike.feature.kbff.domain.model.KbffClaim
 import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
 import com.knowledgespike.feature.kbff.domain.model.ValidationError
@@ -1685,6 +1686,93 @@ class KbffProxyRoutesTest {
     }
 
     @Test
+    fun `refreshes across sessions share the per principal concurrency limit`() = testApplication {
+        val storage = InMemoryKbffSessionStorage()
+        val serializer = jsonSessionSerializer()
+        val now = System.currentTimeMillis()
+        val identityClaims = listOf(
+            KbffClaim("iss", "https://issuer.example.com"),
+            KbffClaim("aud", "test-client"),
+            KbffClaim("sub", "shared-user")
+        )
+        val sessions = listOf(
+            "transport-a" to KbffSession(
+                sessionId = "session-a", accessToken = "expired-a", refreshToken = "refresh-a",
+                expiresAt = now - 1_000, createdAt = now - 10_000, lastAccessedAt = now - 1_000,
+                claims = identityClaims
+            ),
+            "transport-b" to KbffSession(
+                sessionId = "session-b", accessToken = "expired-b", refreshToken = "refresh-b",
+                expiresAt = now - 1_000, createdAt = now - 10_000, lastAccessedAt = now - 1_000,
+                claims = identityClaims
+            ),
+            "transport-c" to KbffSession(
+                sessionId = "session-c", accessToken = "expired-c", refreshToken = "refresh-c",
+                expiresAt = now - 1_000, createdAt = now - 10_000, lastAccessedAt = now - 1_000,
+                claims = identityClaims.map { claim ->
+                    if (claim.type == "sub") claim.copy(value = "other-user") else claim
+                }
+            )
+        )
+        sessions.forEach { (transportId, session) -> storage.write(transportId, serializer.serialize(session)) }
+
+        val refreshCalls = AtomicInteger()
+        val refreshStarted = CompletableDeferred<Unit>()
+        val finishRefresh = CompletableDeferred<Unit>()
+        val oidcService = mockk<OidcService>()
+        coEvery { oidcService.refreshTokens(any(), any()) } coAnswers {
+            refreshCalls.incrementAndGet()
+            refreshStarted.complete(Unit)
+            finishRefresh.await()
+            secondArg<KbffSession>().let { session ->
+                session.copy(
+                    accessToken = "fresh-${session.sessionId}",
+                    refreshToken = "rotated-${session.sessionId}",
+                    expiresAt = System.currentTimeMillis() + 60_000
+                ).right()
+            }
+        }
+        val httpClient = HttpClient(MockEngine { respond("ok") })
+        val config = testProxyConfiguration().apply {
+            proxy {
+                endpoint("/api", "https://downstream.com/api", safeMethods = setOf("GET", "HEAD"))
+                maxConcurrentRequests = 1
+                maxConcurrentRequestsPerPrincipal = 1
+            }
+            security { enableCsrf = false }
+        }
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage) { this.serializer = serializer }
+            }
+            routing { kbffProxyRoutes(config, httpClient, oidcService) }
+        }
+
+        coroutineScope {
+            val first = async {
+                client.get("/api/one") { header(HttpHeaders.Cookie, "KBFF_SESSION=transport-a") }
+            }
+            refreshStarted.await()
+            val second = client.get("/api/two") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=transport-b")
+            }
+            assertEquals(HttpStatusCode.TooManyRequests, second.status)
+            val third = client.get("/api/three") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=transport-c")
+            }
+            assertEquals(HttpStatusCode.ServiceUnavailable, third.status)
+
+            finishRefresh.complete(Unit)
+            assertEquals(HttpStatusCode.OK, first.await().status)
+            val afterRelease = client.get("/api/after") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=transport-c")
+            }
+            assertEquals(HttpStatusCode.OK, afterRelease.status)
+        }
+        assertEquals(2, refreshCalls.get())
+    }
+
+    @Test
     fun `proxy validates and sanitizes upstream Location headers`() = testApplication {
         val session = newActiveSession()
         val locations = listOf(
@@ -2268,10 +2356,12 @@ class KbffProxyRoutesTest {
     fun `proxy hardens Content-Type, Content-Encoding, WWW-Authenticate, Expires, multiple Locations, and OPTIONS body`() = testApplication {
         val session = newActiveSession()
         var lastForwardedEncoding: String? = "unset"
+        var lastAcceptEncoding: String? = null
         var lastForwardedContentTypes: List<String> = emptyList()
         var lastOptionsBody: String? = "unset"
         val httpClient = HttpClient(MockEngine { request ->
             lastForwardedEncoding = request.headers[HttpHeaders.ContentEncoding]
+            lastAcceptEncoding = request.headers[HttpHeaders.AcceptEncoding]
             lastForwardedContentTypes = request.headers.getAll(HttpHeaders.ContentType).orEmpty()
             if (request.method == HttpMethod.Options) {
                 lastOptionsBody = (request.body as? OutgoingContent.ByteArrayContent)?.bytes()?.decodeToString()
@@ -2327,6 +2417,7 @@ class KbffProxyRoutesTest {
         }
         assertEquals(HttpStatusCode.Found, validGet.status)
         assertEquals(null, lastForwardedEncoding)
+        assertEquals("identity", lastAcceptEncoding)
         assertEquals(null, validGet.headers[HttpHeaders.WWWAuthenticate])
         assertEquals(null, validGet.headers[HttpHeaders.Expires])
         assertEquals(null, validGet.headers[HttpHeaders.Location])
@@ -2338,6 +2429,43 @@ class KbffProxyRoutesTest {
         }
         assertEquals(HttpStatusCode.Found, optionsRes.status)
         assertEquals(null, lastOptionsBody)
+    }
+
+    @Test
+    fun `proxy rejects encoded upstream responses after requesting identity encoding`() = testApplication {
+        val session = newActiveSession()
+        var upstreamAcceptEncoding: String? = null
+        val httpClient = HttpClient(MockEngine { request ->
+            upstreamAcceptEncoding = request.headers[HttpHeaders.AcceptEncoding]
+            respond(
+                content = "compressed-payload",
+                headers = headersOf(
+                    HttpHeaders.ContentType to listOf("application/json"),
+                    HttpHeaders.ContentEncoding to listOf("gzip")
+                )
+            )
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "https://downstream.com/api") }
+            security { enableCsrf = false }
+        }
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+
+        val response = client.get("/api/data") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            header(HttpHeaders.AcceptEncoding, "gzip, br")
+        }
+
+        assertEquals("identity", upstreamAcceptEncoding)
+        assertEquals(HttpStatusCode.BadGateway, response.status)
+        assertEquals("Encoded upstream responses are not supported", response.bodyAsText())
     }
 
     @Test
