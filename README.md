@@ -22,7 +22,7 @@ For a complete setup and integration walkthrough, see the [KBFF user guide](docs
 
 The build imports the Ktor BOM to align transitive Ktor modules with the version in `gradle/libs.versions.toml`. Scan the consuming application's resolved dependency graph separately before deployment.
 
-Gradle locks resolved dependencies in `gradle.lockfile` and verifies SHA-256 checksums in `gradle/verification-metadata.xml`. CI runs with strict dependency verification. Review lock and checksum changes against trusted upstream sources before accepting dependency updates.
+The Gradle wrapper pins version 9.9.4 and its distribution SHA-256. Gradle locks resolved dependencies in `gradle.lockfile` and verifies SHA-256 checksums in `gradle/verification-metadata.xml`. CI runs with strict dependency verification. Review lock and checksum changes against trusted upstream sources before accepting dependency updates.
 
 - **Java 21** or higher.
 - **Ktor 3.x** or higher.

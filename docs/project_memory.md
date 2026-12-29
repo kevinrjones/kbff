@@ -1,3 +1,12 @@
+### Gradle 9.9.4 Verification Metadata
+
+- **Date completed:** 2026-12-29 15:22 local time
+- **What shipped:** Added eight SHA-256 entries for Kotlin Gradle plugin variants and Kotlin 2.4.21 dependencies required by Gradle 9.9.4; updated the wrapper checksum security test and README's Gradle version note.
+- **Key decisions:** Kept strict dependency verification enabled and added only exact artifact records. Compared cached artifact hashes with fresh HTTPS downloads from Maven Central; the wrapper checksum matches Gradle's published checksum.
+- **Gotchas:** Maven Central did not expose checksum sidecars for these files, so the artifact comparison confirms download consistency but is not an independent publisher signature check.
+- **Test coverage:** `./gradlew --dependency-verification=strict test --tests 'com.knowledgespike.feature.kbff.domain.model.BuildSecurityPolicyTest'` passed. `./gradlew --dependency-verification=strict build --rerun-tasks` passed with all 317 tests.
+- **Complexity:** No application code changed, so no additional complexity refactor was needed.
+
 ### Strict Gradle Checksum Verification
 
 - **Date:** 2026-12-29 13:48 local time

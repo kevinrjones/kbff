@@ -53,9 +53,9 @@ class BuildSecurityPolicyTest {
             ?.groupValues
             ?.getOrNull(1)
 
-        assertEquals("9.4.0", Regex("gradle-([0-9.]+)-bin\\.zip").find(wrapper)?.groupValues?.get(1))
+        assertEquals("9.9.4", Regex("gradle-([0-9.]+)-bin\\.zip").find(wrapper)?.groupValues?.get(1))
         assertNotNull(checksum)
-        assertEquals("60ea723356d81263e8002fec0fcf9e2b0eee0c0850c7a3d7ab0a63f2ccc601f3", checksum)
+        assertEquals("b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b", checksum)
     }
 
     @Test
