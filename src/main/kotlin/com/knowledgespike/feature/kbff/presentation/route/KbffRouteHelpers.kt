@@ -103,21 +103,30 @@ private fun isAllowedRelativeReturnUrl(returnUrl: String): Boolean {
 }
 
 private fun isSafeRelativePath(rawPath: String, decodedPath: String): Boolean {
-    if (!rawPath.startsWith("/") || rawPath.startsWith("//")) {
+    if (!rawPath.startsWith("/") || rawPath.contains("//")) {
         return false
     }
     val lowerRaw = rawPath.lowercase()
     if (lowerRaw.contains("%2f") || lowerRaw.contains("%5c") || rawPath.contains('\\')) {
         return false
     }
-    if (!decodedPath.startsWith("/") || decodedPath.startsWith("//") || decodedPath.startsWith("/\\")) {
+    if (!decodedPath.startsWith("/") || decodedPath.contains("//") || decodedPath.startsWith("/\\")) {
         return false
     }
     if (decodedPath.contains('\\') || decodedPath.any { it.isISOControl() }) {
         return false
     }
+    if (hasDotSegment(rawPath) || hasDotSegment(decodedPath)) {
+        return false
+    }
     return true
 }
+
+private fun hasDotSegment(path: String): Boolean =
+    path.split('/').any { rawSegment ->
+        val clean = rawSegment.substringBefore(';')
+        rawSegment == "." || rawSegment == ".." || clean == "." || clean == ".."
+    }
 
 private fun isDisallowedReturnPath(candidatePath: String, disallowedPaths: Collection<String>): Boolean {
     val normalizedCandidate = normalizePathForComparison(candidatePath)

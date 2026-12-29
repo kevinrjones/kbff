@@ -2811,6 +2811,20 @@ class KbffAuthRoutesTest {
         }
         assertEquals(0, exchangeCalls.get())
     }
+
+    @Test
+    fun `normalizeReturnUrl rejects embedded double slashes and dot segments`() {
+        listOf(
+            "/.//evil.example.com",
+            "/%2e//evil.example.com",
+            "/app/../evil",
+            "/app/./dashboard",
+            "/app//evil",
+            "/app/%2e%2e/evil"
+        ).forEach { payload ->
+            assertEquals("/", normalizeReturnUrl(payload, "/signin-oidc"), "Expected '/' for '$payload'")
+        }
+    }
 }
 
 private fun testAuthConfiguration(): KbffConfiguration = KbffConfiguration().apply {

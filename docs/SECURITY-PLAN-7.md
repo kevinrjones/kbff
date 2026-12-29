@@ -25,7 +25,7 @@ Dependencies:
 
 - [x] Coordinate Workstreams 1, 2, and 4 together so `SessionRefreshCoordinator`, `KbffRefreshSessionStorage`, re-authentication, and logout share consistent claim, epoch, and revocation rules.
 - [x] Complete Workstream 8 session transport-ID isolation alongside Workstreams 1 and 9 before finalizing session and principal keying in `KbffProxyRoutes` and `KbffAuthRoutes`.
-- [ ] Coordinate Workstreams 3 and 13 when updating `normalizeReturnUrl` and login transaction bounds.
+- [x] Coordinate Workstreams 3 and 13 when updating `normalizeReturnUrl` and login transaction bounds.
 - [x] Coordinate Workstreams 5 and 11 when updating `OidcService` token, ID-token, and `UserInfo` claim validation.
 - [ ] Coordinate Workstreams 6, 12, and 15 when updating `KbffProxyRoutes` request validation, endpoint path rules, and upstream response framing.
 
@@ -282,19 +282,19 @@ Dependencies:
 ### Workstream 13: Embedded Slash and Dot-Segment Rejection in `normalizeReturnUrl` (Low)
 
 #### Objective
-- [ ] Prevent internal `//` and dot segments in `returnUrl` from normalizing into client-side protocol-relative redirects (`LOW-2`).
+- [x] Prevent internal `//` and dot segments in `returnUrl` from normalizing into client-side protocol-relative redirects (`LOW-2`).
 
 #### Affected files
-- [ ] `presentation/route/KbffRouteHelpers.kt`, `KbffAuthRoutesTest.kt`, and `UriUtilsTest.kt`.
+- [x] `presentation/route/KbffRouteHelpers.kt`, `KbffAuthRoutesTest.kt`, and `UriUtilsTest.kt`.
 
 #### Implementation steps
-- [ ] Reject paths containing `"//"` or dot segments (`"."` or `".."`) inside `isSafeRelativePath`.
+- [x] Reject paths containing `"//"` or dot segments (`"."` or `".."`) inside `isSafeRelativePath`.
 
 #### Test updates
-- [ ] Test `/.//evil.example.com`, `/app/../evil`, `/app/./dashboard`, and `/app//evil` in `normalizeReturnUrl` tests and confirm fallback to `"/"`.
+- [x] Test `/.//evil.example.com`, `/app/../evil`, `/app/./dashboard`, and `/app//evil` in `normalizeReturnUrl` tests and confirm fallback to `"/"`.
 
 #### Done criteria
-- [ ] `normalizeReturnUrl` permits only normalized single-slash relative paths without dot segments or embedded `//`.
+- [x] `normalizeReturnUrl` permits only normalized single-slash relative paths without dot segments or embedded `//`.
 
 ### Workstream 14: Atomic Pre-Request JWKS Refresh Throttling (Low)
 
@@ -380,7 +380,7 @@ Dependencies:
 - [x] `MEDIUM-5` -> Workstream 10 -> `X509ExtendedTrustManager` hostname/SAN verification, `sslTrustAll` removal/deprecation, and TLS client separation evidence.
 - [x] `MEDIUM-6` -> Workstream 11 -> `Bearer` `token_type` validation, duplicate callback parameter rejection, empty `error=` handling, and non-blank `sub` evidence.
 - [x] `LOW-1` -> Workstream 12 -> `1xx` upstream rejection and bodyless `204`/`205`/`304` proxy framing evidence.
-- [ ] `LOW-2` -> Workstream 13 -> embedded `//` and dot-segment rejection in `normalizeReturnUrl` evidence.
+- [x] `LOW-2` -> Workstream 13 -> embedded `//` and dot-segment rejection in `normalizeReturnUrl` evidence.
 - [ ] `LOW-3` -> Workstream 14 -> atomic pre-request JWKS refresh rate-limiting on upstream errors evidence.
 - [ ] `LOW-4` -> Workstream 15 -> `SecurityConfiguration` header validation, duplicate CSRF rejection, root/reserved proxy path rejection, and `clientSecret` serialization redaction evidence.
 - [ ] `LOW-5` -> Workstream 16 -> mandatory release signing, version catalog reference, `cookie.maxAgeInSeconds` bound, and `.gitignore` secret-pattern evidence.

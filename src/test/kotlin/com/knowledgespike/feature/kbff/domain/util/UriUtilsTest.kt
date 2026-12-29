@@ -28,4 +28,24 @@ class UriUtilsTest {
             )
         )
     }
+
+    @Test
+    fun `normalizeReturnUrl rejects embedded double slashes and dot segments while keeping clean relative paths`() {
+        kotlin.test.assertEquals(
+            "/app/dashboard?tab=1",
+            com.knowledgespike.feature.kbff.presentation.route.normalizeReturnUrl("/app/dashboard?tab=1", "/signin-oidc")
+        )
+        listOf(
+            "/.//evil.example.com",
+            "/app/../evil",
+            "/app/./dashboard",
+            "/app//evil"
+        ).forEach { unsafePath ->
+            kotlin.test.assertEquals(
+                "/",
+                com.knowledgespike.feature.kbff.presentation.route.normalizeReturnUrl(unsafePath, "/signin-oidc"),
+                "Expected fallback '/' for '$unsafePath'"
+            )
+        }
+    }
 }
