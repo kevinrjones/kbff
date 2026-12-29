@@ -33,6 +33,7 @@ import org.slf4j.LoggerFactory
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URI
+import java.util.Locale
 
 private val logger = LoggerFactory.getLogger("com.knowledgespike.feature.kbff.presentation.route.KbffProxyRoutes")
 
@@ -296,10 +297,12 @@ private suspend fun RoutingCall.handleProxyRequest(
 ) {
     logger.debug("Handling proxy request for endpoint {}", endpoint.path)
     disableCaching()
-    if (!isProxyMethodAllowed(request.httpMethod.value, endpoint)) {
+    val rawMethod = request.httpMethod.value
+    if (rawMethod != rawMethod.uppercase(Locale.ROOT) || !isProxyMethodAllowed(rawMethod, endpoint)) {
         respond(HttpStatusCode.MethodNotAllowed, "HTTP method is not enabled for this proxy endpoint")
         return
     }
+    val canonicalMethod = HttpMethod.parse(rawMethod)
     if (!verifyCsrfTokenSuspend(configuration.security)) {
         logger.warn("Proxy request for endpoint {} rejected due to invalid CSRF", endpoint.path)
         respondCsrfRejected()
@@ -316,6 +319,7 @@ private suspend fun RoutingCall.handleProxyRequest(
     executeProxyWithLimits(
         call = this,
         endpoint = endpoint,
+        canonicalMethod = canonicalMethod,
         targetUrl = targetUrl,
         isolationKey = isolationKey,
         proxyHttpClient = proxyHttpClient,
@@ -328,7 +332,8 @@ private suspend fun RoutingCall.handleProxyRequest(
 }
 
 private fun isProxyMethodAllowed(method: String, endpoint: ProxyEndpoint): Boolean {
-    val normalizedMethod = method.uppercase()
+    val normalizedMethod = method.uppercase(Locale.ROOT)
+    if (method != normalizedMethod) return false
     return normalizedMethod in endpoint.allowedMethods &&
         (normalizedMethod !in SAFE_PROXY_METHODS || normalizedMethod in endpoint.safeMethods)
 }
@@ -381,6 +386,7 @@ private suspend fun ApplicationCall.resolveProxySessionIdentity(): SessionIsolat
 private suspend fun executeProxyWithLimits(
     call: ApplicationCall,
     endpoint: ProxyEndpoint,
+    canonicalMethod: HttpMethod,
     targetUrl: Url,
     isolationKey: SessionIsolationKey,
     proxyHttpClient: HttpClient,
@@ -423,6 +429,7 @@ private suspend fun executeProxyWithLimits(
                     executeProxyRequest(
                         proxyHttpClient = proxyHttpClient,
                         endpoint = endpoint,
+                        canonicalMethod = canonicalMethod,
                         targetUrl = targetUrl,
                         call = call,
                         session = currentSession,
@@ -872,6 +879,7 @@ private fun String.isSafeProxyPathSegment(): Boolean =
 private suspend fun executeProxyRequest(
     proxyHttpClient: HttpClient,
     endpoint: ProxyEndpoint,
+    canonicalMethod: HttpMethod,
     targetUrl: Url,
     call: ApplicationCall,
     session: KbffSession,
@@ -903,18 +911,14 @@ private suspend fun executeProxyRequest(
     if (requestContentLength != null && requestContentLength > maxRequestBytes) {
         throw RequestSizeLimitExceededException()
     }
-    val requestBody = if (
-        call.request.httpMethod == HttpMethod.Get ||
-        call.request.httpMethod == HttpMethod.Head ||
-        call.request.httpMethod == HttpMethod.Options
-    ) {
+    val requestBody = if (canonicalMethod.value in SAFE_PROXY_METHODS) {
         null
     } else {
         readRequestBodyBounded(call.request.receiveChannel(), maxRequestBytes)
     }
 
     proxyHttpClient.prepareRequest {
-        method = call.request.httpMethod
+        method = canonicalMethod
         url(targetUrl)
         headers {
             call.request.headers.forEach { name, values ->
@@ -935,7 +939,7 @@ private suspend fun executeProxyRequest(
             )
         }
     }.execute { proxiedResponse ->
-        if (call.request.httpMethod.value !in SAFE_PROXY_METHODS && proxiedResponse.status.value in 300..399) {
+        if (canonicalMethod.value !in SAFE_PROXY_METHODS && proxiedResponse.status.value in 300..399) {
             call.respond(HttpStatusCode.BadGateway, "Upstream redirects are not allowed for unsafe requests")
             return@execute
         }
@@ -951,7 +955,7 @@ private suspend fun executeProxyRequest(
             return@execute
         }
 
-        forwardResponseHeaders(proxiedResponse, call, endpoint, targetUrl, download)
+        forwardResponseHeaders(proxiedResponse, call, endpoint, canonicalMethod, targetUrl, download)
         call.respondBytesWriter(status = proxiedResponse.status) {
             onResponseStarted()
             copyResponseBody(proxiedResponse.bodyAsChannel(), this, maxResponseBytes)
@@ -1017,6 +1021,7 @@ private fun forwardResponseHeaders(
     proxiedResponse: HttpResponse,
     call: ApplicationCall,
     endpoint: ProxyEndpoint,
+    canonicalMethod: HttpMethod,
     targetUrl: Url,
     download: Boolean
 ) {
@@ -1034,7 +1039,7 @@ private fun forwardResponseHeaders(
             !(download && lowerKey in setOf(HttpHeaders.ContentDisposition.lowercase(), HttpHeaders.ContentType.lowercase()))
         ) {
             if (lowerKey == HttpHeaders.Location.lowercase()) {
-                if (values.size == 1 && call.request.httpMethod.value in SAFE_PROXY_METHODS) {
+                if (values.size == 1 && canonicalMethod.value in SAFE_PROXY_METHODS) {
                     sanitizeUpstreamLocation(values.single(), endpoint, targetUrl)?.let { safeLocation ->
                         call.response.headers.append(HttpHeaders.Location, safeLocation)
                     }

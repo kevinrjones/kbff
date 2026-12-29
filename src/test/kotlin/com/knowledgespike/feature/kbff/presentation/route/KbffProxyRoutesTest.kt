@@ -2929,6 +2929,49 @@ class KbffProxyRoutesTest {
         assertTrue(storedAfter.claims.any { it.type == "role" && it.value == "editor" })
     }
 
+    @Test
+    fun `proxy rejects non-canonical lowercase get and head methods with body before contacting upstream`() = testApplication {
+        val upstreamHits = AtomicInteger(0)
+        val httpClient = HttpClient(MockEngine {
+            upstreamHits.incrementAndGet()
+            respond("unexpected")
+        })
+        val config = testProxyConfiguration().apply {
+            proxy {
+                endpoint(
+                    path = "/api",
+                    targetUrl = "https://downstream.com/api",
+                    safeMethods = setOf("GET", "HEAD"),
+                    allowedMethods = setOf("GET", "HEAD")
+                )
+            }
+            security { enableCsrf = false }
+        }
+        val session = KbffSession(sessionId = "sid-method", accessToken = "token").asActiveTestSession()
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk<OidcService>()) }
+        }
+
+        listOf("get", "head", "Get", "pOsT").forEach { rawMethod ->
+            val response = client.request("/api/items") {
+                method = HttpMethod(rawMethod)
+                header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+                contentType(ContentType.Application.Json)
+                setBody("""{"smuggled":true}""")
+            }
+            assertTrue(
+                response.status == HttpStatusCode.BadRequest || response.status == HttpStatusCode.MethodNotAllowed,
+                "Expected 400 or 405 for method '$rawMethod', got ${response.status}"
+            )
+        }
+        assertEquals(0, upstreamHits.get())
+    }
+
 
 }
 

@@ -887,6 +887,75 @@ class KbffProxySecurityIntegrationTest {
         }
     }
 
+    @Test
+    fun `netty proxy rejects raw lowercase get and head HTTP 1_1 requests with body and sends zero upstream hits`() = runBlocking {
+        val upstreamHits = AtomicInteger(0)
+        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/api/items") { exchange ->
+                upstreamHits.incrementAndGet()
+                val response = "unexpected".toByteArray()
+                exchange.sendResponseHeaders(200, response.size.toLong())
+                exchange.responseBody.use { it.write(response) }
+            }
+            start()
+        }
+        val suppliedClient = HttpClient(CIO)
+        val configuration = KbffConfiguration().apply {
+            environment(isProduction = false)
+            proxy {
+                endpoint(
+                    path = "/api",
+                    targetUrl = "http://127.0.0.1:${upstream.address.port}/api",
+                    safeMethods = setOf("GET", "HEAD"),
+                    allowedMethods = setOf("GET", "HEAD")
+                )
+            }
+            security { enableCsrf = false }
+        }
+        val session = authenticatedSession()
+        val bff = embeddedServer(Netty, host = "127.0.0.1", port = 0) {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", StaticSessionStorage) {
+                    serializer = sessionSerializer(session)
+                }
+            }
+            routing {
+                kbffProxyRoutes(configuration, suppliedClient, mockk<OidcService>())
+            }
+        }.start(wait = false)
+
+        try {
+            val port = bff.engine.resolvedConnectors().single().port
+            val jsonBody = """{"smuggled":true}"""
+            listOf("get", "head").forEach { methodToken ->
+                java.net.Socket("127.0.0.1", port).use { socket ->
+                    socket.soTimeout = 5_000
+                    val rawRequest = buildString {
+                        append("$methodToken /api/items HTTP/1.1\r\n")
+                        append("Host: 127.0.0.1:$port\r\n")
+                        append("Cookie: KBFF_SESSION=integration-session\r\n")
+                        append("Content-Type: application/json\r\n")
+                        append("Content-Length: ${jsonBody.toByteArray().size}\r\n")
+                        append("Connection: close\r\n\r\n")
+                        append(jsonBody)
+                    }
+                    socket.getOutputStream().write(rawRequest.toByteArray(Charsets.UTF_8))
+                    socket.getOutputStream().flush()
+                    val statusLine = socket.getInputStream().bufferedReader().readLine().orEmpty()
+                    assertTrue(
+                        statusLine.contains(" 400 ") || statusLine.contains(" 405 "),
+                        "Expected 400 or 405 for raw '$methodToken', got '$statusLine'"
+                    )
+                }
+            }
+            assertEquals(0, upstreamHits.get())
+        } finally {
+            bff.stop(0, 1000)
+            suppliedClient.close()
+            upstream.stop(0)
+        }
+    }
+
     private fun proxyConfiguration(targetUrl: String) = KbffConfiguration().apply {
         environment(isProduction = false)
         proxy {

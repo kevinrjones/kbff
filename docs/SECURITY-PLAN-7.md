@@ -144,20 +144,20 @@ Dependencies:
 ### Workstream 6: Canonical HTTP Method Enforcement on Proxy Routes (Medium)
 
 #### Objective
-- [ ] Prevent lowercase HTTP method tokens from bypassing read-only request-body stripping on proxy endpoints (`MEDIUM-1`).
+- [x] Prevent lowercase HTTP method tokens from bypassing read-only request-body stripping on proxy endpoints (`MEDIUM-1`).
 
 #### Affected files
-- [ ] `presentation/route/KbffProxyRoutes.kt`, `KbffProxyRoutesTest.kt`, and `KbffProxySecurityIntegrationTest.kt`.
+- [x] `presentation/route/KbffProxyRoutes.kt`, `KbffProxyRoutesTest.kt`, and `KbffProxySecurityIntegrationTest.kt`.
 
 #### Implementation steps
-- [ ] Reject any proxy request whose `request.httpMethod.value` is not strictly canonical uppercase (`request.httpMethod.value != request.httpMethod.value.uppercase()`) with `400 Bad Request` or `405 Method Not Allowed`.
-- [ ] Forward `HttpMethod.parse(normalizedMethod)` and evaluate request-body stripping rules against the canonical method.
+- [x] Reject any proxy request whose `request.httpMethod.value` is not strictly canonical uppercase (`request.httpMethod.value != request.httpMethod.value.uppercase()`) with `400 Bad Request` or `405 Method Not Allowed`.
+- [x] Forward `HttpMethod.parse(normalizedMethod)` and evaluate request-body stripping rules against the canonical method.
 
 #### Test updates
-- [ ] Send raw HTTP/1.1 `get` and `head` requests with a JSON body and `Content-Type` header to a `GET`-only proxy endpoint through a real engine; confirm `400` or `405` and `0` upstream hits.
+- [x] Send raw HTTP/1.1 `get` and `head` requests with a JSON body and `Content-Type` header to a `GET`-only proxy endpoint through a real engine; confirm `400` or `405` and `0` upstream hits.
 
 #### Done criteria
-- [ ] Non-canonical HTTP method casing cannot forward bodies or lowercase methods to upstream services.
+- [x] Non-canonical HTTP method casing cannot forward bodies or lowercase methods to upstream services.
 
 ### Workstream 7: `/bff/user` Fetch-Metadata Guards and `nosniff` Enforcement (Medium)
 
@@ -373,7 +373,7 @@ Dependencies:
 - [x] `HIGH-3` -> Workstream 3 -> validated `parentSessionId` registration, `returnUrl` length bounds, coordinator rollback, and proxy IP trust evidence.
 - [x] `HIGH-4` -> Workstream 4 -> re-authentication prior-session revocation, concurrent refresh-commit logout completion, and pre-write tombstone evidence.
 - [x] `HIGH-5` -> Workstream 5 -> `UserInfo` authentication-context claim denylist and `JsonNull` / null-claim omission evidence.
-- [ ] `MEDIUM-1` -> Workstream 6 -> canonical uppercase HTTP method enforcement and read-only body rejection evidence.
+- [x] `MEDIUM-1` -> Workstream 6 -> canonical uppercase HTTP method enforcement and read-only body rejection evidence.
 - [ ] `MEDIUM-2` -> Workstream 7 -> `/bff/user` Fetch-Metadata guards, `nosniff` header, and non-blank `csrfToken` evidence.
 - [ ] `MEDIUM-3` -> Workstream 8 -> standalone startup cookie validation, `kbffOidc` CSRF synchronization, and multi-cookie `SessionId` isolation evidence.
 - [ ] `MEDIUM-4` -> Workstream 9 -> per-principal (`sub`) proxy concurrency quota enforcement under slow-read streaming evidence.
