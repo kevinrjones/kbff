@@ -28,7 +28,9 @@ private val KbffCsrfPhase = PipelinePhase("KbffCsrfProtection")
  * the final headers after all plugins and any reverse proxy have run.
  *
  * When deployed behind a TLS-terminating reverse proxy, install Ktor's `ForwardedHeaders` or
- * `XForwardedHeaders` plugin so `HSTS` observes `origin.scheme == "https"`.
+ * `XForwardedHeaders` plugin only when the proxy strips untrusted forwarding headers, and configure
+ * `useLastProxy()` or `skipKnownProxies(...)` rather than trusting the leftmost `X-Forwarded-For`
+ * value so `HSTS` and login rate limiting cannot be spoofed by clients.
  */
 @Suppress("unused")
 fun Application.installKbffSecurityHeaders(configuration: KbffConfiguration) {

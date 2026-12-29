@@ -2376,6 +2376,158 @@ class KbffAuthRoutesTest {
         assertTrue(response.bodyAsText().contains("Alice"))
         assertTrue(storage.readSession(transportId).isRight())
     }
+
+    @Test
+    fun `login ignores nonexistent and oversized session cookies without exhausting parent session tracking`() = testApplication {
+        val oidcService = mockk<OidcService>(relaxed = true)
+        every { oidcService.generateState() } answers { java.util.UUID.randomUUID().toString() }
+        every { oidcService.generateNonce() } returns "nonce"
+        every { oidcService.generateCodeVerifier() } returns "verifier"
+        every { oidcService.generateCodeChallenge(any()) } returns "challenge"
+        coEvery { oidcService.getAuthorizationUrl(any(), any(), any()) } returns "https://auth.example.com/authorize".right()
+
+        val authStorage = InMemoryKbffSessionStorage()
+        val loginStorage = InMemoryKbffSessionStorage(
+            maxSessions = 50,
+            idleTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS,
+            absoluteTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS,
+            trackRevokedSessionIds = false
+        )
+        val config = testAuthConfiguration()
+
+        lateinit var appRef: Application
+        application {
+            appRef = this
+            install(ContentNegotiation) { json() }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", authStorage) }
+            routing {
+                get("/seed-active") {
+                    call.sessions.set(
+                        KbffSession(
+                            sessionId = "valid-parent-sid",
+                            accessToken = "token",
+                            csrfToken = "csrf"
+                        ).asActiveTestSession()
+                    )
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(
+                    oidcService = oidcService,
+                    configuration = config,
+                    sessionStorage = authStorage,
+                    loginTransactionStorage = loginStorage,
+                    loginClientKeyResolver = { call -> call.request.headers["X-Client-Key"] ?: "default" }
+                )
+            }
+        }
+
+        val testClient = createClient { followRedirects = false }
+        // Flood with nonexistent and oversized session cookies
+        repeat(15) { index ->
+            val nonexistent = testClient.get("/bff/login") {
+                header(HttpHeaders.Cookie, "KBFF_SESSION=nonexistent-session-$index")
+                header("X-Client-Key", "flood-$index")
+            }
+            assertEquals(HttpStatusCode.Found, nonexistent.status)
+        }
+        val oversizedCookie = "x".repeat(512)
+        authStorage.write(oversizedCookie, Json.encodeToString(KbffSession("sid", accessToken = "tok").asActiveTestSession()))
+        val oversizedRes = testClient.get("/bff/login") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=$oversizedCookie")
+            header("X-Client-Key", "oversized-client")
+        }
+        assertEquals(HttpStatusCode.Found, oversizedRes.status)
+
+        val coordinator = requireNotNull(appRef.attributes.getOrNull(KbffLoginBindingCoordinatorKey))
+        // Zero parent session entries retained from nonexistent or oversized cookies
+        assertEquals(0, coordinator.trackedCounts().third)
+
+        // Oversized returnUrl (> 2048 chars) normalizes to "/" without 500 error
+        val hugeReturnUrl = "/" + "a".repeat(40_000)
+        assertEquals("/", normalizeReturnUrl(hugeReturnUrl, "/signin-oidc"))
+        val hugeUrlLogin = testClient.get("/bff/login?returnUrl=$hugeReturnUrl") {
+            header("X-Client-Key", "huge-return-url-client")
+        }
+        assertEquals(HttpStatusCode.Found, hugeUrlLogin.status)
+
+        // LoginAdmissionController bounds stored client keys to MAX_LOGIN_CLIENT_KEY_LENGTH
+        val admission = LoginAdmissionController()
+        assertTrue(admission.allow("c".repeat(2_000)))
+        assertEquals(listOf(MAX_LOGIN_CLIENT_KEY_LENGTH), admission.trackedKeyLengths())
+    }
+
+    @Test
+    fun `login transaction write size and capacity failures return 503 and roll back bindings browsers and parents`() = testApplication {
+        val oidcService = mockk<OidcService>(relaxed = true)
+        every { oidcService.generateState() } answers { java.util.UUID.randomUUID().toString() }
+        every { oidcService.generateNonce() } returns "nonce"
+        every { oidcService.generateCodeVerifier() } returns "verifier"
+        every { oidcService.generateCodeChallenge(any()) } returns "challenge"
+        coEvery { oidcService.getAuthorizationUrl(any(), any(), any()) } returns "https://auth.example.com/authorize".right()
+
+        val authStorage = InMemoryKbffSessionStorage()
+        // Tiny maxSessionBytes forces IllegalArgumentException on write
+        val tinySizeLoginStorage = InMemoryKbffSessionStorage(
+            maxSessions = 10,
+            maxSessionBytes = 32,
+            idleTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS,
+            absoluteTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS,
+            trackRevokedSessionIds = false
+        )
+        val config = testAuthConfiguration()
+        lateinit var appRef: Application
+
+        application {
+            appRef = this
+            install(ContentNegotiation) { json() }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", authStorage) }
+            routing {
+                get("/seed-parent") {
+                    call.sessions.set(
+                        KbffSession(
+                            sessionId = "parent-sid",
+                            accessToken = "token",
+                            csrfToken = "csrf"
+                        ).asActiveTestSession()
+                    )
+                    call.respondText("ok")
+                }
+                kbffAuthRoutes(
+                    oidcService = oidcService,
+                    configuration = config,
+                    sessionStorage = authStorage,
+                    loginTransactionStorage = tinySizeLoginStorage
+                )
+            }
+        }
+
+        val testClient = createClient { followRedirects = false }
+        val parentCookie = testClient.get("/seed-parent").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+
+        val sizeFailed = testClient.get("/bff/login") {
+            header(HttpHeaders.Cookie, parentCookie)
+        }
+        assertEquals(HttpStatusCode.ServiceUnavailable, sizeFailed.status)
+        val coordinator = requireNotNull(appRef.attributes.getOrNull(KbffLoginBindingCoordinatorKey))
+        assertEquals(Triple(0, 0, 0), coordinator.trackedCounts())
+
+        // Also verify capacity failure rollback directly with maxSessions = 1
+        val capacityLoginStorage = InMemoryKbffSessionStorage(
+            maxSessions = 1,
+            idleTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS,
+            absoluteTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS,
+            trackRevokedSessionIds = false
+        )
+        capacityLoginStorage.write("occupied", "value")
+        val unitCoordinator = LoginBindingCoordinator()
+        assertTrue(unitCoordinator.register("b1", "br1", "parent-1"))
+        assertEquals(Triple(1, 1, 1), unitCoordinator.trackedCounts())
+        assertFailsWith<com.knowledgespike.feature.kbff.data.repository.SessionCapacityExceededException> {
+            capacityLoginStorage.write("second", "value")
+        }
+        unitCoordinator.rollback("b1")
+        assertEquals(Triple(0, 0, 0), unitCoordinator.trackedCounts())
+    }
 }
 
 private fun testAuthConfiguration(): KbffConfiguration = KbffConfiguration().apply {

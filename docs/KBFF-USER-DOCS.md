@@ -445,7 +445,7 @@ Register `postLogoutRedirectUri` at the identity provider. The provider may show
 - Tokens remain on the server. The proxy refreshes an access token when it expires within 10 seconds if a refresh token is available.
 - A refresh response may omit a replacement ID token or refresh token. KBFF keeps the existing value. A returned ID token must match the existing issuer, subject, and audience.
 - A missing or expired access-token expiry is not accepted as an authenticated session. Sessions expire after 30 minutes idle or 8 hours absolute.
-- Login transactions are stored separately from authenticated sessions with a 5-minute TTL. Apply rate limiting to `/bff/login` at your reverse proxy or edge layer to reduce unauthenticated login-flood traffic.
+- Login transactions are stored separately from authenticated sessions with a 5-minute TTL. Apply rate limiting to `/bff/login` at your reverse proxy or edge layer to reduce unauthenticated login-flood traffic. When running behind a TLS-terminating reverse proxy, install Ktor's `ForwardedHeaders` or `XForwardedHeaders` plugin only if the proxy strips untrusted forwarding headers, and configure `useLastProxy()` or `skipKnownProxies(...)` instead of trusting the leftmost `X-Forwarded-For` value. Adjust `maxLoginStartsPerWindow` on `kbffAuthRoutes` when legitimate users share a proxy or NAT address.
 
 ### CSRF
 

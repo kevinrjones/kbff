@@ -29,6 +29,8 @@ import java.net.URI
  * @return The normalized return URL. The original return URL is returned if it does not
  *         match the callback path and is non-null. Otherwise, the fallback URL is returned.
  */
+internal const val MAX_RETURN_URL_LENGTH = 2048
+
 internal fun normalizeReturnUrl(
     returnUrl: String?,
     callbackPath: String,
@@ -36,7 +38,7 @@ internal fun normalizeReturnUrl(
 ): String {
     val fallback = "/"
     val candidate = returnUrl?.trim().orEmpty()
-    if (candidate.isEmpty()) {
+    if (candidate.isEmpty() || candidate.length > MAX_RETURN_URL_LENGTH) {
         return fallback
     }
 

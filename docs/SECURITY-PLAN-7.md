@@ -78,25 +78,25 @@ Dependencies:
 ### Workstream 3: Login Admission Rate Limiting, Proxy Header Trust, and Parent-Session Bounds (High)
 
 #### Objective
-- [ ] Prevent unauthenticated global login lockouts (`429` / `503`), coordinator memory leaks, and `500` errors on `/bff/login` (`HIGH-3`).
+- [x] Prevent unauthenticated global login lockouts (`429` / `503`), coordinator memory leaks, and `500` errors on `/bff/login` (`HIGH-3`).
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt`, `presentation/route/KbffRouteHelpers.kt`, and `presentation/auth/KbffSecurity.kt`.
-- [ ] `README.md`, `docs/KBFF-USER-DOCS.md`, and `KbffAuthRoutesTest.kt`.
+- [x] `presentation/route/KbffAuthRoutes.kt`, `presentation/route/KbffRouteHelpers.kt`, and `presentation/auth/KbffSecurity.kt`.
+- [x] `README.md`, `docs/KBFF-USER-DOCS.md`, and `KbffAuthRoutesTest.kt`.
 
 #### Implementation steps
-- [ ] Bound `parentSessionId` length (for example, `<= 128` characters) and verify that `sessionStorage` holds an active or claimed session for `parentSessionId` before registering it in `LoginBindingCoordinator.parents`.
-- [ ] Bound `returnUrl` length (for example, `<= 2048` characters) in `normalizeReturnUrl` so oversized values fall back to `"/"` instead of exceeding `maxSessionBytes`.
-- [ ] Roll back newly created `bindings`, `browsers`, and `parents` entries in `LoginBindingCoordinator` when `loginTransactionStorage.write` or `getAuthorizationUrl` fails, and catch `IllegalArgumentException` alongside `SessionCapacityExceededException`.
-- [ ] Bound client key length in `LoginAdmissionController`, review shared-proxy login rate-limit defaults, and document safe `ForwardedHeaders` / `XForwardedHeaders` setups (such as `useLastProxy()` or explicit trusted proxy hops rather than leftmost `X-Forwarded-For`).
+- [x] Bound `parentSessionId` length (for example, `<= 128` characters) and verify that `sessionStorage` holds an active or claimed session for `parentSessionId` before registering it in `LoginBindingCoordinator.parents`.
+- [x] Bound `returnUrl` length (for example, `<= 2048` characters) in `normalizeReturnUrl` so oversized values fall back to `"/"` instead of exceeding `maxSessionBytes`.
+- [x] Roll back newly created `bindings`, `browsers`, and `parents` entries in `LoginBindingCoordinator` when `loginTransactionStorage.write` or `getAuthorizationUrl` fails, and catch `IllegalArgumentException` alongside `SessionCapacityExceededException`.
+- [x] Bound client key length in `LoginAdmissionController`, review shared-proxy login rate-limit defaults, and document safe `ForwardedHeaders` / `XForwardedHeaders` setups (such as `useLastProxy()` or explicit trusted proxy hops rather than leftmost `X-Forwarded-For`).
 
 #### Test updates
-- [ ] Send `GET /bff/login` requests with nonexistent and oversized `BFF_SESSION` cookies and confirm `LoginBindingCoordinator.parents` does not retain them.
-- [ ] Send `GET /bff/login` with an oversized `returnUrl` and confirm it normalizes to `"/"` without returning `500` or leaking coordinator entries.
-- [ ] Simulate `loginTransactionStorage.write` capacity and size failures and confirm `bindings`, `browsers`, and `parents` entries roll back cleanly.
+- [x] Send `GET /bff/login` requests with nonexistent and oversized `BFF_SESSION` cookies and confirm `LoginBindingCoordinator.parents` does not retain them.
+- [x] Send `GET /bff/login` with an oversized `returnUrl` and confirm it normalizes to `"/"` without returning `500` or leaking coordinator entries.
+- [x] Simulate `loginTransactionStorage.write` capacity and size failures and confirm `bindings`, `browsers`, and `parents` entries roll back cleanly.
 
 #### Done criteria
-- [ ] Unauthenticated callers cannot lock out `LoginBindingCoordinator.parents` for 8 hours, leak `browsers` entries on failed login starts, trigger `500` with long `returnUrl` inputs, or rely on unsafe `X-Forwarded-For` documentation.
+- [x] Unauthenticated callers cannot lock out `LoginBindingCoordinator.parents` for 8 hours, leak `browsers` entries on failed login starts, trigger `500` with long `returnUrl` inputs, or rely on unsafe `X-Forwarded-For` documentation.
 
 ### Workstream 4: Prior Session Revocation on Re-Authentication and Logout During Refresh Commit (High)
 
@@ -370,7 +370,7 @@ Dependencies:
 
 - [x] `HIGH-1` -> Workstream 1 -> coordinator synchronization, logout epoch invalidation, and transport-ID isolation evidence.
 - [x] `HIGH-2` -> Workstream 2 -> concurrent SPA refresh availability, multi-instance claim safety, and post-refresh `sessions.set` evidence.
-- [ ] `HIGH-3` -> Workstream 3 -> validated `parentSessionId` registration, `returnUrl` length bounds, coordinator rollback, and proxy IP trust evidence.
+- [x] `HIGH-3` -> Workstream 3 -> validated `parentSessionId` registration, `returnUrl` length bounds, coordinator rollback, and proxy IP trust evidence.
 - [ ] `HIGH-4` -> Workstream 4 -> re-authentication prior-session revocation, concurrent refresh-commit logout completion, and pre-write tombstone evidence.
 - [ ] `HIGH-5` -> Workstream 5 -> `UserInfo` authentication-context claim denylist and `JsonNull` / null-claim omission evidence.
 - [ ] `MEDIUM-1` -> Workstream 6 -> canonical uppercase HTTP method enforcement and read-only body rejection evidence.
