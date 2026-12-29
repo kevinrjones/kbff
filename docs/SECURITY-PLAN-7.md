@@ -299,19 +299,19 @@ Dependencies:
 ### Workstream 14: Atomic Pre-Request JWKS Refresh Throttling (Low)
 
 #### Objective
-- [ ] Rate-limit outbound JWKS requests atomically even when upstream JWKS fetches fail or time out (`LOW-3`).
+- [x] Rate-limit outbound JWKS requests atomically even when upstream JWKS fetches fail or time out (`LOW-3`).
 
 #### Affected files
-- [ ] `domain/service/OidcService.kt` and `OidcServiceIdTokenValidationTest.kt`.
+- [x] `domain/service/OidcService.kt` and `OidcServiceIdTokenValidationTest.kt`.
 
 #### Implementation steps
-- [ ] Use an atomic `compareAndSet` loop in `checkJwksRateLimit()` to claim the refresh interval timestamp before opening the `HttpURLConnection`.
+- [x] Use an atomic `compareAndSet` loop in `checkJwksRateLimit()` to claim the refresh interval timestamp before opening the `HttpURLConnection`.
 
 #### Test updates
-- [ ] Run 10 rapid validation calls against a mock JWKS server returning `500` and verify at most `1` outbound JWKS HTTP request occurs within `JWKS_REFRESH_INTERVAL_MILLIS`.
+- [x] Run 10 rapid validation calls against a mock JWKS server returning `500` and verify at most `1` outbound JWKS HTTP request occurs within `JWKS_REFRESH_INTERVAL_MILLIS`.
 
 #### Done criteria
-- [ ] Failing and concurrent JWKS fetches respect `JWKS_REFRESH_INTERVAL_MILLIS` without unthrottled retries.
+- [x] Failing and concurrent JWKS fetches respect `JWKS_REFRESH_INTERVAL_MILLIS` without unthrottled retries.
 
 ### Workstream 15: Security Header Validation, Duplicate CSRF Rejection, Root Proxy Path Guard, and Secret Serialization (Low)
 
@@ -381,6 +381,6 @@ Dependencies:
 - [x] `MEDIUM-6` -> Workstream 11 -> `Bearer` `token_type` validation, duplicate callback parameter rejection, empty `error=` handling, and non-blank `sub` evidence.
 - [x] `LOW-1` -> Workstream 12 -> `1xx` upstream rejection and bodyless `204`/`205`/`304` proxy framing evidence.
 - [x] `LOW-2` -> Workstream 13 -> embedded `//` and dot-segment rejection in `normalizeReturnUrl` evidence.
-- [ ] `LOW-3` -> Workstream 14 -> atomic pre-request JWKS refresh rate-limiting on upstream errors evidence.
+- [x] `LOW-3` -> Workstream 14 -> atomic pre-request JWKS refresh rate-limiting on upstream errors evidence.
 - [ ] `LOW-4` -> Workstream 15 -> `SecurityConfiguration` header validation, duplicate CSRF rejection, root/reserved proxy path rejection, and `clientSecret` serialization redaction evidence.
 - [ ] `LOW-5` -> Workstream 16 -> mandatory release signing, version catalog reference, `cookie.maxAgeInSeconds` bound, and `.gitignore` secret-pattern evidence.

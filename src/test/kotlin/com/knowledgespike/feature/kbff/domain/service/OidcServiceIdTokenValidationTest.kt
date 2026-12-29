@@ -1050,6 +1050,40 @@ class OidcServiceIdTokenValidationTest {
             }
         }
 
+    @Test
+    fun `10 rapid validation calls against a JWKS server returning 500 make at most 1 outbound JWKS request within refresh interval`() {
+        val jwksRequests = AtomicInteger(0)
+        val key = RSAKeyGenerator(2048).keyID("failing-jwks-key").generate()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/jwks") { exchange ->
+                jwksRequests.incrementAndGet()
+                val errBody = "upstream error".toByteArray()
+                exchange.sendResponseHeaders(500, errBody.size.toLong())
+                exchange.responseBody.use { it.write(errBody) }
+            }
+            start()
+        }
+        val (service, client) = createService(
+            "http://127.0.0.1:${server.address.port}/jwks",
+            tokenResponse(signedIdToken(key))
+        )
+        try {
+            runBlocking {
+                val results = (1..10).map {
+                    async(Dispatchers.Default) {
+                        service.exchangeCodeForTokens("code", "verifier", loginSession())
+                    }
+                }.awaitAll()
+                assertTrue(results.all { it is Either.Left })
+                assertEquals(1, jwksRequests.get(), "Expected at most 1 outbound JWKS HTTP request on upstream 500")
+            }
+        } finally {
+            service.close()
+            client.close()
+            server.stop(0)
+        }
+    }
+
     private fun createService(
         jwksUri: String,
         tokenBody: String,

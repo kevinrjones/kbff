@@ -1048,7 +1048,6 @@ class OidcService(
                 if (content.size > MAX_JWKS_BYTES) {
                     throw IOException("JWKS response exceeds the configured size limit")
                 }
-                lastJwksRequestNanos.set(System.nanoTime())
                 Resource(String(content, StandardCharsets.UTF_8), connection.contentType)
             } finally {
                 connection.disconnect()
@@ -1079,10 +1078,16 @@ class OidcService(
     }
 
     private fun checkJwksRateLimit() {
-        val previous = lastJwksRequestNanos.get()
-        val now = System.nanoTime()
-        if (now - previous < TimeUnit.MILLISECONDS.toNanos(JWKS_REFRESH_INTERVAL_MILLIS)) {
-            throw IOException("JWKS retrieval rate limit reached")
+        val minIntervalNanos = TimeUnit.MILLISECONDS.toNanos(JWKS_REFRESH_INTERVAL_MILLIS)
+        while (true) {
+            val previous = lastJwksRequestNanos.get()
+            val now = System.nanoTime()
+            if (now - previous < minIntervalNanos) {
+                throw IOException("JWKS retrieval rate limit reached")
+            }
+            if (lastJwksRequestNanos.compareAndSet(previous, now)) {
+                return
+            }
         }
     }
 
