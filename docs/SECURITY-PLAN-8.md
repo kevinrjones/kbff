@@ -339,7 +339,7 @@ The review found no Gradle dependency lockfiles or `gradle/verification-metadata
 - [x] Preserve proxy path and header restrictions, disabled upstream redirects, and bounded request handling.
 - [x] Preserve production HTTPS and secure host-prefixed session-cookie requirements.
 - [ ] Verify runtime behavior, production ingress, shared storage, browser behavior, and the conditional race scenarios in deployment tests.
-- [x] Scan the 214 unique Maven coordinates in this project's locked dependency graph with OSV; no advisories were returned.
+- [x] Scan the 213 unique Maven coordinates in this project's locked dependency graph with OSV; no advisories were returned.
 
 ### Release Gate Checklist
 
@@ -370,7 +370,7 @@ The review found no Gradle dependency lockfiles or `gradle/verification-metadata
 - `./gradlew --dependency-verification=strict --write-locks check` passed on `2026-12-29`.
 - `git diff --check` passed. `lizard -l kotlin -w src/main/kotlin/com/knowledgespike/feature/kbff` reported no threshold violations.
 - A temporary SHA-256 metadata mismatch was rejected while compiling tests. The trusted checksum was restored before the successful build.
-- OSV queried 214 unique coordinates from `gradle.lockfile` and returned no advisories on `2026-12-29`.
+- OSV queried 213 unique coordinates from `gradle.lockfile` and returned no advisories on `2026-12-29`.
 - The repository does not include the host's distributed login coordinator or production session store. The route regression uses two installations in one process; it does not prove cross-process, restart, or failover behavior.
 - The library rejects HTTPS OIDC endpoints with IP-literal hosts. It cannot detect an injected HTTP engine that disables DNS-name verification. Verify each supported deployed engine and the separate JWKS transport.
 - The proxy response policy was tested with a mock engine. Verify compressed responses with the host's real HTTP engine and a browser. Concurrency limits are per route installation, so test aggregate provider load across all instances.
