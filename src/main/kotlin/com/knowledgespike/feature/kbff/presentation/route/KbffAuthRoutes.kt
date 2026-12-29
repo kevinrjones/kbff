@@ -639,10 +639,13 @@ fun Route.kbffAuthRoutes(
                             refreshCoordinator?.invalidate(transportSessionId)
                         }
                         claimedPriorContext?.claimedSnapshot != null && claimedPriorContext.transportId != null -> {
-                            (configuredStorage as? KbffRefreshSessionStorage)?.invalidateClaimedSession(
+                            val invalidatedClaim = (configuredStorage as? KbffRefreshSessionStorage)?.invalidateClaimedSession(
                                 claimedPriorContext.transportId,
                                 claimedPriorContext.claimedSnapshot
-                            )
+                            ) == true
+                            if (!invalidatedClaim) {
+                                configuredStorage.invalidate(claimedPriorContext.transportId)
+                            }
                             refreshCoordinator?.invalidate(claimedPriorContext.transportId)
                         }
                     }
@@ -703,7 +706,10 @@ fun Route.kbffAuthRoutes(
                     if (sessionId == currentSessionId && logoutContext.claimedSnapshot != null) {
                         val refreshStorage = logoutContext.storage as? KbffRefreshSessionStorage
                             ?: return@all false
-                        refreshStorage.invalidateClaimedSession(sessionId, logoutContext.claimedSnapshot)
+                        if (!refreshStorage.invalidateClaimedSession(sessionId, logoutContext.claimedSnapshot)) {
+                            logoutContext.storage.invalidate(sessionId)
+                        }
+                        true
                     } else {
                         logoutContext.storage.invalidate(sessionId)
                         true

@@ -66,9 +66,8 @@ class InMemoryKbffSessionStorage(
     }
 
     private fun revoke(id: String, now: Long) {
-        val removed = sessions.remove(id)
-        if (!trackRevokedSessionIds) return
-        if (removed == null && id !in revokedSessionIds) return
+        sessions.remove(id)
+        if (!trackRevokedSessionIds || id.isBlank()) return
 
         revokedSessionIds.entries.removeIf { (_, expiresAt) -> now >= expiresAt }
         if (id !in revokedSessionIds && revokedSessionIds.size >= maxRevokedSessionIds) {

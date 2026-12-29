@@ -2528,6 +2528,160 @@ class KbffAuthRoutesTest {
         unitCoordinator.rollback("b1")
         assertEquals(Triple(0, 0, 0), unitCoordinator.trackedCounts())
     }
+
+    @Test
+    fun `re-login callback revokes prior session even when claimed refresh commits mid-callback`() = testApplication {
+        val storage = InMemoryKbffSessionStorage()
+        val now = System.currentTimeMillis()
+        val priorTransportId = "prior-claimed-mid-commit"
+        val serializer = object : SessionSerializer<KbffSession> {
+            override fun deserialize(text: String) = Json.decodeFromString(KbffSession.serializer(), text)
+            override fun serialize(session: KbffSession) = Json.encodeToString(KbffSession.serializer(), session)
+        }
+        val priorSession = KbffSession(
+            sessionId = "prior-sid",
+            accessToken = "old-access",
+            refreshToken = "old-refresh",
+            csrfToken = "old-csrf",
+            expiresAt = now + 60_000,
+            createdAt = now,
+            lastAccessedAt = now
+        )
+        storage.write(priorTransportId, serializer.serialize(priorSession))
+        val snap = requireNotNull(storage.readRefreshSnapshot(priorTransportId))
+        val claim = requireNotNull(storage.claimRefresh(priorTransportId, snap.generation, snap.refreshGeneration))
+
+        val exchangeStarted = CompletableDeferred<Unit>()
+        val allowExchange = CompletableDeferred<Unit>()
+        val stateHolder = java.util.concurrent.atomic.AtomicReference<String>()
+        val oidcService = mockk<OidcService>(relaxed = true)
+        every { oidcService.generateState() } answers { java.util.UUID.randomUUID().toString() }
+        every { oidcService.generateNonce() } returns "nonce"
+        every { oidcService.generateCodeVerifier() } returns "verifier"
+        every { oidcService.generateCodeChallenge(any()) } returns "challenge"
+        coEvery { oidcService.getAuthorizationUrl(any(), any(), any()) } answers {
+            stateHolder.set(firstArg())
+            "https://auth.example.com/authorize".right()
+        }
+        coEvery { oidcService.validateCallbackIssuer(any()) } returns Unit.right()
+        coEvery { oidcService.exchangeCodeForTokens("mid-commit-code", any(), any()) } coAnswers {
+            exchangeStarted.complete(Unit)
+            allowExchange.await()
+            KbffSession(
+                sessionId = "new-sid",
+                accessToken = "new-access",
+                expiresAt = System.currentTimeMillis() + 60_000,
+                claims = listOf(KbffClaim("sub", "user-1"))
+            ).right()
+        }
+        coEvery { oidcService.getUserInfoClaims(any(), any()) } returns emptyList<KbffClaim>().right()
+
+        val config = testAuthConfiguration()
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", storage) { this.serializer = serializer }
+            }
+            routing { kbffAuthRoutes(oidcService, config, sessionStorage = storage) }
+        }
+
+        val testClient = createClient { followRedirects = false }
+        val loginRes = testClient.get("/bff/login") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=$priorTransportId")
+        }
+        val loginCookies = loginRes.headers.getAll(HttpHeaders.SetCookie).orEmpty()
+            .map { it.substringBefore(";") }
+            .filterNot { it.startsWith("KBFF_SESSION=") }
+            .joinToString("; ")
+
+        coroutineScope {
+            val callbackDeferred = async {
+                testClient.get("/signin-oidc?code=mid-commit-code&state=${stateHolder.get()}") {
+                    header(HttpHeaders.Cookie, "KBFF_SESSION=$priorTransportId; $loginCookies")
+                }
+            }
+            exchangeStarted.await()
+
+            // Refresh commits mid-callback after claimedPriorContext was captured
+            assertTrue(
+                storage.commitRefresh(
+                    priorTransportId,
+                    claim,
+                    serializer.serialize(priorSession.copy(accessToken = "rotated-mid-callback"))
+                )
+            )
+            allowExchange.complete(Unit)
+
+            val callbackRes = callbackDeferred.await()
+            assertEquals(HttpStatusCode.Found, callbackRes.status)
+        }
+
+        assertTrue(storage.readSession(priorTransportId).isLeft(), "Prior session must be revoked even if refresh committed mid-callback")
+    }
+
+    @Test
+    fun `logout completes with 200 cleared cookies and revoked storage when refresh commits mid-logout`() = testApplication {
+        val delegate = InMemoryKbffSessionStorage()
+        val now = System.currentTimeMillis()
+        val transportId = "logout-mid-commit-transport"
+        val serializer = object : SessionSerializer<KbffSession> {
+            override fun deserialize(text: String) = Json.decodeFromString(KbffSession.serializer(), text)
+            override fun serialize(session: KbffSession) = Json.encodeToString(KbffSession.serializer(), session)
+        }
+        val initialSession = KbffSession(
+            sessionId = "logout-mid-commit-sid",
+            accessToken = "old-access",
+            refreshToken = "old-refresh",
+            csrfToken = "csrf-mid-commit",
+            expiresAt = now + 60_000,
+            createdAt = now,
+            lastAccessedAt = now
+        )
+        delegate.write(transportId, serializer.serialize(initialSession))
+        val snap = requireNotNull(delegate.readRefreshSnapshot(transportId))
+        val claim = requireNotNull(delegate.claimRefresh(transportId, snap.generation, snap.refreshGeneration))
+
+        val racingStorage = object : KbffRefreshSessionStorage by delegate {
+            override suspend fun invalidateClaimedSession(
+                id: String,
+                snapshot: com.knowledgespike.feature.kbff.domain.repository.KbffClaimedSessionSnapshot
+            ): Boolean {
+                // Simulate the in-flight refresh committing right after resolveLogoutSessionContext
+                assertTrue(
+                    delegate.commitRefresh(
+                        id,
+                        claim,
+                        serializer.serialize(initialSession.copy(accessToken = "committed-just-before-revoke"))
+                    )
+                )
+                return delegate.invalidateClaimedSession(id, snapshot)
+            }
+        }
+
+        val oidcService = mockk<OidcService>(relaxed = true)
+        coEvery { oidcService.getLogoutUrl(any()) } returns "https://idp.example.com/logout".right()
+        val config = testAuthConfiguration()
+
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", racingStorage) { this.serializer = serializer }
+            }
+            routing { kbffAuthRoutes(oidcService, config, sessionStorage = racingStorage) }
+        }
+
+        val testClient = createClient { followRedirects = false }
+        val response = testClient.post("/bff/logout") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=$transportId")
+            header("X-CSRF", "csrf-mid-commit")
+            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+        }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        val setCookies = response.headers.getAll(HttpHeaders.SetCookie).orEmpty()
+        assertTrue(setCookies.any { it.startsWith("KBFF_SESSION=") && (it.contains("Max-Age=0") || it.contains("Expires=")) })
+        assertTrue(delegate.readSession(transportId).isLeft())
+    }
 }
 
 private fun testAuthConfiguration(): KbffConfiguration = KbffConfiguration().apply {

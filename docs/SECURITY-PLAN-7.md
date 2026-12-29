@@ -23,7 +23,7 @@ Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src
 
 Dependencies:
 
-- [ ] Coordinate Workstreams 1, 2, and 4 together so `SessionRefreshCoordinator`, `KbffRefreshSessionStorage`, re-authentication, and logout share consistent claim, epoch, and revocation rules.
+- [x] Coordinate Workstreams 1, 2, and 4 together so `SessionRefreshCoordinator`, `KbffRefreshSessionStorage`, re-authentication, and logout share consistent claim, epoch, and revocation rules.
 - [ ] Complete Workstream 8 session transport-ID isolation alongside Workstreams 1 and 9 before finalizing session and principal keying in `KbffProxyRoutes` and `KbffAuthRoutes`.
 - [ ] Coordinate Workstreams 3 and 13 when updating `normalizeReturnUrl` and login transaction bounds.
 - [ ] Coordinate Workstreams 5 and 11 when updating `OidcService` token, ID-token, and `UserInfo` claim validation.
@@ -101,24 +101,24 @@ Dependencies:
 ### Workstream 4: Prior Session Revocation on Re-Authentication and Logout During Refresh Commit (High)
 
 #### Objective
-- [ ] Revoke prior sessions reliably during re-authentication, complete CSRF-verified logouts when an in-flight refresh commits concurrently, and record tombstones for pre-revoked session IDs (`HIGH-4`).
+- [x] Revoke prior sessions reliably during re-authentication, complete CSRF-verified logouts when an in-flight refresh commits concurrently, and record tombstones for pre-revoked session IDs (`HIGH-4`).
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt` and `data/repository/InMemoryKbffSessionStorage.kt`.
-- [ ] `KbffAuthRoutesTest.kt` and `InMemoryKbffSessionStorageTest.kt`.
+- [x] `presentation/route/KbffAuthRoutes.kt` and `data/repository/InMemoryKbffSessionStorage.kt`.
+- [x] `KbffAuthRoutesTest.kt` and `InMemoryKbffSessionStorageTest.kt`.
 
 #### Implementation steps
-- [ ] Check the return value of `invalidateClaimedSession(claimedPriorContext.transportId, claimedPriorContext.claimedSnapshot)` in `/signin-oidc`; if it returns `false` because the refresh committed mid-callback, call `configuredStorage.invalidate(claimedPriorContext.transportId)` immediately.
-- [ ] In `POST /bff/logout`, once `X-CSRF` is verified against `claimedSnapshot`, revoke the session unconditionally via `storage.invalidate(sessionId)` (or fall back to `storage.invalidate(sessionId)` when `invalidateClaimedSession` returns `false`) and clear the session cookie instead of returning `503`.
-- [ ] Record a revocation tombstone in `InMemoryKbffSessionStorage.revoke` even when `id` has not yet been written so a delayed initial `write(id, value)` cannot create an already-revoked session.
+- [x] Check the return value of `invalidateClaimedSession(claimedPriorContext.transportId, claimedPriorContext.claimedSnapshot)` in `/signin-oidc`; if it returns `false` because the refresh committed mid-callback, call `configuredStorage.invalidate(claimedPriorContext.transportId)` immediately.
+- [x] In `POST /bff/logout`, once `X-CSRF` is verified against `claimedSnapshot`, revoke the session unconditionally via `storage.invalidate(sessionId)` (or fall back to `storage.invalidate(sessionId)` when `invalidateClaimedSession` returns `false`) and clear the session cookie instead of returning `503`.
+- [x] Record a revocation tombstone in `InMemoryKbffSessionStorage.revoke` even when `id` has not yet been written so a delayed initial `write(id, value)` cannot create an already-revoked session.
 
 #### Test updates
-- [ ] Suspend `oidcService.exchangeCodeForTokens` during `/signin-oidc` while a claimed prior session calls `commitRefresh`, resume the callback, and confirm `storage.readSession(priorTransportId)` returns `Either.Left`.
-- [ ] Commit an in-flight refresh between `resolveLogoutSessionContext` and invalidation during `POST /bff/logout`; confirm `200 OK`, cleared cookie headers, and revoked storage state.
-- [ ] Confirm in `InMemoryKbffSessionStorageTest` that calling `invalidate(id)` before `write(id, value)` rejects the subsequent write.
+- [x] Suspend `oidcService.exchangeCodeForTokens` during `/signin-oidc` while a claimed prior session calls `commitRefresh`, resume the callback, and confirm `storage.readSession(priorTransportId)` returns `Either.Left`.
+- [x] Commit an in-flight refresh between `resolveLogoutSessionContext` and invalidation during `POST /bff/logout`; confirm `200 OK`, cleared cookie headers, and revoked storage state.
+- [x] Confirm in `InMemoryKbffSessionStorageTest` that calling `invalidate(id)` before `write(id, value)` rejects the subsequent write.
 
 #### Done criteria
-- [ ] Prior sessions never survive re-authentication when a refresh commits mid-callback, CSRF-verified logout succeeds across concurrent refresh commits, and pre-revoked session IDs stay invalidated.
+- [x] Prior sessions never survive re-authentication when a refresh commits mid-callback, CSRF-verified logout succeeds across concurrent refresh commits, and pre-revoked session IDs stay invalidated.
 
 ### Workstream 5: UserInfo Authentication-Context Claim Isolation and Null Claim Handling (High)
 
@@ -371,7 +371,7 @@ Dependencies:
 - [x] `HIGH-1` -> Workstream 1 -> coordinator synchronization, logout epoch invalidation, and transport-ID isolation evidence.
 - [x] `HIGH-2` -> Workstream 2 -> concurrent SPA refresh availability, multi-instance claim safety, and post-refresh `sessions.set` evidence.
 - [x] `HIGH-3` -> Workstream 3 -> validated `parentSessionId` registration, `returnUrl` length bounds, coordinator rollback, and proxy IP trust evidence.
-- [ ] `HIGH-4` -> Workstream 4 -> re-authentication prior-session revocation, concurrent refresh-commit logout completion, and pre-write tombstone evidence.
+- [x] `HIGH-4` -> Workstream 4 -> re-authentication prior-session revocation, concurrent refresh-commit logout completion, and pre-write tombstone evidence.
 - [ ] `HIGH-5` -> Workstream 5 -> `UserInfo` authentication-context claim denylist and `JsonNull` / null-claim omission evidence.
 - [ ] `MEDIUM-1` -> Workstream 6 -> canonical uppercase HTTP method enforcement and read-only body rejection evidence.
 - [ ] `MEDIUM-2` -> Workstream 7 -> `/bff/user` Fetch-Metadata guards, `nosniff` header, and non-blank `csrfToken` evidence.

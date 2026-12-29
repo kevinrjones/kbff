@@ -393,4 +393,15 @@ class InMemoryKbffSessionStorageTest {
             storage.write("s-cond", "stale-overwrite")
         }
     }
+
+    @Test
+    fun `invalidating session id before initial write records tombstone and rejects subsequent write`() = runBlocking {
+        val storage = InMemoryKbffSessionStorage()
+        storage.invalidate("pre-revoked-session-id")
+
+        assertFailsWith<IllegalStateException> {
+            storage.write("pre-revoked-session-id", "delayed-initial-write")
+        }
+        assertTrue(storage.readSession("pre-revoked-session-id") is Either.Left<*>)
+    }
 }
