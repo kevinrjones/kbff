@@ -251,6 +251,16 @@ internal class SessionRefreshCoordinator(
     }
 }
 
+private class ProxyRuntime(
+    val configuration: KbffConfiguration,
+    val proxyHttpClient: HttpClient,
+    val oidcService: OidcService,
+    val concurrencyLimiter: Semaphore,
+    val perSessionLimiter: PerSessionConcurrencyLimiter,
+    val perPrincipalLimiter: PerPrincipalConcurrencyLimiter,
+    val refreshCoordinator: SessionRefreshCoordinator
+)
+
 /**
  * Mounts authenticated reverse-proxy endpoints defined in [configuration].
  *
@@ -273,47 +283,37 @@ fun Route.kbffProxyRoutes(
     validateKbffSessionConfiguration(application, config)
     application.installKbffRefreshSessionBridge()
     application.attributes.put(KbffOidcServiceKey, oidcService)
-    val concurrencyLimiter = Semaphore(config.proxy.maxConcurrentRequests)
-    val perSessionLimiter = PerSessionConcurrencyLimiter(config.proxy.maxConcurrentRequestsPerSession)
-    val perPrincipalLimiter = PerPrincipalConcurrencyLimiter(config.proxy.maxConcurrentRequestsPerPrincipal)
-    val refreshCoordinator = application.attributes.computeIfAbsent(KbffRefreshCoordinatorKey) {
-        SessionRefreshCoordinator()
-    }
     val proxyHttpClient = HttpClient(httpClient.engine) {
         followRedirects = false
     }
     application.monitor.subscribe(ApplicationStopped) {
         proxyHttpClient.close()
     }
+    val runtime = ProxyRuntime(
+        configuration = config,
+        proxyHttpClient = proxyHttpClient,
+        oidcService = oidcService,
+        concurrencyLimiter = Semaphore(config.proxy.maxConcurrentRequests),
+        perSessionLimiter = PerSessionConcurrencyLimiter(config.proxy.maxConcurrentRequestsPerSession),
+        perPrincipalLimiter = PerPrincipalConcurrencyLimiter(config.proxy.maxConcurrentRequestsPerPrincipal),
+        refreshCoordinator = application.attributes.computeIfAbsent(KbffRefreshCoordinatorKey) {
+            SessionRefreshCoordinator()
+        }
+    )
 
     config.proxy.endpoints.forEach { endpoint ->
         val path = endpoint.path.removePrefix("/")
         route("/$path/{proxy...}") {
             handle {
-                call.handleProxyRequest(
-                    config,
-                    endpoint,
-                    proxyHttpClient,
-                    oidcService,
-                    concurrencyLimiter,
-                    perSessionLimiter,
-                    perPrincipalLimiter,
-                    refreshCoordinator
-                )
+                call.handleProxyRequest(endpoint, runtime)
             }
         }
     }
 }
 
 private suspend fun RoutingCall.handleProxyRequest(
-    configuration: KbffConfiguration,
     endpoint: ProxyEndpoint,
-    proxyHttpClient: HttpClient,
-    oidcService: OidcService,
-    concurrencyLimiter: Semaphore,
-    perSessionLimiter: PerSessionConcurrencyLimiter,
-    perPrincipalLimiter: PerPrincipalConcurrencyLimiter,
-    refreshCoordinator: SessionRefreshCoordinator
+    runtime: ProxyRuntime
 ) {
     logger.debug("Handling proxy request for endpoint {}", endpoint.path)
     disableCaching()
@@ -323,7 +323,7 @@ private suspend fun RoutingCall.handleProxyRequest(
         return
     }
     val canonicalMethod = HttpMethod.parse(rawMethod)
-    if (!verifyCsrfTokenSuspend(configuration.security)) {
+    if (!verifyCsrfTokenSuspend(runtime.configuration.security)) {
         logger.warn("Proxy request for endpoint {} rejected due to invalid CSRF", endpoint.path)
         respondCsrfRejected()
         return
@@ -335,21 +335,8 @@ private suspend fun RoutingCall.handleProxyRequest(
         respondUnauthorized()
         return
     }
-    val targetUrl = resolveProxyTarget(this, configuration, endpoint) ?: return
-    executeProxyWithLimits(
-        call = this,
-        endpoint = endpoint,
-        canonicalMethod = canonicalMethod,
-        targetUrl = targetUrl,
-        isolationKey = isolationKey,
-        proxyHttpClient = proxyHttpClient,
-        configuration = configuration,
-        concurrencyLimiter = concurrencyLimiter,
-        perSessionLimiter = perSessionLimiter,
-        perPrincipalLimiter = perPrincipalLimiter,
-        oidcService = oidcService,
-        refreshCoordinator = refreshCoordinator
-    )
+    val targetUrl = resolveProxyTarget(this, runtime.configuration, endpoint) ?: return
+    executeProxyWithLimits(this, endpoint, canonicalMethod, targetUrl, isolationKey, runtime)
 }
 
 private fun isProxyMethodAllowed(method: String, endpoint: ProxyEndpoint): Boolean {
@@ -410,15 +397,9 @@ private suspend fun executeProxyWithLimits(
     canonicalMethod: HttpMethod,
     targetUrl: Url,
     isolationKey: SessionIsolationKey,
-    proxyHttpClient: HttpClient,
-    configuration: KbffConfiguration,
-    concurrencyLimiter: Semaphore,
-    perSessionLimiter: PerSessionConcurrencyLimiter,
-    perPrincipalLimiter: PerPrincipalConcurrencyLimiter,
-    oidcService: OidcService,
-    refreshCoordinator: SessionRefreshCoordinator
+    runtime: ProxyRuntime
 ) {
-    if (!perSessionLimiter.tryAcquire(isolationKey)) {
+    if (!runtime.perSessionLimiter.tryAcquire(isolationKey)) {
         call.respond(HttpStatusCode.TooManyRequests, "Too many concurrent requests for this session")
         return
     }
@@ -427,75 +408,97 @@ private suspend fun executeProxyWithLimits(
     var globalPermitAcquired = false
     var acquiredPrincipalKey: String? = null
     try {
-        withTimeout(configuration.proxy.requestTimeoutMillis) {
-            val tracker = call.resolveKbffSessionTracker()
-            val refreshStorage = tracker?.storage as? KbffRefreshSessionStorage
-            val resolution = call.resolveCoordinatedKbffSession(
-                oidcService = oidcService,
-                refreshCoordinator = refreshCoordinator,
-                refreshWindowMillis = 10_000
-            )
-            when (resolution) {
-                is KbffSessionResolution.Active -> {
-                    val currentSession = resolution.session
-                    if (refreshStorage == null && !isStandardSessionStorageActive(tracker, isolationKey.transportId)) {
-                        refreshCoordinator.invalidate(isolationKey.transportId)
-                        call.clearKbffSessionIfNotClaimed()
-                        call.respondUnauthorized()
-                        return@withTimeout
-                    }
-                    val principalKey = resolvePrincipalKey(currentSession, isolationKey)
-                    if (!perPrincipalLimiter.tryAcquire(principalKey)) {
-                        call.respond(HttpStatusCode.TooManyRequests, "Too many concurrent requests for this user")
-                        return@withTimeout
-                    }
-                    acquiredPrincipalKey = principalKey
-                    if (!concurrencyLimiter.tryAcquire()) {
-                        call.respond(HttpStatusCode.ServiceUnavailable, "Proxy capacity is full")
-                        return@withTimeout
-                    }
-                    globalPermitAcquired = true
-                    executeProxyRequest(
-                        proxyHttpClient = proxyHttpClient,
-                        endpoint = endpoint,
-                        canonicalMethod = canonicalMethod,
-                        targetUrl = targetUrl,
-                        call = call,
-                        session = currentSession,
-                        maxRequestBytes = configuration.proxy.maxRequestBytes,
-                        maxResponseBytes = configuration.proxy.maxResponseBytes
-                    ) { responseStarted = true }
-                }
-                KbffSessionResolution.RefreshClaimedElsewhere -> {
-                    call.response.headers.append(HttpHeaders.RetryAfter, "1")
-                    call.respond(HttpStatusCode.ServiceUnavailable, "Session refresh in progress")
-                }
-                KbffSessionResolution.Unauthorized, KbffSessionResolution.RefreshableChallengeOnly -> {
-                    call.clearKbffSessionIfNotClaimed()
-                    call.respondUnauthorized()
-                }
+        withTimeout(runtime.configuration.proxy.requestTimeoutMillis) {
+            val currentSession = resolveActiveProxySession(call, isolationKey, runtime) ?: return@withTimeout
+            val principalKey = resolvePrincipalKey(currentSession, isolationKey)
+            if (!runtime.perPrincipalLimiter.tryAcquire(principalKey)) {
+                call.respond(HttpStatusCode.TooManyRequests, "Too many concurrent requests for this user")
+                return@withTimeout
+            }
+            acquiredPrincipalKey = principalKey
+            if (!runtime.concurrencyLimiter.tryAcquire()) {
+                call.respond(HttpStatusCode.ServiceUnavailable, "Proxy capacity is full")
+                return@withTimeout
+            }
+            globalPermitAcquired = true
+            executeProxyRequest(
+                proxyHttpClient = runtime.proxyHttpClient,
+                endpoint = endpoint,
+                canonicalMethod = canonicalMethod,
+                targetUrl = targetUrl,
+                call = call,
+                session = currentSession,
+                maxRequestBytes = runtime.configuration.proxy.maxRequestBytes,
+                maxResponseBytes = runtime.configuration.proxy.maxResponseBytes
+            ) { responseStarted = true }
+        }
+    } catch (exception: Exception) {
+        handleProxyExecutionFailure(call, endpoint, exception, responseStarted)
+    } finally {
+        if (globalPermitAcquired) runtime.concurrencyLimiter.release()
+        acquiredPrincipalKey?.let(runtime.perPrincipalLimiter::release)
+        runtime.perSessionLimiter.release(isolationKey)
+    }
+}
+
+private suspend fun resolveActiveProxySession(
+    call: ApplicationCall,
+    isolationKey: SessionIsolationKey,
+    runtime: ProxyRuntime
+): KbffSession? {
+    val tracker = call.resolveKbffSessionTracker()
+    val refreshStorage = tracker?.storage as? KbffRefreshSessionStorage
+    val resolution = call.resolveCoordinatedKbffSession(
+        oidcService = runtime.oidcService,
+        refreshCoordinator = runtime.refreshCoordinator,
+        refreshWindowMillis = 10_000
+    )
+    return when (resolution) {
+        is KbffSessionResolution.Active -> {
+            if (refreshStorage == null && !isStandardSessionStorageActive(tracker, isolationKey.transportId)) {
+                runtime.refreshCoordinator.invalidate(isolationKey.transportId)
+                call.clearKbffSessionIfNotClaimed()
+                call.respondUnauthorized()
+                null
+            } else {
+                resolution.session
             }
         }
-    } catch (timeout: TimeoutCancellationException) {
-        logger.warn("Proxy request for endpoint {} exceeded its timeout", endpoint.path)
-        if (!responseStarted) call.respond(HttpStatusCode.GatewayTimeout, "Proxy request timed out")
-    } catch (_: ResponseSizeLimitExceededException) {
-        logger.warn("Proxy response for endpoint {} exceeded its size limit", endpoint.path)
-    } catch (_: RequestSizeLimitExceededException) {
-        if (!responseStarted) call.respond(HttpStatusCode.PayloadTooLarge, "Request body exceeds the configured size limit")
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (exception: Exception) {
-        logger.error(
-            "Proxy request failed for endpoint {} with error {}",
-            endpoint.path,
-            exception::class.simpleName
-        )
-        if (!responseStarted) call.respond(HttpStatusCode.BadGateway, "Downstream API unavailable")
-    } finally {
-        if (globalPermitAcquired) concurrencyLimiter.release()
-        acquiredPrincipalKey?.let(perPrincipalLimiter::release)
-        perSessionLimiter.release(isolationKey)
+        KbffSessionResolution.RefreshClaimedElsewhere -> {
+            call.response.headers.append(HttpHeaders.RetryAfter, "1")
+            call.respond(HttpStatusCode.ServiceUnavailable, "Session refresh in progress")
+            null
+        }
+        KbffSessionResolution.Unauthorized, KbffSessionResolution.RefreshableChallengeOnly -> {
+            call.clearKbffSessionIfNotClaimed()
+            call.respondUnauthorized()
+            null
+        }
+    }
+}
+
+private suspend fun handleProxyExecutionFailure(
+    call: ApplicationCall,
+    endpoint: ProxyEndpoint,
+    exception: Exception,
+    responseStarted: Boolean
+) {
+    when (exception) {
+        is TimeoutCancellationException -> {
+            logger.warn("Proxy request for endpoint {} exceeded its timeout", endpoint.path)
+            if (!responseStarted) call.respond(HttpStatusCode.GatewayTimeout, "Proxy request timed out")
+        }
+        is ResponseSizeLimitExceededException -> {
+            logger.warn("Proxy response for endpoint {} exceeded its size limit", endpoint.path)
+        }
+        is RequestSizeLimitExceededException -> {
+            if (!responseStarted) call.respond(HttpStatusCode.PayloadTooLarge, "Request body exceeds the configured size limit")
+        }
+        is CancellationException -> throw exception
+        else -> {
+            logger.error("Proxy request failed for endpoint {} with error {}", endpoint.path, exception::class.simpleName)
+            if (!responseStarted) call.respond(HttpStatusCode.BadGateway, "Downstream API unavailable")
+        }
     }
 }
 
@@ -704,40 +707,33 @@ private suspend fun refreshWithAuthoritativeStorageOutcome(
 ): SessionRefreshCoordinator.RefreshOutcome {
     val lockNow = System.currentTimeMillis()
     val snapshot = refreshStorage.readRefreshSnapshot(transportId)
-    if (snapshot == null) {
-        return awaitRemoteClaimOutcome(transportId, tracker, refreshStorage, window)
-    }
+        ?: return awaitRemoteClaimOutcome(transportId, tracker, refreshStorage, window)
 
-    val currentStored = runCatching { tracker.serializer.deserialize(snapshot.value) }.getOrNull()
+    val currentStored = deserializeValidSession(snapshot.value, tracker, lockNow)
         ?: return SessionRefreshCoordinator.RefreshOutcome.Failed
-    if (!currentStored.hasValidSessionId() || currentStored.isExpired(lockNow)) {
-        return SessionRefreshCoordinator.RefreshOutcome.Failed
-    }
-
-    val currentExpiresAt = currentStored.expiresAt
-    if (
-        !currentStored.accessToken.isNullOrBlank() &&
-        currentExpiresAt != null &&
-        currentExpiresAt > lockNow + window
-    ) {
+    if (isSessionAccessTokenFresh(currentStored, lockNow, window)) {
         return SessionRefreshCoordinator.RefreshOutcome.Refreshed(currentStored)
     }
-
     if (oidcService == null) {
         return SessionRefreshCoordinator.RefreshOutcome.Failed
     }
 
     val claim = refreshStorage.claimRefresh(transportId, snapshot.generation, snapshot.refreshGeneration)
         ?: return awaitRemoteClaimOutcome(transportId, tracker, refreshStorage, window)
+    return executeClaimedRefresh(transportId, claim, tracker, refreshStorage, oidcService, lockNow)
+}
 
-    val claimedSession = runCatching { tracker.serializer.deserialize(claim.value) }.getOrNull()
-    val refreshToken = claimedSession?.refreshToken
-    if (
-        claimedSession == null ||
-        !claimedSession.hasValidSessionId() ||
-        claimedSession.isExpired(lockNow) ||
-        refreshToken.isNullOrBlank()
-    ) {
+private suspend fun executeClaimedRefresh(
+    transportId: String,
+    claim: com.knowledgespike.feature.kbff.domain.repository.KbffRefreshClaim,
+    tracker: SessionTrackerById<KbffSession>,
+    refreshStorage: KbffRefreshSessionStorage,
+    oidcService: OidcService,
+    lockNow: Long
+): SessionRefreshCoordinator.RefreshOutcome {
+    val claimedSession = deserializeValidSession(claim.value, tracker, lockNow)
+    val refreshToken = claimedSession?.refreshToken?.takeIf { it.isNotBlank() }
+    if (claimedSession == null || refreshToken == null) {
         logger.warn("Access token expired and claimed session cannot be refreshed")
         refreshStorage.invalidateRefresh(transportId, claim)
         return SessionRefreshCoordinator.RefreshOutcome.Failed
@@ -751,14 +747,7 @@ private suspend fun refreshWithAuthoritativeStorageOutcome(
         throw cancelled
     }
     val commitNow = System.currentTimeMillis()
-    if (
-        refreshedSession == null ||
-        !refreshedSession.hasValidSessionId() ||
-        refreshedSession.isExpired(commitNow) ||
-        refreshedSession.accessToken.isNullOrBlank() ||
-        refreshedSession.expiresAt == null ||
-        refreshedSession.expiresAt <= commitNow
-    ) {
+    if (refreshedSession == null || !isSessionAccessTokenFresh(refreshedSession, commitNow, windowMillis = 0)) {
         refreshStorage.invalidateRefresh(transportId, claim)
         return SessionRefreshCoordinator.RefreshOutcome.Failed
     }
@@ -770,6 +759,22 @@ private suspend fun refreshWithAuthoritativeStorageOutcome(
         return SessionRefreshCoordinator.RefreshOutcome.Failed
     }
     return SessionRefreshCoordinator.RefreshOutcome.Refreshed(activeSession)
+}
+
+private fun deserializeValidSession(
+    raw: String,
+    tracker: SessionTrackerById<KbffSession>,
+    nowMillis: Long
+): KbffSession? = runCatching { tracker.serializer.deserialize(raw) }
+    .getOrNull()
+    ?.takeIf { it.hasValidSessionId() && !it.isExpired(nowMillis) }
+
+private fun isSessionAccessTokenFresh(session: KbffSession, nowMillis: Long, windowMillis: Int): Boolean {
+    val expiresAt = session.expiresAt ?: return false
+    return session.hasValidSessionId() &&
+        !session.isExpired(nowMillis) &&
+        !session.accessToken.isNullOrBlank() &&
+        expiresAt > nowMillis + windowMillis
 }
 
 private suspend fun awaitRemoteClaimOutcome(
@@ -784,48 +789,33 @@ private suspend fun awaitRemoteClaimOutcome(
         val now = System.currentTimeMillis()
         val snapshot = refreshStorage.readRefreshSnapshot(transportId)
         if (snapshot != null) {
-            val session = runCatching { tracker.serializer.deserialize(snapshot.value) }.getOrNull()
-                ?: return SessionRefreshCoordinator.RefreshOutcome.Failed
-            val expiresAt = session.expiresAt
-            return if (
-                session.hasValidSessionId() &&
-                !session.isExpired(now) &&
-                !session.accessToken.isNullOrBlank() &&
-                expiresAt != null &&
-                expiresAt > now + minOf(window, 0)
-            ) {
-                SessionRefreshCoordinator.RefreshOutcome.Refreshed(session)
-            } else {
-                SessionRefreshCoordinator.RefreshOutcome.Failed
-            }
+            return evaluateRefreshSnapshot(snapshot, tracker, now, window)
         }
-        val activeClaim = refreshStorage.readClaimedSessionSnapshot(transportId)
-        if (activeClaim == null) {
+        if (refreshStorage.readClaimedSessionSnapshot(transportId) == null) {
             val finalSnapshot = refreshStorage.readRefreshSnapshot(transportId)
-            if (finalSnapshot != null) {
-                val session = runCatching { tracker.serializer.deserialize(finalSnapshot.value) }.getOrNull()
-                    ?: return SessionRefreshCoordinator.RefreshOutcome.Failed
-                val checkNow = System.currentTimeMillis()
-                val expiresAt = session.expiresAt
-                return if (
-                    session.hasValidSessionId() &&
-                    !session.isExpired(checkNow) &&
-                    !session.accessToken.isNullOrBlank() &&
-                    expiresAt != null &&
-                    expiresAt > checkNow + minOf(window, 0)
-                ) {
-                    SessionRefreshCoordinator.RefreshOutcome.Refreshed(session)
-                } else {
-                    SessionRefreshCoordinator.RefreshOutcome.Failed
-                }
-            }
-            return SessionRefreshCoordinator.RefreshOutcome.Failed
+                ?: return SessionRefreshCoordinator.RefreshOutcome.Failed
+            return evaluateRefreshSnapshot(finalSnapshot, tracker, System.currentTimeMillis(), window)
         }
         attempts += 1
         if (now >= deadline || attempts >= REMOTE_CLAIM_MAX_ATTEMPTS) {
             return SessionRefreshCoordinator.RefreshOutcome.ClaimedElsewhere
         }
         delay(REMOTE_CLAIM_POLL_MILLIS)
+    }
+}
+
+private fun evaluateRefreshSnapshot(
+    snapshot: com.knowledgespike.feature.kbff.domain.repository.KbffRefreshSnapshot,
+    tracker: SessionTrackerById<KbffSession>,
+    nowMillis: Long,
+    window: Int
+): SessionRefreshCoordinator.RefreshOutcome {
+    val session = deserializeValidSession(snapshot.value, tracker, nowMillis)
+        ?: return SessionRefreshCoordinator.RefreshOutcome.Failed
+    return if (isSessionAccessTokenFresh(session, nowMillis, minOf(window, 0))) {
+        SessionRefreshCoordinator.RefreshOutcome.Refreshed(session)
+    } else {
+        SessionRefreshCoordinator.RefreshOutcome.Failed
     }
 }
 
@@ -1160,7 +1150,13 @@ internal fun sanitizeUpstreamLocation(rawLocation: String, endpoint: ProxyEndpoi
         logger.warn("Stripped disallowed upstream Location header for proxy endpoint {}", endpoint.path)
         return null
     }
+    val rewrittenPath = rewriteUpstreamLocationPath(endpoint, endpointUri, locationUri) ?: return null
+    val query = locationUri.rawQuery?.let { "?$it" }.orEmpty()
+    val fragment = locationUri.rawFragment?.let { "#$it" }.orEmpty()
+    return "$rewrittenPath$query$fragment"
+}
 
+private fun rewriteUpstreamLocationPath(endpoint: ProxyEndpoint, endpointUri: URI, locationUri: URI): String? {
     val basePath = endpointUri.rawPath.orEmpty().removeSuffix("/")
     val locPath = locationUri.rawPath.orEmpty()
     if (!basePath.isSafeRedirectPath() || !locPath.isSafeRedirectPath() || !locPath.isWithinBasePath(basePath)) return null
@@ -1168,18 +1164,9 @@ internal fun sanitizeUpstreamLocation(rawLocation: String, endpoint: ProxyEndpoi
     val trimmedPath = endpoint.path.trim('/')
     val bffPrefix = if (trimmedPath.isEmpty()) "" else "/$trimmedPath"
     if (bffPrefix.isNotEmpty() && !bffPrefix.isSafeRedirectPath()) return null
-    val normalizedTail = when {
-        relativeTail.isEmpty() -> ""
-        relativeTail.startsWith("/") -> relativeTail
-        else -> "/$relativeTail"
-    }
+    val normalizedTail = if (relativeTail.isEmpty() || relativeTail.startsWith("/")) relativeTail else "/$relativeTail"
     val rewrittenPath = "$bffPrefix$normalizedTail".ifEmpty { "/" }
-    if (!rewrittenPath.startsWith("/") || rewrittenPath.startsWith("//") || !rewrittenPath.isSafeRedirectPath()) {
-        return null
-    }
-    val query = locationUri.rawQuery?.let { "?$it" }.orEmpty()
-    val fragment = locationUri.rawFragment?.let { "#$it" }.orEmpty()
-    return "$rewrittenPath$query$fragment"
+    return rewrittenPath.takeIf { it.startsWith("/") && !it.startsWith("//") && it.isSafeRedirectPath() }
 }
 
 private fun resolveSafeRedirect(rawLocation: String, targetUrl: Url): URI? {

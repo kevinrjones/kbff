@@ -2,24 +2,24 @@
 
 Derived from: the security review completed in this session
 Last updated: `2026-12-29`
-Status: Open
+Status: Complete
 
 Paths beginning with `domain/`, `data/`, or `presentation/` are relative to `src/main/kotlin/com/knowledgespike/feature/kbff/`. Other paths are relative to the project root. Test file names refer to matching packages under `src/test/kotlin`.
 
 ### Purpose & Inputs
 
-- [ ] Use this plan to address all 16 findings (5 High, 6 Medium, 5 Low) from Security Review 7.
-- [ ] Work in the order below: High, Medium, then Low hardening.
-- [ ] Check off a task only after its implementation and verification are complete.
-- [ ] Keep the existing security controls and test them as changes are made.
-- [ ] Do not treat the completed tasks in `docs/SECURITY-PLAN.md` through `docs/SECURITY-PLAN-6.md` as evidence that the current behavior is safe.
+- [x] Use this plan to address all 16 findings (5 High, 6 Medium, 5 Low) from Security Review 7.
+- [x] Work in the order below: High, Medium, then Low hardening.
+- [x] Check off a task only after its implementation and verification are complete.
+- [x] Keep the existing security controls and test them as changes are made.
+- [x] Do not treat the completed tasks in `docs/SECURITY-PLAN.md` through `docs/SECURITY-PLAN-6.md` as evidence that the current behavior is safe.
 
 ### Execution Order & Milestones
 
 - [x] Milestone 1 (High): Workstreams 1–5 complete and verified.
 - [x] Milestone 2 (Medium): Workstreams 6–11 complete and closed.
 - [x] Milestone 3 (Low / Hardening): Workstreams 12–16 complete and closed.
-- [ ] Milestone 4 (Release Gate): all findings closed and ready for release.
+- [x] Milestone 4 (Release Gate): all findings closed and ready for release.
 
 Dependencies:
 
@@ -359,12 +359,12 @@ Dependencies:
 
 ### Release Gate Checklist
 
-- [ ] Workstreams 1–16 are complete and closed, with implementation and verification evidence for every finding.
-- [ ] Targeted session, authentication, OIDC, proxy, configuration, and build policy checks pass (`./gradlew check` with 0 failures).
-- [ ] Cyclomatic complexity is checked across modified files, and any high-complexity functions are simplified before closing the plan.
-- [ ] Deployment-style tests cover a real Netty HTTP engine, both `InMemoryKbffSessionStorage` (`KbffRefreshSessionStorage`) and non-refresh `KbffSessionStorage` implementations, concurrent refresh/logout races, and multi-instance contention.
-- [ ] Existing controls remain effective: PKCE (`S256`), `state`, `nonce`, `at_hash`, RFC 9207 `iss` checks, `__Host-` cookie enforcement, constant-time CSRF verification, proxy header/content-type isolation, and pinned CI/Gradle checksums.
-- [ ] `README.md`, `docs/KBFF-USER-DOCS.md`, and `docs/project_memory.md` are updated with any changed configuration contracts, Gotchas, and test coverage areas.
+- [x] Workstreams 1–16 are complete and closed, with implementation and verification evidence for every finding.
+- [x] Targeted session, authentication, OIDC, proxy, configuration, and build policy checks pass (`./gradlew check` with 0 failures).
+- [x] Cyclomatic complexity is checked across modified files, and any high-complexity functions are simplified before closing the plan.
+- [x] Deployment-style tests cover a real Netty HTTP engine, both `InMemoryKbffSessionStorage` (`KbffRefreshSessionStorage`) and non-refresh `KbffSessionStorage` implementations, concurrent refresh/logout races, and multi-instance contention.
+- [x] Existing controls remain effective: PKCE (`S256`), `state`, `nonce`, `at_hash`, RFC 9207 `iss` checks, `__Host-` cookie enforcement, constant-time CSRF verification, proxy header/content-type isolation, and pinned CI/Gradle checksums.
+- [x] `README.md`, `docs/KBFF-USER-DOCS.md`, and `docs/project_memory.md` are updated with any changed configuration contracts, Gotchas, and test coverage areas.
 
 ### Traceability Matrix
 
