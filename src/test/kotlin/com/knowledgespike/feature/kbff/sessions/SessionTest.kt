@@ -2,18 +2,28 @@ package com.knowledgespike.feature.kbff.sessions
 
 import com.knowledgespike.feature.kbff.data.repository.InMemoryKbffSessionStorage
 import com.knowledgespike.feature.kbff.domain.model.KbffClaim
+import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
+import com.knowledgespike.feature.kbff.domain.service.OidcService
+import com.knowledgespike.feature.kbff.presentation.route.kbffAuthRoutes
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
+import io.ktor.serialization.kotlinx.json.*
 import io.ktor.server.application.*
+import io.ktor.server.plugins.contentnegotiation.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.sessions.*
 import io.ktor.server.testing.*
+import io.mockk.mockk
+import kotlinx.serialization.Serializable
 import kotlin.test.*
 
 class SessionTest {
+
+    @Serializable
+    data class OtherSession(val cartId: String)
 
     @Test
     fun testSessionCookieAttributes() = testApplication {
@@ -54,5 +64,93 @@ class SessionTest {
             header(HttpHeaders.Cookie, setCookie.substringBefore(";"))
         }
         assertEquals("admin", response2.bodyAsText())
+    }
+
+    @Test
+    fun `multiple server-side session cookies never cross-contaminate transport IDs across OtherSession and KbffSession`() = testApplication {
+        val otherStorage = InMemoryKbffSessionStorage(trackRevokedSessionIds = false)
+        val kbffStorage = InMemoryKbffSessionStorage()
+        val config = KbffConfiguration().apply {
+            environment(isProduction = false)
+            oidc {
+                authority = "https://auth.example.com"
+                clientId = "client"
+                clientSecret = "secret"
+                redirectUri = "http://localhost:8080/signin-oidc"
+            }
+            security { enableCsrf = false }
+        }
+
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) {
+                cookie<OtherSession>("OTHER_SESSION", otherStorage)
+                cookie<KbffSession>("KBFF_SESSION", kbffStorage)
+            }
+            routing {
+                kbffAuthRoutes(mockk<OidcService>(relaxed = true), config, sessionStorage = kbffStorage)
+                get("/seed-other") {
+                    call.sessions.set(OtherSession(cartId = "cart-1"))
+                    call.respondText("ok")
+                }
+                get("/seed-kbff-with-other") {
+                    val other = call.sessions.get<OtherSession>()
+                    val now = System.currentTimeMillis()
+                    call.sessions.set(
+                        KbffSession(
+                            sessionId = "kbff-sid-1",
+                            accessToken = "at-1",
+                            csrfToken = "csrf-1",
+                            expiresAt = now + 60_000,
+                            createdAt = now,
+                            lastAccessedAt = now,
+                            claims = listOf(KbffClaim("sub", "user-1"))
+                        )
+                    )
+                    call.respondText("other=${other?.cartId}")
+                }
+                get("/mutate-both") {
+                    val other = call.sessions.get<OtherSession>()!!
+                    val kbff = call.sessions.get<KbffSession>()!!
+                    call.sessions.set(other.copy(cartId = "cart-2"))
+                    call.sessions.set(kbff.copy(claims = kbff.claims + KbffClaim("name", "Updated")))
+                    call.respondText("mutated")
+                }
+                get("/read-both") {
+                    val other = call.sessions.get<OtherSession>()
+                    val kbff = call.sessions.get<KbffSession>()
+                    call.respondText("cart=${other?.cartId};sub=${kbff?.claims?.find { it.type == "sub" }?.value};name=${kbff?.claims?.find { it.type == "name" }?.value}")
+                }
+            }
+        }
+
+        val otherCookie = client.get("/seed-other").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val otherTransportId = otherCookie.substringAfter("=")
+
+        val seedKbffRes = client.get("/seed-kbff-with-other") {
+            header(HttpHeaders.Cookie, otherCookie)
+        }
+        assertEquals("other=cart-1", seedKbffRes.bodyAsText())
+        val kbffCookie = seedKbffRes.headers.getAll(HttpHeaders.SetCookie).orEmpty()
+            .first { it.startsWith("KBFF_SESSION=") }
+            .substringBefore(";")
+        val kbffTransportId = kbffCookie.substringAfter("=")
+
+        // Transport IDs must be strictly distinct and stored only in their respective SessionStorage
+        assertNotEquals(otherTransportId, kbffTransportId)
+        assertTrue(otherStorage.readSession(kbffTransportId).isLeft())
+        assertTrue(kbffStorage.readSession(otherTransportId).isLeft())
+
+        val mutateRes = client.get("/mutate-both") {
+            header(HttpHeaders.Cookie, "$otherCookie; $kbffCookie")
+        }
+        assertEquals(HttpStatusCode.OK, mutateRes.status)
+
+        val readBothRes = client.get("/read-both") {
+            header(HttpHeaders.Cookie, "$otherCookie; $kbffCookie")
+        }
+        assertEquals("cart=cart-2;sub=user-1;name=Updated", readBothRes.bodyAsText())
+        assertTrue(otherStorage.readSession(kbffTransportId).isLeft())
+        assertTrue(kbffStorage.readSession(otherTransportId).isLeft())
     }
 }

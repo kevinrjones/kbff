@@ -1,6 +1,7 @@
 package com.knowledgespike.feature.kbff.presentation.auth
 
 import com.knowledgespike.feature.kbff.domain.model.KbffClaim
+import com.knowledgespike.feature.kbff.domain.model.KbffConfiguration
 import com.knowledgespike.feature.kbff.domain.model.KbffSession
 import com.knowledgespike.feature.kbff.domain.model.SecurityConfiguration
 import com.knowledgespike.feature.kbff.domain.service.OidcService
@@ -12,6 +13,7 @@ import com.knowledgespike.feature.kbff.presentation.route.installKbffRefreshSess
 import com.knowledgespike.feature.kbff.presentation.route.normalizeReturnUrl
 import com.knowledgespike.feature.kbff.presentation.route.resolveCoordinatedKbffSession
 import com.knowledgespike.feature.kbff.presentation.route.resolveKbffTransportSessionId
+import com.knowledgespike.feature.kbff.presentation.route.validateKbffSessionConfiguration
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.auth.*
@@ -19,6 +21,7 @@ import io.ktor.server.plugins.origin
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.sessions.*
+import io.ktor.util.AttributeKey
 import java.net.URI
 
 /**
@@ -80,7 +83,13 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
      */
     private val validate = config.validate
     private val security = config.security
+    private val securityExplicitlySet = config.securityExplicitlySet
     private val configuredOidcService = config.oidcService
+    private val snapshotConfiguration = config.snapshotConfiguration
+
+    init {
+        security.validate()
+    }
 
     /**
      * Configuration class for the `KbffOidcAuthenticationProvider`.
@@ -97,7 +106,14 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
      * @param name The name of the authentication provider.
      */
     class Config internal constructor(name: String?) : AuthenticationProvider.Config(name) {
+        internal var securityExplicitlySet: Boolean = false
+        internal var snapshotConfiguration: KbffConfiguration? = null
         var security: SecurityConfiguration = SecurityConfiguration()
+            set(value) {
+                value.validate()
+                securityExplicitlySet = true
+                field = value
+            }
         var oidcService: OidcService? = null
         /**
          * Specifies the path used for login redirection.
@@ -287,7 +303,14 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
      * @param context The [AuthenticationContext] containing call and session information used during authentication.
      */
     override suspend fun onAuthenticate(context: AuthenticationContext) {
-        context.call.application.installKbffRefreshSessionBridge()
+        val app = context.call.application
+        snapshotConfiguration?.let { cfg ->
+            if (app.attributes.getOrNull(KBFF_OIDC_COOKIE_VALIDATED) != true) {
+                validateKbffSessionConfiguration(app, cfg)
+                app.attributes.put(KBFF_OIDC_COOKIE_VALIDATED, true)
+            }
+        }
+        app.installKbffRefreshSessionBridge()
         val transportId = context.call.resolveKbffTransportSessionId()
         if (transportId == null) {
             context.challenge("kbff-oidc", AuthenticationFailedCause.NoCredentials) { challenge, _ ->
@@ -298,7 +321,7 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
         }
 
         val effectiveOidcService = configuredOidcService
-            ?: context.call.application.attributes.getOrNull(KbffOidcServiceKey)
+            ?: app.attributes.getOrNull(KbffOidcServiceKey)
         val session = when (
             val resolution = context.call.resolveCoordinatedKbffSession(
                 oidcService = effectiveOidcService,
@@ -329,7 +352,12 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
             }
         }
 
-        if (!context.call.verifyCsrfToken(security, session)) {
+        val effectiveSecurity = if (securityExplicitlySet) {
+            security
+        } else {
+            app.attributes.getOrNull(CSRF_CONFIGURATION) ?: security
+        }
+        if (!context.call.verifyCsrfToken(effectiveSecurity, session)) {
             context.call.response.header(HttpHeaders.CacheControl, "no-store")
             context.call.respond(HttpStatusCode.Forbidden, "CSRF verification failed")
             return
@@ -359,6 +387,22 @@ class KbffOidcAuthenticationProvider internal constructor(config: Config) : Auth
  *                  authentication provider. Use this block to specify validation logic,
  *                  challenge behavior, or other customizations.
  */
+private val KBFF_OIDC_COOKIE_VALIDATED = AttributeKey<Boolean>("KbffOidcCookieValidated")
+
+fun AuthenticationConfig.kbffOidc(
+    name: String? = null,
+    configuration: KbffConfiguration,
+    configure: KbffOidcAuthenticationProvider.Config.() -> Unit = {}
+) {
+    val snapshot = configuration.snapshot().apply { validate() }
+    val provider = KbffOidcAuthenticationProvider.Config(name).apply {
+        security = snapshot.security
+        snapshotConfiguration = snapshot
+        configure()
+    }
+    register(KbffOidcAuthenticationProvider(provider))
+}
+
 fun AuthenticationConfig.kbffOidc(
     name: String? = null,
     configure: KbffOidcAuthenticationProvider.Config.() -> Unit = {}

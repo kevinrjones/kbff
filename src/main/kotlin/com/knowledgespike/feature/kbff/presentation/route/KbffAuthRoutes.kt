@@ -31,9 +31,6 @@ import kotlinx.serialization.json.put
 import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("com.knowledgespike.feature.kbff.presentation.route.KbffAuthRoutes")
-// Matches Ktor SessionTrackerById's internal session ID attribute key so login can install a new,
-// server-generated transport ID. Verified by KbffAuthRoutesTest.`callback rotates server-side session identifier`.
-private val KTOR_SESSION_ID_ATTRIBUTE = AttributeKey<String>("SessionId")
 private const val LOGIN_TRANSACTION_PREFIX = "kbff-login-transaction-"
 private const val LOGIN_BINDING_COOKIE = "KBFF_LOGIN_BINDING"
 private const val BROWSER_GENERATION_COOKIE = "KBFF_BROWSER_GENERATION"
@@ -339,7 +336,7 @@ fun Route.kbffAuthRoutes(
         maxClients = maxLoginClients
     )
     val config = configuration.snapshot().apply { validate() }
-    validateKbffSessionConfiguration(application, config, sessionStorage)
+    validateKbffSessionConfiguration(application, config, sessionStorage, requireExplicitSessionStorage = true)
     application.installKbffRefreshSessionBridge()
     application.attributes.put(KbffOidcServiceKey, oidcService)
     val refreshCoordinator = application.attributes.computeIfAbsent(KbffRefreshCoordinatorKey) {
@@ -650,8 +647,7 @@ fun Route.kbffAuthRoutes(
                             refreshCoordinator?.invalidate(claimedPriorContext.transportId)
                         }
                     }
-                    call.attributes.put(KTOR_SESSION_ID_ATTRIBUTE, rotatedTransportId)
-                    call.sessions.set(finalSession)
+                    call.persistKbffSessionDirectly(rotatedTransportId, finalSession)
                     call.clearLoginBindingCookie(cookieName, config)
                     call.respondRedirect(redirectUrl)
                 }
@@ -763,6 +759,13 @@ fun Route.kbffAuthRoutes(
     route("/bff/user") {
         get {
             call.disableAuthCaching()
+            if (!call.isAllowedUserFetchMetadata()) {
+                call.respond(
+                    HttpStatusCode.Forbidden,
+                    KbffErrorResponse("forbidden", "Cross-site or navigation request is not permitted")
+                )
+                return@get
+            }
             val session = when (
                 val resolution = call.resolveCoordinatedKbffSession(
                     oidcService = oidcService,
@@ -785,6 +788,12 @@ fun Route.kbffAuthRoutes(
                     return@get
                 }
             }
+            val csrfToken = session.csrfToken?.takeIf { it.isNotBlank() }
+            if (csrfToken == null) {
+                call.clearKbffSessionIfNotClaimed()
+                call.respondUnauthorized()
+                return@get
+            }
 
             val exposedClaimTypes = config.security.exposedClaims.toSet()
             val mergedClaims = mergeSignedAndUserInfoClaims(session.claims, session.userInfoClaims)
@@ -800,7 +809,7 @@ fun Route.kbffAuthRoutes(
                         })
                     }
                 })
-                put("csrfToken", session.csrfToken)
+                put("csrfToken", csrfToken)
             }
             call.respond(claimsArray)
         }
@@ -862,60 +871,6 @@ private suspend fun ApplicationCall.resolveLogoutSessionContext(
     return LogoutSessionContext(storage, transportId, claimedSession, snapshot)
 }
 
-@OptIn(InternalAPI::class)
-internal fun validateKbffSessionConfiguration(
-    application: Application,
-    configuration: KbffConfiguration,
-    sessionStorage: KbffSessionStorage?
-) {
-    val provider = application.attributes.getOrNull(SessionProvidersKey)
-        ?.singleOrNull { it.type == KbffSession::class }
-
-    if (sessionStorage != null) {
-        if (provider == null) {
-            throw IllegalStateException("Ktor Sessions plugin must register cookie<KbffSession>(..., sessionStorage) before kbffAuthRoutes")
-        }
-        val tracker = provider.tracker as? SessionTrackerById<*>
-            ?: throw IllegalStateException("Server-side SessionTrackerById storage is required for KbffSession")
-        if (tracker.storage !== sessionStorage) {
-            throw IllegalStateException("kbffAuthRoutes sessionStorage must be the exact same instance registered in Ktor Sessions")
-        }
-    }
-
-    if (!configuration.isProduction) return
-
-    if (sessionStorage == null || provider == null) {
-        throw IllegalStateException("Production mode requires server-side KbffSession storage registered in Ktor Sessions")
-    }
-    if (provider.tracker !is SessionTrackerById<*>) {
-        throw IllegalStateException("Production mode requires server-side SessionTrackerById for KbffSession")
-    }
-    val cookieTransport = provider.transport as? SessionTransportCookie
-        ?: throw IllegalStateException("Production mode requires cookie-based SessionTransportCookie for KbffSession")
-    if (!cookieTransport.name.startsWith("__Host-")) {
-        throw IllegalStateException("Production KbffSession cookie name must use the '__Host-' prefix")
-    }
-    val cookie = cookieTransport.configuration
-    if (!cookie.httpOnly) {
-        throw IllegalStateException("Production KbffSession cookie must set httpOnly = true")
-    }
-    if (!cookie.secure) {
-        throw IllegalStateException("Production KbffSession cookie must set secure = true")
-    }
-    if (cookie.path != "/") {
-        throw IllegalStateException("Production KbffSession cookie must set path = \"/\"")
-    }
-    if (cookie.domain != null) {
-        throw IllegalStateException("Production KbffSession cookie must not set domain")
-    }
-    val sameSite = cookie.extensions.entries
-        .firstOrNull { (k, _) -> k.equals("SameSite", ignoreCase = true) }
-        ?.value
-    if (sameSite == null || (!sameSite.equals("Lax", ignoreCase = true) && !sameSite.equals("Strict", ignoreCase = true))) {
-        throw IllegalStateException("Production KbffSession cookie must set SameSite=Lax or SameSite=Strict")
-    }
-}
-
 private val AUTH_SECURE_RANDOM = java.security.SecureRandom()
 
 private fun generateSecureToken(): String {
@@ -930,9 +885,34 @@ private fun ApplicationCall.isSameOriginExpiredSessionLogout(security: SecurityC
     return fetchSite.equals("same-origin", ignoreCase = true) && hasCustomCsrfHeader
 }
 
+private val ALLOWED_USER_FETCH_SITES = setOf("same-origin", "none")
+private val DISALLOWED_USER_FETCH_DESTS = setOf("document", "iframe", "frame", "embed", "object")
+private val DISALLOWED_USER_FETCH_MODES = setOf("navigate", "nested-navigate")
+
+private fun ApplicationCall.isAllowedUserFetchMetadata(): Boolean {
+    val fetchSites = request.headers.getAll("Sec-Fetch-Site").orEmpty()
+    if (fetchSites.isNotEmpty()) {
+        if (fetchSites.size > 1 || fetchSites.single().trim().lowercase() !in ALLOWED_USER_FETCH_SITES) {
+            return false
+        }
+    }
+    val fetchDests = request.headers.getAll("Sec-Fetch-Dest").orEmpty()
+    if (fetchDests.any { it.trim().lowercase() in DISALLOWED_USER_FETCH_DESTS }) {
+        return false
+    }
+    val fetchModes = request.headers.getAll("Sec-Fetch-Mode").orEmpty()
+    if (fetchModes.any { it.trim().lowercase() in DISALLOWED_USER_FETCH_MODES }) {
+        return false
+    }
+    return true
+}
+
 private fun ApplicationCall.disableAuthCaching() {
     response.headers.append(HttpHeaders.CacheControl, "no-store")
     response.headers.append(HttpHeaders.Pragma, "no-cache")
+    if (response.headers["X-Content-Type-Options"] == null) {
+        response.headers.append("X-Content-Type-Options", "nosniff")
+    }
 }
 
 private fun ApplicationCall.kbffSessionTransportId(): String? = resolveKbffTransportSessionId()

@@ -162,44 +162,44 @@ Dependencies:
 ### Workstream 7: `/bff/user` Fetch-Metadata Guards and `nosniff` Enforcement (Medium)
 
 #### Objective
-- [ ] Protect `/bff/user` from cross-site or top-level navigation disclosure, enforce `X-Content-Type-Options: nosniff` directly on auth routes, and fail closed when `csrfToken` is absent (`MEDIUM-2`).
+- [x] Protect `/bff/user` from cross-site or top-level navigation disclosure, enforce `X-Content-Type-Options: nosniff` directly on auth routes, and fail closed when `csrfToken` is absent (`MEDIUM-2`).
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt` and `KbffAuthRoutesTest.kt`.
+- [x] `presentation/route/KbffAuthRoutes.kt` and `KbffAuthRoutesTest.kt`.
 
 #### Implementation steps
-- [ ] Reject `/bff/user` requests with `403 Forbidden` when `Sec-Fetch-Site` is present and not `same-origin` or `none`, or when `Sec-Fetch-Dest` indicates navigation or document embedding (`document`, `iframe`, `frame`, `embed`, `object`).
-- [ ] Set `X-Content-Type-Options: nosniff` directly on auth route responses even when `installKbffSecurityHeaders` is not installed.
-- [ ] Fail closed (`401` or `403`) on `/bff/user` if `session.csrfToken.isNullOrBlank()`.
+- [x] Reject `/bff/user` requests with `403 Forbidden` when `Sec-Fetch-Site` is present and not `same-origin` or `none`, or when `Sec-Fetch-Dest` indicates navigation or document embedding (`document`, `iframe`, `frame`, `embed`, `object`).
+- [x] Set `X-Content-Type-Options: nosniff` directly on auth route responses even when `installKbffSecurityHeaders` is not installed.
+- [x] Fail closed (`401` or `403`) on `/bff/user` if `session.csrfToken.isNullOrBlank()`.
 
 #### Test updates
-- [ ] Test `GET /bff/user` with `Sec-Fetch-Site: cross-site`, `Sec-Fetch-Site: same-site`, and `Sec-Fetch-Dest: document` / `iframe`, confirming `403 Forbidden`.
-- [ ] Test `GET /bff/user` with `Sec-Fetch-Site: same-origin` and `Sec-Fetch-Mode: cors`, confirming `200 OK` and `X-Content-Type-Options: nosniff`, and confirm sessions with null or blank `csrfToken` fail closed.
+- [x] Test `GET /bff/user` with `Sec-Fetch-Site: cross-site`, `Sec-Fetch-Site: same-site`, and `Sec-Fetch-Dest: document` / `iframe`, confirming `403 Forbidden`.
+- [x] Test `GET /bff/user` with `Sec-Fetch-Site: same-origin` and `Sec-Fetch-Mode: cors`, confirming `200 OK` and `X-Content-Type-Options: nosniff`, and confirm sessions with null or blank `csrfToken` fail closed.
 
 #### Done criteria
-- [ ] Browser navigations and cross-site subresource requests to `/bff/user` are rejected, `nosniff` is always sent, and `/bff/user` never returns `"csrfToken": null`.
+- [x] Browser navigations and cross-site subresource requests to `/bff/user` are rejected, `nosniff` is always sent, and `/bff/user` never returns `"csrfToken": null`.
 
 ### Workstream 8: Standalone Cookie Validation, `kbffOidc` CSRF Alignment, and Session-ID Attribute Isolation (Medium)
 
 #### Objective
-- [ ] Enforce production cookie validation across all KBFF entry points, keep `kbffOidc` CSRF settings synchronized with `KbffConfiguration`, and isolate `KbffSession` transport IDs from other Ktor session cookies (`MEDIUM-3`).
+- [x] Enforce production cookie validation across all KBFF entry points, keep `kbffOidc` CSRF settings synchronized with `KbffConfiguration`, and isolate `KbffSession` transport IDs from other Ktor session cookies (`MEDIUM-3`).
 
 #### Affected files
-- [ ] `presentation/route/KbffAuthRoutes.kt`, `presentation/route/KbffProxyRoutes.kt`, `presentation/auth/KbffSecurity.kt`, and `presentation/auth/KbffOidcAuthenticationProvider.kt`.
-- [ ] `README.md`, `docs/KBFF-USER-DOCS.md`, `KbffProxyRoutesTest.kt`, `KbffOidcAuthenticationProviderTest.kt`, and `SessionTest.kt`.
+- [x] `presentation/route/KbffAuthRoutes.kt`, `presentation/route/KbffProxyRoutes.kt`, `presentation/auth/KbffSecurity.kt`, and `presentation/auth/KbffOidcAuthenticationProvider.kt`.
+- [x] `README.md`, `docs/KBFF-USER-DOCS.md`, `KbffProxyRoutesTest.kt`, `KbffOidcAuthenticationProviderTest.kt`, and `SessionTest.kt`.
 
 #### Implementation steps
-- [ ] Call `validateKbffSessionConfiguration` from `kbffProxyRoutes`, `installKbffCsrfProtection`, and `kbffOidc` (when application context is available) so split services without `kbffAuthRoutes` enforce production `__Host-`, `Secure`, `HttpOnly`, and `SameSite` rules at startup.
-- [ ] Provide a `kbffOidc` overload or configuration helper accepting `KbffConfiguration`, validate `KbffOidcAuthenticationProvider.Config.security` directly, and update `docs/KBFF-USER-DOCS.md` so custom `csrfHeaderName` and `enableCsrf` policies do not drift.
-- [ ] Resolve and store `KbffSession` transport IDs without colliding on Ktor's shared `AttributeKey<String>("SessionId")` when a host registers additional server-side `SessionProvider` cookies.
+- [x] Call `validateKbffSessionConfiguration` from `kbffProxyRoutes`, `installKbffCsrfProtection`, and `kbffOidc` (when application context is available) so split services without `kbffAuthRoutes` enforce production `__Host-`, `Secure`, `HttpOnly`, and `SameSite` rules at startup.
+- [x] Provide a `kbffOidc` overload or configuration helper accepting `KbffConfiguration`, validate `KbffOidcAuthenticationProvider.Config.security` directly, and update `docs/KBFF-USER-DOCS.md` so custom `csrfHeaderName` and `enableCsrf` policies do not drift.
+- [x] Resolve and store `KbffSession` transport IDs without colliding on Ktor's shared `AttributeKey<String>("SessionId")` when a host registers additional server-side `SessionProvider` cookies.
 
 #### Test updates
-- [ ] Confirm that mounting `kbffProxyRoutes` or `installKbffCsrfProtection` without `kbffAuthRoutes` in production mode rejects insecure cookie settings at startup.
-- [ ] Test custom `csrfHeaderName` enforcement through `kbffOidc(name, kbffConfig)` and reject invalid CSRF header names in `Config.security`.
-- [ ] Register a second `cookie<OtherSession>(..., otherStorage)` alongside `KbffSession` and verify transport IDs never cross-contaminate across session types.
+- [x] Confirm that mounting `kbffProxyRoutes` or `installKbffCsrfProtection` without `kbffAuthRoutes` in production mode rejects insecure cookie settings at startup.
+- [x] Test custom `csrfHeaderName` enforcement through `kbffOidc(name, kbffConfig)` and reject invalid CSRF header names in `Config.security`.
+- [x] Register a second `cookie<OtherSession>(..., otherStorage)` alongside `KbffSession` and verify transport IDs never cross-contaminate across session types.
 
 #### Done criteria
-- [ ] All KBFF features enforce startup cookie validation, `kbffOidc` matches `KbffConfiguration.security`, and multiple Ktor session cookies operate without session-ID collisions.
+- [x] All KBFF features enforce startup cookie validation, `kbffOidc` matches `KbffConfiguration.security`, and multiple Ktor session cookies operate without session-ID collisions.
 
 ### Workstream 9: Per-Principal Proxy Concurrency Quotas (Medium)
 
@@ -374,8 +374,8 @@ Dependencies:
 - [x] `HIGH-4` -> Workstream 4 -> re-authentication prior-session revocation, concurrent refresh-commit logout completion, and pre-write tombstone evidence.
 - [x] `HIGH-5` -> Workstream 5 -> `UserInfo` authentication-context claim denylist and `JsonNull` / null-claim omission evidence.
 - [x] `MEDIUM-1` -> Workstream 6 -> canonical uppercase HTTP method enforcement and read-only body rejection evidence.
-- [ ] `MEDIUM-2` -> Workstream 7 -> `/bff/user` Fetch-Metadata guards, `nosniff` header, and non-blank `csrfToken` evidence.
-- [ ] `MEDIUM-3` -> Workstream 8 -> standalone startup cookie validation, `kbffOidc` CSRF synchronization, and multi-cookie `SessionId` isolation evidence.
+- [x] `MEDIUM-2` -> Workstream 7 -> `/bff/user` Fetch-Metadata guards, `nosniff` header, and non-blank `csrfToken` evidence.
+- [x] `MEDIUM-3` -> Workstream 8 -> standalone startup cookie validation, `kbffOidc` CSRF synchronization, and multi-cookie `SessionId` isolation evidence.
 - [ ] `MEDIUM-4` -> Workstream 9 -> per-principal (`sub`) proxy concurrency quota enforcement under slow-read streaming evidence.
 - [ ] `MEDIUM-5` -> Workstream 10 -> `X509ExtendedTrustManager` hostname/SAN verification, `sslTrustAll` removal/deprecation, and TLS client separation evidence.
 - [ ] `MEDIUM-6` -> Workstream 11 -> `Bearer` `token_type` validation, duplicate callback parameter rejection, empty `error=` handling, and non-blank `sub` evidence.

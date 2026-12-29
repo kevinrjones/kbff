@@ -254,6 +254,7 @@ fun Route.kbffProxyRoutes(
     oidcService: OidcService,
 ) {
     val config = configuration.snapshot().apply { validate() }
+    validateKbffSessionConfiguration(application, config)
     application.installKbffRefreshSessionBridge()
     application.attributes.put(KbffOidcServiceKey, oidcService)
     val concurrencyLimiter = Semaphore(config.proxy.maxConcurrentRequests)

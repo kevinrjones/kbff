@@ -7,6 +7,7 @@ import com.knowledgespike.feature.kbff.domain.util.constantTimeEquals
 import com.knowledgespike.feature.kbff.presentation.route.KbffSessionCapturePhase
 import com.knowledgespike.feature.kbff.presentation.route.installKbffRefreshSessionBridge
 import com.knowledgespike.feature.kbff.presentation.route.resolveSessionForCsrfValidation
+import com.knowledgespike.feature.kbff.presentation.route.validateKbffSessionConfiguration
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.plugins.hsts.*
@@ -15,10 +16,11 @@ import io.ktor.server.response.*
 import io.ktor.server.sessions.*
 import io.ktor.util.AttributeKey
 import io.ktor.util.pipeline.PipelinePhase
+import io.ktor.utils.io.InternalAPI
 import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("com.knowledgespike.feature.kbff.presentation.auth.KbffSecurity")
-private val CSRF_CONFIGURATION = AttributeKey<SecurityConfiguration>("KbffCsrfConfiguration")
+internal val CSRF_CONFIGURATION = AttributeKey<SecurityConfiguration>("KbffCsrfConfiguration")
 private val KbffCsrfPhase = PipelinePhase("KbffCsrfProtection")
 
 /**
@@ -80,8 +82,17 @@ fun Application.installKbffSecurityHeaders(configuration: KbffConfiguration) {
     }
 }
 
+@OptIn(InternalAPI::class)
 fun Application.installKbffCsrfProtection(configuration: KbffConfiguration) {
-    val security = configuration.snapshot().apply { validate() }.security
+    val snapshotConfig = configuration.snapshot().apply { validate() }
+    val security = snapshotConfig.security
+    if (attributes.getOrNull(SessionProvidersKey) != null) {
+        validateKbffSessionConfiguration(this, snapshotConfig)
+    } else if (snapshotConfig.isProduction) {
+        monitor.subscribe(ApplicationStarted) {
+            validateKbffSessionConfiguration(this, snapshotConfig)
+        }
+    }
     installKbffRefreshSessionBridge()
     synchronized(attributes) {
         val existing = attributes.getOrNull(CSRF_CONFIGURATION)

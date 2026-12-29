@@ -58,7 +58,13 @@ data class SecurityConfiguration(
         "role",
         "roles"
     )
-)
+) {
+    fun validate() {
+        require(csrfHeaderName.isNotBlank() && KbffConfiguration.HTTP_TOKEN_REGEX.matches(csrfHeaderName)) {
+            "security.csrfHeaderName must be a valid non-blank HTTP header name"
+        }
+    }
+}
 
 @Serializable
 data class ProxyEndpoint(
@@ -263,9 +269,7 @@ class KbffConfiguration {
         if (!security.enableCsrf) {
             logger.warn("CSRF protection is disabled (security.enableCsrf=false). Keep CSRF enabled for browser sessions.")
         }
-        require(security.csrfHeaderName.isNotBlank() && HTTP_TOKEN_REGEX.matches(security.csrfHeaderName)) {
-            "security.csrfHeaderName must be a valid non-blank HTTP header name"
-        }
+        security.validate()
         require("openid" in oidc.scopes) {
             "oidc.scopes must include 'openid'"
         }
@@ -339,7 +343,7 @@ class KbffConfiguration {
         return uri
     }
 
-    private companion object {
+    internal companion object {
         val HTTP_TOKEN_REGEX = Regex("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
     }
 }

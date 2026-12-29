@@ -2972,6 +2972,61 @@ class KbffProxyRoutesTest {
         assertEquals(0, upstreamHits.get())
     }
 
+    @Test
+    fun `standalone kbffProxyRoutes and installKbffCsrfProtection reject insecure production session cookies at startup`() {
+        val productionConfig = KbffConfiguration().apply {
+            environment(isProduction = true)
+            oidc {
+                authority = "https://auth.example.com"
+                clientId = "prod-client"
+                clientSecret = "prod-secret"
+                redirectUri = "https://app.example.com/signin-oidc"
+            }
+            proxy {
+                endpoint("/api", "https://downstream.example.com/api")
+            }
+        }
+        val httpClient = HttpClient(MockEngine { respond("ok") })
+        val storage = InMemoryKbffSessionStorage()
+
+        // Missing __Host- prefix on standalone kbffProxyRoutes
+        kotlin.test.assertFailsWith<IllegalStateException> {
+            testApplication {
+                application {
+                    install(Sessions) {
+                        cookie<KbffSession>("KBFF_SESSION", storage) {
+                            cookie.path = "/"
+                            cookie.httpOnly = true
+                            cookie.secure = true
+                            cookie.extensions["SameSite"] = "Lax"
+                        }
+                    }
+                    routing { kbffProxyRoutes(productionConfig, httpClient, mockk<OidcService>()) }
+                }
+                startApplication()
+            }
+        }
+
+        // secure = false on standalone installKbffCsrfProtection
+        kotlin.test.assertFailsWith<IllegalStateException> {
+            testApplication {
+                application {
+                    install(Sessions) {
+                        cookie<KbffSession>("__Host-KBFF_SESSION", storage) {
+                            cookie.path = "/"
+                            cookie.httpOnly = true
+                            cookie.secure = false
+                            cookie.extensions["SameSite"] = "Lax"
+                        }
+                    }
+                    installKbffCsrfProtection(productionConfig)
+                    routing { get("/health") { call.respondText("ok") } }
+                }
+                startApplication()
+            }
+        }
+    }
+
 
 }
 

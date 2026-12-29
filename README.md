@@ -106,7 +106,7 @@ fun Application.module() {
 
     // 4. Configure Authentication Provider
     install(Authentication) {
-        kbffOidc("kbff-auth") { security = kbffConfig.security }
+        kbffOidc("kbff-auth", kbffConfig)
     }
 
     // 5. Register BFF and Proxy Routes

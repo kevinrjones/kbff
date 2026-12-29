@@ -640,4 +640,71 @@ class KbffOidcAuthenticationProviderTest {
             response.bodyAsText()
         )
     }
+
+    @Test
+    fun `kbffOidc rejects invalid csrfHeaderName in Config security`() {
+        kotlin.test.assertFailsWith<IllegalArgumentException> {
+            testApplication {
+                application {
+                    install(Authentication) {
+                        kbffOidc("kbff") {
+                            security = SecurityConfiguration(csrfHeaderName = "Invalid Header\r\n")
+                        }
+                    }
+                }
+                startApplication()
+            }
+        }
+    }
+
+    @Test
+    fun `kbffOidc overload accepting KbffConfiguration enforces custom csrfHeaderName`() = testApplication {
+        val now = System.currentTimeMillis()
+        val session = KbffSession(
+            sessionId = "sid-custom-csrf",
+            accessToken = "access-token",
+            csrfToken = "custom-csrf-secret",
+            expiresAt = now + 60_000,
+            createdAt = now,
+            lastAccessedAt = now,
+            claims = listOf(KbffClaim("sub", "user-1"))
+        )
+        val storage = InMemoryKbffSessionStorage()
+        val kbffConfig = KbffConfiguration().apply {
+            environment(isProduction = false)
+            security {
+                enableCsrf = true
+                csrfHeaderName = "X-App-CSRF"
+            }
+        }
+
+        application {
+            install(Authentication) {
+                kbffOidc("kbff", kbffConfig)
+            }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", storage) }
+            routing {
+                get("/seed") {
+                    call.sessions.set(session)
+                    call.respond("ok")
+                }
+                authenticate("kbff") {
+                    post("/mutate") { call.respond("mutated") }
+                }
+            }
+        }
+
+        val cookie = client.get("/seed").headers[HttpHeaders.SetCookie]!!.substringBefore(";")
+        val wrongHeader = client.post("/mutate") {
+            header(HttpHeaders.Cookie, cookie)
+            header("X-CSRF", "custom-csrf-secret")
+        }
+        assertEquals(HttpStatusCode.Forbidden, wrongHeader.status)
+
+        val rightHeader = client.post("/mutate") {
+            header(HttpHeaders.Cookie, cookie)
+            header("X-App-CSRF", "custom-csrf-secret")
+        }
+        assertEquals(HttpStatusCode.OK, rightHeader.status)
+    }
 }

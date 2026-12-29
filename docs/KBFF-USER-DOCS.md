@@ -147,7 +147,7 @@ fun Application.module() {
     }
     installKbffSecurityHeaders(kbffConfig)
     install(Authentication) {
-        kbffOidc("kbff-auth")
+        kbffOidc("kbff-auth", kbffConfig)
     }
 
     routing {
