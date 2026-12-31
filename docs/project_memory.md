@@ -1,3 +1,30 @@
+### Single-Instance Production with In-Memory State
+
+- **Date completed:** 2026-12-31 14:36 local time
+- **What shipped:** Added the default-off `allowSingleInstanceProduction` option to `kbffAuthRoutes`. It allows KBFF's built-in local coordinator only with revocation-tracking in-memory sessions and in-memory login transactions. Updated the README and user guide with setup and deployment limits.
+- **Key decisions:** Kept shared, linearizable coordination as the production default. Kept secure-cookie, HTTPS, and other production checks unchanged. Log an explicit warning when the single-process mode is enabled.
+- **Gotchas:** Run exactly one application process and do not overlap old and new processes during deployment. A restart loses sessions and pending logins; session and revocation capacity limits still fail closed. The ACS Web host must upgrade KBFF and pass `allowSingleInstanceProduction = true` to `kbffAuthRoutes`.
+- **Test coverage:** `SingleInstanceProductionTest` covers production startup, explicit opt-in, required store types, revocation tracking, and logout racing an in-flight callback. `KbffAuthRoutesTest` and `SessionTest` passed, including existing production-cookie rejection tests.
+- **Complexity:** `lizard -l kotlin -w src/main/kotlin/com/knowledgespike/feature/kbff` and `git diff --check` passed with no findings.
+
+### ACS Web Production Session Cookie
+
+- **Date completed:** 2026-12-31 14:07 local time
+- **What shipped:** Updated ACS Web session setup to use `__Host-kbff_session` in production and keep `kbff_session` in development. Production cookies are session-scoped. Added a regression that runs KBFF's production cookie validation and checks both the emitted production attributes and development behavior.
+- **Key decisions:** Kept KBFF's production validation intact. Set the production cookie max age to `null` so Ktor does not use its seven-day default, and do not accept the previous unprefixed cookie as a production session.
+- **Gotchas:** Existing browser sessions under `kbff_session` will not carry over; users must sign in again after deployment. Rebuild and deploy the ACS Web image. The separate production login-coordinator guard still requires a shared, linearizable host implementation.
+- **Test coverage:** ACS Web `SessionConfigurationTest` passed for production and development. KBFF `SessionTest` and `KbffAuthRoutesTest` passed.
+- **Complexity:** `lizard -l kotlin -w` on the changed ACS Web session configuration reported no threshold violations.
+
+### Beta ACS Web HTTPS Proxy Target
+
+- **Date completed:** 2026-12-31 13:53 local time
+- **What shipped:** Updated beta Compose `ACS_API_BASE_URL` and `API_BASE_URL` to use the HTTPS `stats-api-beta.knowledgespike.cricket` hostname, which nginx routes to `acs-api:5004`. Added production validation coverage for rejecting the Docker HTTP target and accepting the HTTPS target. Clarified the production TLS boundary in the README.
+- **Key decisions:** Kept KBFF's production HTTPS-only proxy validation. A public HTTPS URL is required for this beta deployment because the Docker-internal API URL uses HTTP.
+- **Gotchas:** The ACS Web container must resolve the public API hostname and trust its HTTPS certificate. Compose validation does not test DNS, Cloudflare routing, or the container's TLS trust. The separate production login-coordinator guard still requires a shared, linearizable host implementation; this URL change does not bypass or solve that requirement.
+- **Test coverage:** The `AcsBetaProxyRegressionTest` and `KbffConfigurationSecurityTest` Gradle tests passed. `docker compose ... config --quiet` resolved the beta Compose file. `lizard -l kotlin -w src/main/kotlin/com/knowledgespike/feature/kbff` reported no threshold violations.
+- **Complexity:** No production code changed; `lizard` reported no threshold violations in the KBFF production package.
+
 ### OIDC Logout Configuration Guide
 
 - **Date completed:** 2026-12-29 16:03 local time

@@ -341,13 +341,32 @@ internal class LoginBindingCoordinator(
 
 internal fun validateLoginCoordinator(
     configuration: KbffConfiguration,
-    coordinator: KbffLoginCoordinator
+    coordinator: KbffLoginCoordinator,
+    allowSingleInstanceProduction: Boolean = false,
+    sessionStorage: KbffSessionStorage? = null,
+    loginTransactionStorage: KbffSessionStorage? = null
 ) {
-    if (configuration.isProduction && !coordinator.supportsDistributedCoordination) {
+    if (!configuration.isProduction || coordinator.supportsDistributedCoordination) return
+    if (!allowSingleInstanceProduction) {
         throw IllegalStateException(
             "Production mode requires a shared, linearizable login coordinator"
         )
     }
+    if (coordinator !is LoginBindingCoordinator) {
+        throw IllegalStateException("Single-instance production requires the KBFF in-memory login coordinator")
+    }
+    val inMemorySessionStorage = sessionStorage as? InMemoryKbffSessionStorage
+        ?: throw IllegalStateException("Single-instance production requires InMemoryKbffSessionStorage")
+    if (!inMemorySessionStorage.isRevocationTrackingEnabled) {
+        throw IllegalStateException("Single-instance production requires session revocation tracking")
+    }
+    if (loginTransactionStorage !is InMemoryKbffSessionStorage) {
+        throw IllegalStateException("Single-instance production requires in-memory login transaction storage")
+    }
+    logger.warn(
+        "Single-instance production mode is enabled. Run exactly one application instance; " +
+            "sessions and pending logins are process-local and are lost on restart."
+    )
 }
 
 @Serializable
@@ -373,7 +392,8 @@ fun Route.kbffAuthRoutes(
     loginClientKeyResolver: (ApplicationCall) -> String = { it.request.origin.remoteHost },
     maxLoginStartsPerWindow: Int = DEFAULT_LOGIN_STARTS_PER_WINDOW,
     maxLoginClients: Int = DEFAULT_MAX_LOGIN_CLIENTS,
-    loginCoordinator: KbffLoginCoordinator = LoginBindingCoordinator()
+    loginCoordinator: KbffLoginCoordinator = LoginBindingCoordinator(),
+    allowSingleInstanceProduction: Boolean = false
 ) {
     val loginBindingCoordinator = loginCoordinator
     application.attributes.put(KbffLoginBindingCoordinatorKey, loginBindingCoordinator)
@@ -383,7 +403,13 @@ fun Route.kbffAuthRoutes(
     )
     val config = configuration.snapshot().apply { validate() }
     validateKbffSessionConfiguration(application, config, sessionStorage, requireExplicitSessionStorage = true)
-    validateLoginCoordinator(config, loginBindingCoordinator)
+    validateLoginCoordinator(
+        config,
+        loginBindingCoordinator,
+        allowSingleInstanceProduction,
+        sessionStorage,
+        loginTransactionStorage
+    )
     application.installKbffRefreshSessionBridge()
     application.attributes.put(KbffOidcServiceKey, oidcService)
     val refreshCoordinator = application.attributes.computeIfAbsent(KbffRefreshCoordinatorKey) {

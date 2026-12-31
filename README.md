@@ -129,11 +129,22 @@ fun Application.module() {
 
 `KbffAuthRoutes` and `kbffOidc` require server-side session storage. Do not configure `cookie<KbffSession>` without a storage argument. A value-based cookie stores the session payload in the browser. That payload can include tokens and claims. The built-in login route and authentication provider reject value-based sessions.
 
-In production, use the `__Host-BFF_SESSION` cookie name with `Secure`, `Path=/`, and no `Domain` attribute. The `__Host-` prefix prevents sibling subdomains from setting a parent-domain session cookie. When migrating from `BFF_SESSION`, expire the old cookie using its original path and domain attributes; do not keep accepting it alongside the prefixed cookie.
+In production, use the `__Host-BFF_SESSION` cookie name with `Secure`, `Path=/`, and no `Domain` attribute. The `__Host-` prefix prevents sibling subdomains from setting a parent-domain session cookie. Set `maxAgeInSeconds` to `null` or `0` for a session cookie, or use a value no greater than the eight-hour session timeout. Do not rely on Ktor's longer default lifetime. When migrating from `BFF_SESSION`, expire the old cookie using its original path and domain attributes; do not keep accepting it alongside the prefixed cookie.
 
-`InMemoryKbffSessionStorage` is for local development and tests. Use a durable, shared `KbffSessionStorage` implementation in production, especially when you run more than one application instance. Pass the same storage instance to the session cookie and `kbffAuthRoutes`.
+`InMemoryKbffSessionStorage` can be used in production only for a deployment with exactly one application process and an explicit `allowSingleInstanceProduction = true` argument to `kbffAuthRoutes`. The session store must keep revocation tracking enabled, and the login transaction store must also be in memory. Pass the same session storage instance to the session cookie and `kbffAuthRoutes`. This option does not support multiple instances or overlapping deployments. A restart loses sessions and pending logins, so users must sign in again. For multiple instances, use durable shared storage and a host-supplied shared login coordinator.
 
-Login state, nonce, and PKCE verifier are stored separately from the user's session. The login flow uses an opaque, HTTP-only `KBFF_LOGIN_BINDING` cookie and an HTTP-only browser-generation cookie (the production names have the `__Host-` prefix). A production `KbffSessionStorage` must implement `consume` as an atomic read-and-delete operation across application instances. Stores without atomic consumption reject login callbacks.
+```kotlin
+kbffAuthRoutes(
+    oidcService = oidcService,
+    configuration = kbffConfig,
+    sessionStorage = kbffSessionStorage,
+    allowSingleInstanceProduction = true
+)
+```
+
+This opt-in does not disable other production checks. Keep HTTPS endpoints and the production `__Host-` secure session cookie. Deploy only one process at a time; stop the old process before starting its replacement.
+
+Login state, nonce, and PKCE verifier are stored separately from the user's session. The login flow uses an opaque, HTTP-only `KBFF_LOGIN_BINDING` cookie and an HTTP-only browser-generation cookie (the production names have the `__Host-` prefix). Shared deployments must use `loginTransactionStorage` with atomic read-and-delete behavior across application instances. Stores without atomic consumption reject login callbacks.
 
 The in-memory store holds up to 2,000 sessions, with a 32 KiB limit for each serialized session. It removes idle sessions after 30 minutes and all sessions after 8 hours. When it reaches capacity, it rejects new sessions until expired records are removed. Revocation tombstones have finite retention and do not prevent an arbitrarily delayed write from recreating an ID after expiry.
 
@@ -196,7 +207,7 @@ Proxy request bodies are limited to 1 MiB by default with `proxy { maxRequestByt
 
 Refresh result coordination is local to one route installation. A shared session store or session affinity alone does not provide atomic refresh and conditional session writes across instances or rebalancing. The library does not supply a distributed refresh coordinator. Do not rely on it for rotating refresh tokens in a multi-instance deployment until the host provides and verifies shared atomic refresh, revocation, and stale-write protection for all session mutations.
 
-`KbffRefreshSessionStorage` defines refresh-claim and conditional-update primitives used by both `kbffProxyRoutes` and `POST /bff/logout` when the Ktor session provider and `kbffAuthRoutes(sessionStorage = ...)` share the same storage instance. A storage mismatch, stale claim, or revocation error fails closed. The in-memory implementation is for development and tests only. Revocation tombstones remain until process exit; when their configured capacity is full, new session writes and new revocations fail closed. Multi-instance production deployments require a durable, shared `KbffRefreshSessionStorage` implementation.
+`KbffRefreshSessionStorage` defines refresh-claim and conditional-update primitives used by both `kbffProxyRoutes` and `POST /bff/logout` when the Ktor session provider and `kbffAuthRoutes(sessionStorage = ...)` share the same storage instance. A storage mismatch, stale claim, or revocation error fails closed. The in-memory implementation supports the explicit single-instance production option described above, as well as development and tests. Revocation tombstones remain until process exit; when their configured capacity is full, new session writes and new revocations fail closed. Multi-instance production deployments require a durable, shared `KbffRefreshSessionStorage` implementation.
 
 ### OIDC Token Validation
 The first login succeeds only when the token response contains a valid ID token. KBFF checks the token signature, expiry, issuer against the configured `authority`, audience, authorized party, not-before time, and the nonce stored for that login. By default, only the configured client ID is trusted in `aud`; add exact values to `oidc.trustedIdTokenAudiences` only when the provider intentionally issues multi-audience ID tokens. Multi-audience tokens must set `azp` to this client. A future `nbf` is allowed up to 60 seconds for clock skew. A missing or invalid ID token, or a missing login nonce, stops the login. KBFF does not store tokens from that failed response in the session.
@@ -213,7 +224,7 @@ Every `getUserInfoClaims` call must include the nonblank subject from the valida
 
 `sslCertificatePath` adds trust anchors to the separate JWKS HTTPS connection using an `X509ExtendedTrustManager` that enforces certificate-chain and SAN/hostname verification across JSSE `SSLSocket` and `SSLEngine` connections. The path does not automatically configure the Ktor `HttpClient` engine supplied by the host; use `kbffConfig.createOidcTrustManager()` on a dedicated JSSE-backed OIDC `HttpClient` for discovery, token, PAR, and UserInfo, and pass a separate `HttpClient` instance to `kbffProxyRoutes` so private OIDC CA anchors are not trusted for upstream proxy traffic. KBFF rejects HTTPS OIDC URLs that use IP literals, but it cannot inspect whether an arbitrary injected engine disables DNS-name verification. The host must use and verify a hostname-checking OIDC engine. `sslTrustAll` is deprecated and always fails configuration validation.
 
-Login transaction and browser-generation state must use a shared, linearizable coordinator in production. `kbffAuthRoutes` fails at startup if the injected `loginCoordinator` does not report `supportsDistributedCoordination = true`; the library does not provide a distributed implementation. The host adapter must share atomic registration, commit, and revocation across instances and restarts. Use shared atomic `loginTransactionStorage` as well when callbacks can move between instances; otherwise a callback on an instance without its transaction fails closed. A process-local coordinator is available for development and tests only.
+Login transaction and browser-generation state must use a shared, linearizable coordinator for multi-instance production. `kbffAuthRoutes` fails at startup if the injected `loginCoordinator` does not report `supportsDistributedCoordination = true`, unless `allowSingleInstanceProduction = true` is explicitly set with the built-in in-memory coordinator and in-memory stores. The library does not provide a distributed implementation. The host adapter for a shared deployment must coordinate registration, commit, and revocation across instances and restarts. Use shared atomic `loginTransactionStorage` when callbacks can move between instances; otherwise a callback on an instance without its transaction fails closed. The process-local coordinator is not safe for multiple application processes.
 
 Pending logins that carry an existing session are linked to that session, so logout can revoke them before the browser receives a new generation cookie. Parent-session tracking is bounded; if revocation state reaches capacity, logout fails with `503` rather than silently losing protection. Each browser may keep up to 10 pending login bindings; expired bindings release capacity after the five-minute transaction lifetime even when browser revocation state remains.
 
@@ -258,6 +269,9 @@ The proxy allows at most 100 requests at a time globally, 10 per session by defa
 The proxy adds only path segments captured by its route to the configured upstream path. Query values do not change the path. A query parameter named `proxy`, including repeated values, stays in the query string.
 
 The proxy rejects dot segments, embedded slash or backslash characters, control characters, and path segments that still contain `%` after route decoding. This blocks ambiguous and double-encoded path syntax. The proxy encodes each accepted segment separately. Use normal path segments. Safe encoded characters, such as a space, are encoded again before the request is sent upstream.
+
+### Production Proxy TLS
+Production proxy targets must use HTTPS. TLS between the browser and an ingress proxy does not secure a later connection from the application to a downstream API. Configure an HTTPS target that the application's proxy HTTP client can resolve and validate, and route that hostname to the intended API. Do not use a Docker-internal `http://service:port` target in production.
 
 ### Security Headers
 The `installKbffSecurityHeaders(config)` helper sets up:

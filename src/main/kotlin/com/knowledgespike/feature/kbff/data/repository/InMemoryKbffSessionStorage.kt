@@ -17,10 +17,11 @@ import java.util.UUID
 class SessionCapacityExceededException(message: String) : IllegalStateException(message)
 
 /**
- * Process-local storage for development and tests. Claims do not survive restart. Revocation
- * tombstones are retained for the process lifetime; once their capacity is reached, new session
- * writes and additional revocations fail closed. The refresh primitives are not integrated with
- * Ktor session writes and do not make this store suitable for shared deployments.
+ * Process-local storage for development, tests, and explicitly opted-in single-process production.
+ * Claims do not survive restart. Revocation tombstones are retained for the process lifetime; once
+ * their capacity is reached, new session writes and additional revocations fail closed. The refresh
+ * primitives are not integrated with Ktor session writes and do not make this store suitable for
+ * shared deployments.
  */
 class InMemoryKbffSessionStorage(
     private val maxSessions: Int = DEFAULT_MAX_SESSIONS,
@@ -32,6 +33,8 @@ class InMemoryKbffSessionStorage(
     private val maxRevokedSessionIds: Int = maxOf(maxSessions * 4, DEFAULT_MAX_REVOKED_SESSION_IDS),
     revocationRetentionMillis: Long = DEFAULT_REVOCATION_RETENTION_MILLIS
 ) : KbffRefreshSessionStorage {
+    internal val isRevocationTrackingEnabled: Boolean = trackRevokedSessionIds
+
     private data class StoredSession(
         val value: String,
         val createdAt: Long,

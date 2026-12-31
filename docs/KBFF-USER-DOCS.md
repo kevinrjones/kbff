@@ -177,11 +177,24 @@ fun Application.module() {
 
 Use the **same `KbffSessionStorage` instance** in the Ktor `cookie<KbffSession>` provider and in `kbffAuthRoutes`. Do not use `cookie<KbffSession>("BFF_SESSION")` without a server-side storage argument. A value-based cookie can contain access tokens, refresh tokens, and claims. KBFF rejects value-based sessions for login and authentication.
 
-`InMemoryKbffSessionStorage` is for local development and tests. It has a limit of 2,000 entries and 32 KiB per serialized session. It expires sessions after 30 minutes idle or 8 hours absolute. Revocation tombstones remain until process exit; when the tombstone limit is reached, new session writes and additional revocations fail closed. It is not shared across instances and loses data on restart.
+`InMemoryKbffSessionStorage` is for local development and tests. A production app can also use it when exactly one application process runs and `kbffAuthRoutes` sets `allowSingleInstanceProduction = true`. Keep session revocation tracking enabled. The store has a limit of 2,000 entries and 32 KiB per serialized session. It expires sessions after 30 minutes idle or 8 hours absolute. Revocation tombstones remain until process exit; when the tombstone limit is reached, new session writes and additional revocations fail closed. It is not shared across instances and loses data on restart.
 
-For production, implement `KbffSessionStorage` with a durable, shared store. It must support `read`, `write`, and `invalidate`. It must also implement `consume` as an atomic read-and-delete operation across all application instances. KBFF stores state, nonce, PKCE verifier, and the return path in a separate one-time login transaction. The default `consume` implementation fails closed, so callback processing will fail if the production store does not provide atomic consumption.
+For multiple production processes, implement `KbffSessionStorage` with a durable, shared store. It must support `read`, `write`, and `invalidate`. It must also implement `consume` as an atomic read-and-delete operation across all application instances when used for login transactions. The default `consume` implementation fails closed, so callback processing will fail if the transaction store does not provide atomic consumption.
 
-Production `kbffAuthRoutes` also requires a host-supplied `loginCoordinator` whose `supportsDistributedCoordination` is `true`. Its registration, callback commit, and revocation operations must be linearizable across instances and survive restarts. KBFF does not include a distributed coordinator. Pass shared atomic `loginTransactionStorage` if callbacks can reach another instance; otherwise that callback fails closed.
+For one production process, use the built-in process-local coordinator with the explicit opt-in:
+
+```kotlin
+kbffAuthRoutes(
+    oidcService = oidcService,
+    configuration = kbffConfig,
+    sessionStorage = sessionStorage,
+    allowSingleInstanceProduction = true
+)
+```
+
+Use the same `InMemoryKbffSessionStorage` instance for the Ktor session cookie and `sessionStorage`. Keep its revocation tracking enabled. The default login transaction store is in memory. Do not run multiple processes, replicas, or overlapping old and new processes during deployment. A restart removes sessions and pending logins; users must sign in again. This opt-in keeps all other production security checks, including HTTPS endpoints and secure `__Host-` cookies.
+
+For multiple production processes, `kbffAuthRoutes` requires a host-supplied `loginCoordinator` whose `supportsDistributedCoordination` is `true`. Its registration, callback commit, and revocation operations must be linearizable across instances and survive restarts. KBFF does not include a distributed coordinator. Pass shared atomic `loginTransactionStorage` if callbacks can reach another instance; otherwise that callback fails closed.
 
 Use HTTPS in production. In production mode (`isProduction = true`), KBFF validates at startup that the `KbffSession` cookie uses the `__Host-` prefix, `HttpOnly`, `Secure`, `path = "/"`, no `Domain` attribute, `SameSite=Lax` or `SameSite=Strict`, and `cookie.maxAgeInSeconds = 0` (session-scoped) or at most `28800` seconds (8 hours, rather than Ktor's 7-day default). Keep the store available to every instance that can receive the callback or later browser requests.
 
