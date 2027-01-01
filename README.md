@@ -30,13 +30,15 @@ The Gradle wrapper pins version 9.9.4 and its distribution SHA-256. Gradle locks
 
 ## Installation
 
-Add the dependency to your `build.gradle.kts`:
+Add the current released version from Maven Central to your `build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("com.knowledgespike:kbff:0.4.1")
+    implementation("com.knowledgespike:kbff:<kbff-version>")
 }
 ```
+
+Replace `<kbff-version>` with a released version listed on [Maven Central](https://central.sonatype.com/artifact/com.knowledgespike/kbff). Do not assume the latest source change is already published.
 
 ## Configuration
 
@@ -146,7 +148,7 @@ This opt-in does not disable other production checks. Keep HTTPS endpoints and t
 
 Login state, nonce, and PKCE verifier are stored separately from the user's session. The login flow uses an opaque, HTTP-only `KBFF_LOGIN_BINDING` cookie and an HTTP-only browser-generation cookie (the production names have the `__Host-` prefix). Shared deployments must use `loginTransactionStorage` with atomic read-and-delete behavior across application instances. Stores without atomic consumption reject login callbacks.
 
-The in-memory store holds up to 2,000 sessions, with a 32 KiB limit for each serialized session. It removes idle sessions after 30 minutes and all sessions after 8 hours. When it reaches capacity, it rejects new sessions until expired records are removed. Revocation tombstones have finite retention and do not prevent an arbitrarily delayed write from recreating an ID after expiry.
+The in-memory store holds up to 2,000 sessions, with a 32 KiB limit for each serialized session. It removes idle sessions after 30 minutes and all sessions after 8 hours. When it reaches capacity, it rejects new sessions until expired records are removed. Revocation tombstones remain until process exit; when their bounded capacity is reached, new session writes and additional revocations fail closed.
 
 KBFF expires an authenticated session after 30 minutes without activity or 8 hours from login. It rejects missing or expired access-token expiry values. The proxy refreshes a token when it expires within 10 seconds; if refresh fails, the local session is cleared and the request is not sent upstream. Logout and refresh failure invalidate the local KBFF session, but do not call an OIDC provider's token-revocation endpoint. An already-issued access token may remain usable at an upstream until it expires or the provider revokes it.
 
@@ -301,5 +303,4 @@ Common error codes:
 
 ## Deployment
 
- - Look [here](https://central.sonatype.com/publishing/deployments) for deployments, and the **publish** 
- - [here](https://central.sonatype.com/artifact/com.knowledgespike/kbff) for artifacts
+Check [Maven Central](https://central.sonatype.com/artifact/com.knowledgespike/kbff) for released versions. See the [KBFF user guide](docs/KBFF-USER-DOCS.md) for production deployment requirements and startup troubleshooting.

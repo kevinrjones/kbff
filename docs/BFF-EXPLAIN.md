@@ -9,8 +9,8 @@ The **Backend-for-Frontend (BFF)** pattern is an architectural approach where a 
 In a traditional OIDC setup for a Single Page Application (SPA), the browser handles the entire authentication flow. In a BFF model, the backend takes over these responsibilities:
 
 *   **Authorization Code Flow with PKCE:** The BFF initiates the OIDC handshake. It redirects the user to the Identity Provider (IdP), handles the authorization code exchange for tokens (Access, ID, and Refresh tokens), and performs the **Proof Key for Code Exchange (PKCE)** validation server-side.
-*   **Token Storage:** Crucially, tokens are **never** sent to the browser. They are stored securely in the BFF (often in an encrypted server-side session or a secure cache).
-*   **Secure Session:** Instead of a JWT (JSON Web Token) in the browser, the BFF issues a **SameSite, HttpOnly, and Secure cookie** to the frontend. This cookie represents the authenticated session between the browser and the BFF.
+*   **Token Storage:** Tokens are not sent to browser application code. They stay in server-side session storage. The host chooses the storage implementation and its encryption and durability properties; the built-in in-memory store is process-local and is not durable.
+*   **Secure Session:** The BFF uses an `HttpOnly` session cookie instead of a browser-held JWT (JSON Web Token). In production, the cookie must also use `Secure`, `SameSite`, and the `__Host-` prefix with the required path and domain settings.
 
 ---
 
@@ -20,7 +20,7 @@ In a traditional OIDC setup for a Single Page Application (SPA), the browser han
 The BFF is the "token owner." It keeps sensitive Access and Refresh tokens off the client's machine, where they would be vulnerable to exfiltration. It manages the token lifecycle, including:
 *   **Acquisition:** Fetching tokens from the IdP.
 *   **Renewal:** Using Refresh tokens to get new Access tokens without user intervention.
-*   **Revocation:** Cleaning up tokens when the user logs out.
+*   **Local logout:** Clearing the BFF session when the user logs out. KBFF does not call an OIDC provider's token-revocation endpoint, so an access token may remain usable at an upstream until it expires or the provider revokes it.
 
 #### Session Management
 The BFF bridges the gap between the stateless nature of OIDC and the stateful needs of a web application. It maps the browser's session cookie to the corresponding OIDC tokens stored on the server. If the cookie is valid, the user is considered authenticated.
@@ -38,7 +38,7 @@ The BFF acts as a **Reverse Proxy** for API calls. When the frontend needs data 
 
 Using a BFF provides several layers of protection that a pure client-side SPA cannot:
 
-*   **Mitigation of XSS (Cross-Site Scripting):** In a pure SPA, if an attacker injects a script, they can steal the Access Token from `localStorage` or `sessionStorage`. With a BFF, there is no token in the browser to steal. The session cookie is marked `HttpOnly`, meaning JavaScript cannot access it.
+*   **Reduced token exposure:** A BFF keeps access tokens out of browser application storage. An `HttpOnly` session cookie cannot be read by JavaScript, but injected scripts can still make requests as the user; prevent XSS and keep CSRF protection enabled.
 *   **Reduced Attack Surface:** The frontend only knows about the BFF. Downstream API URLs, client secrets, and internal infrastructure remain hidden from the public internet.
 *   **Simplified Client Logic:** The Angular/React code doesn't need complex OIDC libraries or token-refresh logic. It simply makes standard HTTP calls to its own backend, and the "magic" of authentication happens via cookies.
 *   **Strict CORS Policy:** Since the frontend and BFF usually share the same origin, you can enforce very strict Cross-Origin Resource Sharing (CORS) and Content Security Policy (CSP) rules, further hardening the application.
@@ -71,7 +71,7 @@ To maintain the security boundary, the library handles sessions server-side.
 
 - **`KbffSession`**: A serializable data class that stores the session ID and any associated user data (claims, tokens). This object **never leaves the server**.
 - **`KbffSessionStorage`**: An interface for persisting sessions, returning Arrow `Either` for functional error handling.
-- **`InMemoryKbffSessionStorage`**: A thread-safe, in-memory implementation of `KbffSessionStorage`, ideal for development or single-instance PoCs.
+- **`InMemoryKbffSessionStorage`**: A process-local implementation for development and tests. Production may use it only with `allowSingleInstanceProduction = true`, revocation tracking enabled, in-memory login transactions, and exactly one application process. It loses sessions on restart and does not support overlapping deployments or multiple processes.
 
 ---
 
@@ -92,19 +92,20 @@ val kbffSessionStorage = InMemoryKbffSessionStorage()
 
 fun Application.module() {
     install(Sessions) {
-        cookie<KbffSession>("kbff_session", kbffSessionStorage) {
+        cookie<KbffSession>("__Host-BFF_SESSION", kbffSessionStorage) {
             cookie.path = "/"
             cookie.httpOnly = true
-            cookie.secure = true // Ensure you are using HTTPS
+            cookie.secure = true
+            cookie.maxAgeInSeconds = 0 // Session-scoped cookie
             cookie.extensions["SameSite"] = "Lax"
         }
     }
 }
 ```
 
-Pass the same `kbffSessionStorage` instance to `kbffAuthRoutes`, using its `sessionStorage` argument. The browser cookie then contains an opaque session identifier, while tokens and claims stay in the server-side store. The callback invalidates the pre-login identifier and creates a new one. KBFF rejects value-based session providers.
+Pass the same `kbffSessionStorage` instance to `kbffAuthRoutes`, using its `sessionStorage` argument. The browser cookie then contains an opaque session identifier, while tokens and claims stay in the server-side store. KBFF rejects value-based session providers. The `__Host-` cookie settings shown are for production; use a non-prefixed name and `Secure=false` only for local HTTP development.
 
-Use `InMemoryKbffSessionStorage` only for local development and tests. Production deployments need a durable, shared `KbffSessionStorage` implementation.
+For exactly one production process, use the built-in in-memory storage and coordinator only with the explicit `allowSingleInstanceProduction = true` option on `kbffAuthRoutes`. Keep session revocation tracking enabled and do not overlap application processes. For multi-process production, provide shared storage and a host-supplied linearizable login coordinator. See the [production checklist](KBFF-USER-DOCS.md#production-deployment-checklist).
 
 #### 5.2. Using the Configuration DSL
 
@@ -118,7 +119,7 @@ fun Application.configureBff() {
         oidc {
             authority = "https://ids.example.com"
             clientId = "kbff-client"
-            clientSecret = "secret"
+            clientSecret = System.getenv("OIDC_CLIENT_SECRET") ?: error("Set OIDC_CLIENT_SECRET")
             scopes = listOf("openid", "profile", "email")
         }
         proxy {
@@ -132,21 +133,7 @@ fun Application.configureBff() {
 
 #### 5.3. Accessing Session Data in Routes
 
-You can retrieve the session data directly from the Ktor `call`:
-
-```kotlin
-routing {
-    get("/me") {
-        val session = call.sessions.get<KbffSession>()
-        if (session != null) {
-            // Access session.data (e.g., user claims)
-            call.respond(session.data)
-        } else {
-            call.respond(HttpStatusCode.Unauthorized)
-        }
-    }
-}
-```
+Use the built-in `GET /bff/user` endpoint to return the configured, browser-visible claims and the current CSRF token. Use the `kbffOidc` authentication provider to protect other Ktor routes. Do not expose the `KbffSession`, tokens, or unfiltered claims in a custom route. See the [endpoint response shapes](KBFF-USER-DOCS.md#7-browser-endpoints-and-response-shapes).
 
 ---
 
@@ -154,77 +141,11 @@ routing {
 
 The `OidcService` is a core component of the `kbff` library that encapsulates the logic for OIDC Authorization Code Flow with PKCE (Proof Key for Code Exchange). It handles state generation, URL construction for the Identity Provider (IdP), and token exchange/refresh operations.
 
-#### 6.1. Key Responsibilities
-- **PKCE Support:** Generates cryptographically secure `code_verifier` and its corresponding `code_challenge` (S256).
-- **State Management:** Generates unique `state` and `nonce` values to prevent CSRF and replay attacks.
-- **Authorization URL:** Constructs the authorization URL for the Identity Provider (IdP) with all required parameters.
-- **Token Operations:** Handles server-to-server calls to exchange an authorization code for tokens and to refresh expired access tokens.
+#### 6.1. Use the managed login flow
 
-#### 6.2. Usage Examples
+Register `kbffAuthRoutes` and use `GET /bff/login` to start login. The provider returns to the configured callback, `/signin-oidc` by default. KBFF stores state, nonce, and the PKCE verifier in a separate one-time server-side login transaction. The callback consumes that transaction, exchanges the code, validates the ID token and nonce, and creates the authenticated server-side session.
 
-##### Generating Authorization Parameters and URL
-When initiating a login, use `OidcService` to prepare the necessary PKCE and OIDC parameters.
-
-```kotlin
-import com.knowledgespike.feature.kbff.domain.service.OidcService
-import com.knowledgespike.feature.kbff.domain.model.KbffSession
-import org.koin.ktor.ext.inject
-import java.util.UUID
-
-val oidcService by inject<OidcService>()
-
-val state = oidcService.generateState()
-val nonce = oidcService.generateNonce()
-val codeVerifier = oidcService.generateCodeVerifier()
-val codeChallenge = oidcService.generateCodeChallenge(codeVerifier)
-
-// Store state and codeVerifier in the session before redirecting
-val initialSession = KbffSession(
-    sessionId = UUID.randomUUID().toString(),
-    state = state,
-    nonce = nonce,
-    codeVerifier = codeVerifier
-)
-call.sessions.set(initialSession)
-
-val authUrl = oidcService.getAuthorizationUrl(state, nonce, codeChallenge)
-call.respondRedirect(authUrl)
-```
-
-##### Exchanging Code for Tokens
-In your callback handler, use the `code` from the IdP and the `code_verifier` from the session to fetch tokens.
-
-```kotlin
-val code = call.parameters["code"]
-val session = call.sessions.get<KbffSession>()
-val codeVerifier = session?.codeVerifier
-
-if (code != null && codeVerifier != null) {
-    val updatedSession = oidcService.exchangeCodeForTokens(code, codeVerifier)
-    if (updatedSession != null) {
-        call.sessions.set(updatedSession)
-        call.respondRedirect("/")
-    }
-}
-```
-
-##### Refreshing Tokens
-When an access token is expired, use the stored refresh token to obtain a new session with updated tokens.
-
-```kotlin
-val session = call.sessions.get<KbffSession>()
-val refreshToken = session?.refreshToken
-
-// Check if expired (expiresAt is a Long timestamp)
-val isExpired = session?.expiresAt?.let { it < System.currentTimeMillis() } ?: false
-
-if (refreshToken != null && isExpired) {
-    val refreshedSession = oidcService.refreshTokens(refreshToken)
-    if (refreshedSession != null) {
-        call.sessions.set(refreshedSession)
-    }
-}
-```
+Do not implement a second callback or store login parameters in a browser-visible cookie or the authenticated session. See the [request flow](KBFF-USER-DOCS.md#1-how-the-request-flow-works) and [session storage requirements](KBFF-USER-DOCS.md#session-storage-requirements).
 
 ---
 
@@ -234,35 +155,27 @@ The `kbff` library provides a set of standard management endpoints to handle com
 
 #### 7.1. Login Endpoint (`/bff/login`)
 Initiates the OIDC Authorization Code Flow.
-- **Support for Return URLs**: Accepts an optional `returnUrl` query parameter. This URL is stored in the session and used to redirect the user back to their original location after a successful login.
+- **Support for Return URLs**: Accepts an optional `returnUrl` query parameter. KBFF stores the safe return path in the one-time server-side login transaction and uses it after a successful login.
 - **Example**: `GET /bff/login?returnUrl=/dashboard`
 
-#### 7.2. Callback Endpoint (`/bff/callback`)
-The endpoint where the IdP redirects the user after authentication.
-- **Token Exchange**: Handles the server-to-server exchange of the authorization code for tokens.
-- **PKCE Validation**: Verifies the `state` and `code_verifier` stored in the session.
-- **Redirect**: After successful token exchange, redirects the user to the stored `returnUrl` or defaults to `/`.
+#### 7.2. Callback Endpoint (`/signin-oidc` by default)
+The provider redirects the browser to the absolute URI configured by `redirectUri`. The default path is `/signin-oidc`, not `/bff/callback`. KBFF consumes the one-time login transaction, validates the callback and ID token, then redirects to a safe stored return path or `/`.
 
 #### 7.3. User Endpoint (`/bff/user`)
-Returns information about the currently authenticated user.
-- **Authentication Check**: Returns `401 Unauthorized` if no valid session/access token exists.
-- **User Profile**: Returns a JSON object containing the user's `name` (extracted from ID token claims) and the full set of claims.
-- **Example Response**:
+Returns the claims allowed by `security.exposedClaims` and the session's CSRF token. It returns `401 Unauthorized` without a valid session. The response is not a full or unfiltered set of provider claims.
+- **Example response shape**:
   ```json
   {
-    "name": "John Doe",
-    "claims": {
-      "sub": "12345",
-      "name": "John Doe",
-      "preferred_username": "jdoe",
-      "email": "john.doe@example.com"
-    }
+    "claims": [
+      { "type": "sub", "value": "user-123", "valueType": null }
+    ],
+    "csrfToken": "a-session-specific-value"
   }
   ```
 
 #### 7.4. Logout Endpoint (`/bff/logout`)
-Only `POST` is supported. Include the current session CSRF token in the configured CSRF header. Do not put the token in the URL. By default, the route clears the local session and redirects to the IdP's logout endpoint.
-- **Session Invalidation**: Clears the `kbff_session` cookie and server-side session data.
+Only `POST` is supported. Include the current session CSRF token in the configured CSRF header. Do not put the token in the URL. The route clears the local session and, if configured, redirects to the provider's logout endpoint. It does not call the provider's token-revocation endpoint.
+- **Session Invalidation**: Clears the configured session cookie and invalidates server-side session data.
 - **Browser Navigation**: Send `Accept: application/json` to receive a JSON object with a `redirectUrl` field instead of an HTTP redirect. The frontend can navigate to that URL after the POST completes. If the provider has no logout endpoint, the URL is `/` and only the local session is cleared.
 - **Cache and URL Handling**: Logout responses use `Cache-Control: no-store`. The provider URL may contain an ID-token hint. Do not log or store it.
 - **Provider Errors**: If KBFF cannot prepare the provider logout URL, it clears the local session before returning an error. A CSRF failure does not clear the session.
@@ -277,8 +190,8 @@ The `kbff` library automatically handles request proxying to downstream APIs, en
 When you call `kbffProxyRoutes()`, the library sets up routes for each endpoint defined in the `proxy { ... }` configuration.
 
 - **Path Mapping**: A local path like `/api/poc` can be mapped to a remote URL like `https://api.example.com/poc`.
-- **Sub-path Handling**: Any path segments following the prefix are automatically appended to the target URL (e.g., `/api/poc/users` -> `https://api.example.com/poc/users`).
-- **Query Parameters**: All query parameters from the original request are preserved and forwarded.
+- **Sub-path Handling**: Accepted path segments following the prefix are appended to the target URL (e.g., `/api/poc/users` -> `https://api.example.com/poc/users`).
+- **Query Parameters**: Caller query values are forwarded unless a caller key collides with a query key in the configured target URL; such collisions are rejected.
 - **Safe Methods**: `GET` and `HEAD` are allowed by default; `OPTIONS` requires an explicit `safeMethods` entry. Set `safeMethods = emptySet()` to disable `GET` and `HEAD`. A custom set replaces the defaults, so include both methods when enabling another safe method and keeping them enabled. These methods do not require the CSRF header, so use them only when downstream operations do not change state. Production OIDC and proxy endpoints must use HTTPS. Serialized endpoint configurations that omit `safeMethods` now allow `GET` and `HEAD`; explicit method sets are unchanged.
 
 #### 8.2. Token Injection
@@ -290,24 +203,18 @@ For every proxied request, the BFF:
 To ensure a seamless user experience, the proxy logic includes built-in token lifecycle management:
 - **Expiration Check**: Before forwarding a request, the BFF checks if the Access Token is expired or near expiration (within a 10-second buffer).
 - **Silent Refresh**: If the token is expiring, the BFF uses the stored **Refresh Token** to obtain a new set of tokens from the IdP.
-- **Session Update**: The new tokens are automatically saved back into the server-side session, and the new Access Token is used for the proxied request.
+- **Session Update**: KBFF validates a replacement ID token before saving refreshed identity data. If the provider omits a replacement refresh token, KBFF keeps the current one. A refresh failure clears the local session and stops the proxied request.
 
-#### 8.4. Efficient Response Streaming
-The proxy uses Ktor's `respondBytesWriter` to stream the response from the downstream API directly back to the client. This ensures:
-- **Low Memory Footprint**: The BFF does not buffer the entire response in memory.
-- **High Performance**: Data is forwarded as it is received.
+#### 8.4. Response Handling
+The proxy streams unencoded response bodies in bounded chunks and limits each response to 25 MiB by default. HTML, XHTML, SVG, and other untrusted or unknown content types are isolated or served as downloads. An unknown-length response that exceeds the limit after streaming starts can be truncated. See [proxy response handling](KBFF-USER-DOCS.md#proxy-response-and-request-handling).
 
 ---
 
 ### 9. Implementation Details
 
 #### 9.1. `KbffSession` Data Model
-The session object includes fields to support OIDC and token management:
-- `accessToken`, `idToken`, `refreshToken`: The tokens received from the IdP.
-- `expiresAt`: Timestamp when the access token expires.
-- `returnUrl`: Stores the destination after authentication.
-- `claims`: A map of user claims extracted from the ID token (e.g., `name`, `email`).
+`KbffSession` contains server-side tokens, expiry and session timestamps, CSRF state, and claim lists. The browser receives only the opaque session cookie and the claims explicitly returned by `/bff/user`. Login state, nonce, PKCE verifier, and return path are held in a separate one-time login transaction, not in the browser's session cookie.
 
 #### 9.2. ID Token Parsing in `OidcService`
-The `OidcService` automatically parses the Base64-encoded payload of the ID token returned by the IdP. This allows the BFF to populate the `claims` map without needing an external JWT validation library at this stage.
+KBFF validates the ID-token signature, expiry, issuer, audience, authorized party, not-before time, and login nonce. It does not treat Base64 decoding as validation. See [OIDC and token behavior](KBFF-USER-DOCS.md#oidc-and-tokens).
 

@@ -124,7 +124,7 @@ fun Application.module() {
         }
     }
 
-    // This store is for local development and tests. Replace it in production.
+    // This example uses process-local storage. See the production checklist before deployment.
     val sessionStorage = InMemoryKbffSessionStorage()
     val httpClient = HttpClient(CIO)
     val oidcService = OidcService(httpClient, kbffConfig)
@@ -177,7 +177,7 @@ fun Application.module() {
 
 Use the **same `KbffSessionStorage` instance** in the Ktor `cookie<KbffSession>` provider and in `kbffAuthRoutes`. Do not use `cookie<KbffSession>("BFF_SESSION")` without a server-side storage argument. A value-based cookie can contain access tokens, refresh tokens, and claims. KBFF rejects value-based sessions for login and authentication.
 
-`InMemoryKbffSessionStorage` is for local development and tests. A production app can also use it when exactly one application process runs and `kbffAuthRoutes` sets `allowSingleInstanceProduction = true`. Keep session revocation tracking enabled. The store has a limit of 2,000 entries and 32 KiB per serialized session. It expires sessions after 30 minutes idle or 8 hours absolute. Revocation tombstones remain until process exit; when the tombstone limit is reached, new session writes and additional revocations fail closed. It is not shared across instances and loses data on restart.
+`InMemoryKbffSessionStorage` is process-local and intended for development and tests. A production app can also use it when exactly one application process runs and `kbffAuthRoutes` sets `allowSingleInstanceProduction = true`. Keep session revocation tracking enabled. The store has a limit of 2,000 entries and 32 KiB per serialized session. It expires sessions after 30 minutes idle or 8 hours absolute. Revocation tombstones remain until process exit; when the tombstone limit is reached, new session writes and additional revocations fail closed. It is not shared across instances and loses data on restart.
 
 For multiple production processes, implement `KbffSessionStorage` with a durable, shared store. It must support `read`, `write`, and `invalidate`. It must also implement `consume` as an atomic read-and-delete operation across all application instances when used for login transactions. The default `consume` implementation fails closed, so callback processing will fail if the transaction store does not provide atomic consumption.
 
@@ -196,7 +196,18 @@ Use the same `InMemoryKbffSessionStorage` instance for the Ktor session cookie a
 
 For multiple production processes, `kbffAuthRoutes` requires a host-supplied `loginCoordinator` whose `supportsDistributedCoordination` is `true`. Its registration, callback commit, and revocation operations must be linearizable across instances and survive restarts. KBFF does not include a distributed coordinator. Pass shared atomic `loginTransactionStorage` if callbacks can reach another instance; otherwise that callback fails closed.
 
-Use HTTPS in production. In production mode (`isProduction = true`), KBFF validates at startup that the `KbffSession` cookie uses the `__Host-` prefix, `HttpOnly`, `Secure`, `path = "/"`, no `Domain` attribute, `SameSite=Lax` or `SameSite=Strict`, and `cookie.maxAgeInSeconds = 0` (session-scoped) or at most `28800` seconds (8 hours, rather than Ktor's 7-day default). Keep the store available to every instance that can receive the callback or later browser requests.
+Use HTTPS in production. In production mode (`isProduction = true`), KBFF validates at startup that the `KbffSession` cookie uses the `__Host-` prefix, `HttpOnly`, `Secure`, `path = "/"`, no `Domain` attribute, `SameSite=Lax` or `SameSite=Strict`, and `cookie.maxAgeInSeconds = 0` (session-scoped) or at most `28800` seconds (8 hours, rather than Ktor's 7-day default). In a multi-process deployment, every instance that can receive callbacks or browser requests must use the shared store.
+
+### Production deployment checklist
+
+- Keep production mode enabled. Production OIDC and proxy URLs must use HTTPS.
+- Use a session cookie name that starts with `__Host-`, with `Secure`, `HttpOnly`, `Path=/`, no `Domain`, `SameSite=Lax` or `SameSite=Strict`, and a session lifetime or a maximum age of 8 hours.
+- For exactly one application process, set `allowSingleInstanceProduction = true` on `kbffAuthRoutes`. Use the built-in process-local coordinator, an `InMemoryKbffSessionStorage` session store with revocation tracking enabled, and an in-memory login transaction store.
+- Run only one process. Stop the old process before starting its replacement. A restart loses active sessions and pending logins; users must sign in again.
+- For multiple processes, replicas, or overlapping deployments, do not enable the single-instance option. Supply shared session and login-transaction storage plus a host-supplied coordinator with linearizable registration, callback commit, and revocation. The transaction store must provide atomic `consume` across instances.
+- Treat browser-to-ingress TLS and application-to-API TLS as separate connections. A public HTTPS endpoint does not make a Docker-internal HTTP connection secure. Configure the application to use an HTTPS API hostname that it can resolve and validate.
+
+The single-instance option only relaxes the shared-coordinator startup requirement. It does not relax HTTPS, cookie, CSRF, or other production checks.
 
 ### Local HTTP development
 
@@ -505,7 +516,10 @@ The proxy does not forward `Set-Cookie` from upstream. HTML, XHTML, and SVG resp
 | Symptom | Check |
 |---|---|
 | Startup says an OIDC URL must use HTTPS | Production mode is the default. Use real HTTPS URLs in production. For local loopback-only HTTP, set `environment(isProduction = false)` and configure the allowed local origin. |
-| `/bff/login` returns `session_configuration_error` | Install `Sessions` with `cookie<KbffSession>("BFF_SESSION", sessionStorage)` and pass that exact storage instance to `kbffAuthRoutes`. Do not use value-based sessions. |
+| Startup says a proxy endpoint must use HTTPS and a valid host | Set the proxy target to an HTTPS URL with a valid hostname. Make sure the app container can resolve the hostname and validate its certificate; TLS to an ingress does not secure a separate HTTP connection from the app to an API. |
+| Startup says the production `KbffSession` cookie name must use the `__Host-` prefix | Use a `__Host-` cookie name and set `Secure`, `HttpOnly`, `Path=/`, no `Domain`, `SameSite=Lax` or `SameSite=Strict`, and a session lifetime or a maximum age of 8 hours. |
+| Startup says production requires a shared, linearizable login coordinator | For one process only, set `allowSingleInstanceProduction = true` and use the built-in in-memory coordinator, revocation-tracking in-memory session storage, and in-memory login transaction storage. For multiple processes, provide a genuinely shared linearizable coordinator and shared stores; the library does not include a distributed coordinator. |
+| `/bff/login` returns `session_configuration_error` | Install `Sessions` with `cookie<KbffSession>(sessionCookieName, sessionStorage)` and pass that exact storage instance to `kbffAuthRoutes`. In production, `sessionCookieName` must start with `__Host-`. Do not use value-based sessions. |
 | Callback rejects the login transaction | Check callback URI, cookies, storage availability, and provider state. In production, every instance must use shared storage with atomic `consume`. |
 | `/bff/user` returns `401` | The session may not exist, may have expired, or its access token may be expired. Check that the browser sends its session cookie and that the same server-side store is used. |
 | A protected `POST`, `PUT`, `PATCH`, or `DELETE` returns `403` | Load `/bff/user`, use its current `csrfToken` as the configured header value, and do not send a fixed value such as `1`. Check that the request is same-origin. |
@@ -531,7 +545,8 @@ Do not include full callback URLs, query strings, cookies, CSRF values, tokens, 
 | `oidc.allowedEndpointOrigins` | Exact additional provider origins. Use origins only; do not use wildcards. |
 | `oidc.trustedIdTokenAudiences` | Exact additional ID-token audiences. Multi-audience tokens must set `azp` to the configured client ID. |
 | `oidc.clientAuthenticationMethod` | Defaults to `CLIENT_SECRET_BASIC`; use `CLIENT_SECRET_POST` or `NONE` only when required. |
-| `kbffAuthRoutes(loginCoordinator = ...)` | Production requires a host-supplied coordinator with shared, linearizable registration, commit, and revocation. |
+| `kbffAuthRoutes(allowSingleInstanceProduction = ...)` | Defaults to `false`. Set to `true` only for one process using the built-in coordinator, revocation-tracking in-memory session storage, and in-memory login transaction storage. It does not support overlapping deployments or multiple processes. |
+| `kbffAuthRoutes(loginCoordinator = ...)` | Multi-process production requires a host-supplied coordinator with shared, linearizable registration, callback commit, and revocation. KBFF does not include a distributed implementation. |
 | `security.enableCsrf` | Defaults to `true`. Keep enabled for browser sessions. |
 | `security.csrfHeaderName` | Defaults to `X-CSRF`. |
 | `security.exposedClaims` | Claim names returned by `/bff/user`; defaults to common profile and role names. |
@@ -542,4 +557,4 @@ Do not include full callback URLs, query strings, cookies, CSRF values, tokens, 
 | `proxy.maxConcurrentRequestsPerSession` | Defaults to 10. |
 | `proxy.maxConcurrentRequestsPerPrincipal` | Defaults to 20; also bounds refreshes across sessions for that identity. |
 
-For release information, see the [README](../README.md), [Maven Central](https://central.sonatype.com/artifact/com.knowledgespike/kbff), and the project's [security plan](SECURITY-PLAN-2.md).
+For release information, see the [README](../README.md) and [Maven Central](https://central.sonatype.com/artifact/com.knowledgespike/kbff).

@@ -1,3 +1,11 @@
+### Documentation Refresh: Production Deployment Guidance
+
+- **Date completed:** 2026-12-31 15:37 local time
+- **What shipped:** Updated the README and KBFF user guide with version-source guidance, the single-process production option, its limits, TLS boundaries, and startup-error remedies. Replaced outdated implementation guidance in the BFF explainer with current behavior and links to the user guide.
+- **Key decisions:** Kept `allowSingleInstanceProduction` explicit and default-off; shared multi-process coordination remains a host responsibility. The user guide is the canonical integration reference, and examples use a Maven Central version placeholder instead of claiming an unreleased artifact is available.
+- **Gotchas:** In-memory sessions and pending logins are lost at restart; revocation tombstones remain until process exit and bounded capacity fails closed. Documentation checks do not verify the user's VPS, DNS, proxy routing, or TLS trust.
+- **Test coverage:** Documentation-only. Checked the affected API guidance against source and validated local Markdown links and whitespace; no application tests or complexity check were run.
+
 ### Single-Instance Production with In-Memory State
 
 - **Date completed:** 2026-12-31 14:36 local time
