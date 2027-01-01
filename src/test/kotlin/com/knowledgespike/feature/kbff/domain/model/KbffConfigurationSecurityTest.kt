@@ -44,6 +44,18 @@ class KbffConfigurationSecurityTest {
             KbffSession(sessionId = "sentinel-session-id").toString()
         )
     }
+
+    @Test
+    fun `proxy fetch metadata protection defaults on and can be disabled`() {
+        val defaultSecurity = SecurityConfiguration()
+        val explicitlyDisabled = KbffConfiguration().apply {
+            security { enableProxyFetchMetadataProtection = false }
+        }
+
+        assertTrue(defaultSecurity.enableProxyFetchMetadataProtection)
+        assertFalse(explicitlyDisabled.security.enableProxyFetchMetadataProtection)
+    }
+
     private fun validProductionConfiguration(configure: OidcConfigurationBuilder.() -> Unit = {}) =
         KbffConfiguration().apply {
             oidc {

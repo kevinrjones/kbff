@@ -1,3 +1,12 @@
+### Security Review Fixes M1, L1, and L2
+
+- **Date completed:** 2027-01-01 09:13 local time
+- **What shipped:** Bounded pending logins with fair per-client replacement, configurable limits and lifetime, IPv6 `/64` client buckets, and explicit production transaction storage and client-key resolver requirements. Expired in-memory revocation tombstones after the longer of configured retention and absolute session lifetime. Added default-on proxy Fetch Metadata rejection for cross-site and navigation requests. Updated the README and security regression tests.
+- **Key decisions:** Keep missing Fetch Metadata compatible with existing configured CSRF behavior. Preserve revoked-ID protection until no session can remain valid. Keep local admission and capacity limits explicitly process-local; shared deployments still need host-provided distributed storage and coordination.
+- **Gotchas:** The client-key resolver must use trusted client-address data behind a reverse proxy. Host-provided distributed stores and coordinators must apply their own shared pending-capacity controls. A process restart still loses in-memory sessions, transactions, and tombstones.
+- **Test coverage:** `./gradlew test --offline` passed. Tests cover unrelated-client login admission and invalidation of displaced transactions, IPv6 `/64` grouping, retention and absolute-lifetime boundaries including clock rollback, production input requirements, and cross-site/navigation proxy requests with same-origin and missing-header cases.
+- **Complexity:** `lizard` checked the four changed production Kotlin files; 100 functions averaged cyclomatic complexity 3.5 with no threshold warnings. No complexity reduction was needed.
+
 ### Documentation Refresh: Production Deployment Guidance
 
 - **Date completed:** 2026-12-31 15:37 local time

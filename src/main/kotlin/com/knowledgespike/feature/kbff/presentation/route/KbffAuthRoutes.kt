@@ -30,6 +30,8 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.slf4j.LoggerFactory
+import java.net.Inet6Address
+import java.net.InetAddress
 
 private val logger = LoggerFactory.getLogger("com.knowledgespike.feature.kbff.presentation.route.KbffAuthRoutes")
 private const val LOGIN_TRANSACTION_PREFIX = "kbff-login-transaction-"
@@ -39,16 +41,29 @@ internal const val LOGIN_TRANSACTION_TTL_MILLIS = 5 * 60 * 1000L
 internal const val MAX_PARENT_SESSION_ID_LENGTH = 128
 internal const val MAX_LOGIN_CLIENT_KEY_LENGTH = 128
 private const val DEFAULT_MAX_LOGIN_TRANSACTIONS = 1_000
+private const val DEFAULT_MAX_LOGIN_TRANSACTIONS_PER_CLIENT = 50
 private const val DEFAULT_MAX_PENDING_BINDINGS_PER_BROWSER = 10
 private const val DEFAULT_MAX_BROWSER_GENERATIONS = 10_000
 private const val DEFAULT_MAX_LOGIN_CLIENTS = 10_000
 private const val DEFAULT_LOGIN_STARTS_PER_WINDOW = 10
 private const val LOGIN_ADMISSION_WINDOW_MILLIS = 60_000L
-private const val BROWSER_GENERATION_TTL_MILLIS =
-    KbffSession.ABSOLUTE_TIMEOUT_MILLIS + LOGIN_TRANSACTION_TTL_MILLIS
 internal val KbffLoginBindingCoordinatorKey = AttributeKey<KbffLoginCoordinator>("KbffLoginBindingCoordinator")
 
 private class LoginCoordinatorCapacityException : IllegalStateException("Login revocation capacity is unavailable")
+
+internal data class LoginBindingRegistration(
+    val accepted: Boolean,
+    val evictedTransactionKey: String? = null
+)
+
+internal fun normalizeLoginClientKey(clientKey: String): String {
+    val boundedClientKey = clientKey.trim().ifEmpty { "unknown" }.take(MAX_LOGIN_CLIENT_KEY_LENGTH)
+    val address = boundedClientKey.substringBefore('%')
+    if (':' !in address) return boundedClientKey
+    val ipv6Address = runCatching { InetAddress.getByName(address) as? Inet6Address }.getOrNull() ?: return boundedClientKey
+    val prefix = ipv6Address.address.copyOf().apply { fill(0, 8, size) }
+    return "${InetAddress.getByAddress(prefix).hostAddress.substringBefore('%')}/64"
+}
 
 internal class LoginAdmissionController(
     private val maxRequests: Int = DEFAULT_LOGIN_STARTS_PER_WINDOW,
@@ -57,7 +72,7 @@ internal class LoginAdmissionController(
     private val clockMillis: () -> Long = System::currentTimeMillis
 ) {
     private data class ClientWindow(val startedAt: Long, var count: Int)
-    private val requests = linkedMapOf<String, ClientWindow>()
+    private val requests = LinkedHashMap<String, ClientWindow>(16, 0.75f, true)
 
     init {
         require(maxRequests > 0) { "maxRequests must be positive" }
@@ -66,17 +81,19 @@ internal class LoginAdmissionController(
     }
 
     fun allow(client: String): Boolean = synchronized(requests) {
-        val boundedClient = client.trim().let {
-            if (it.isEmpty()) "unknown" else it.take(MAX_LOGIN_CLIENT_KEY_LENGTH)
-        }
+        val boundedClient = normalizeLoginClientKey(client)
         val now = clockMillis()
         val iterator = requests.entries.iterator()
         while (iterator.hasNext()) {
             val startedAt = iterator.next().value.startedAt
-            if (now >= startedAt && now - startedAt < windowMillis) break
-            iterator.remove()
+            if (now >= startedAt && now - startedAt >= windowMillis) iterator.remove()
         }
-        if (boundedClient !in requests && requests.size >= maxClients) return@synchronized false
+        if (boundedClient !in requests && requests.size >= maxClients) {
+            requests.keys.firstOrNull()?.let { leastRecentlyUsed ->
+                requests.remove(leastRecentlyUsed)
+                logger.warn("Login admission client-key capacity reached; evicting the least-recently-used key")
+            }
+        }
         val window = requests.getOrPut(boundedClient) { ClientWindow(now, 0) }
         if (window.count >= maxRequests) return@synchronized false
         window.count += 1
@@ -91,7 +108,10 @@ internal class LoginAdmissionController(
 internal class LoginBindingCoordinator(
     private val clockMillis: () -> Long = System::currentTimeMillis,
     private val maxBrowserGenerations: Int = DEFAULT_MAX_BROWSER_GENERATIONS,
-    private val maxPendingBindingsPerBrowser: Int = DEFAULT_MAX_PENDING_BINDINGS_PER_BROWSER
+    private val maxPendingBindingsPerBrowser: Int = DEFAULT_MAX_PENDING_BINDINGS_PER_BROWSER,
+    private val maxPendingTransactions: Int = DEFAULT_MAX_LOGIN_TRANSACTIONS,
+    private val maxPendingTransactionsPerClient: Int = DEFAULT_MAX_LOGIN_TRANSACTIONS_PER_CLIENT,
+    private val loginTransactionTtlMillis: Long = LOGIN_TRANSACTION_TTL_MILLIS
 ) : KbffLoginCoordinator {
     override val supportsDistributedCoordination: Boolean = false
     private class BrowserEntry(
@@ -111,6 +131,8 @@ internal class LoginBindingCoordinator(
     private class BindingEntry(
         val browser: BrowserEntry,
         val expiresAt: Long,
+        val clientKey: String,
+        val transactionKey: String?,
         var users: Int = 0
     )
 
@@ -130,31 +152,81 @@ internal class LoginBindingCoordinator(
     private val browsers = HashMap<String, BrowserEntry>()
     private val parents = HashMap<String, ParentEntry>()
 
+    init {
+        require(maxBrowserGenerations > 0) { "maxBrowserGenerations must be positive" }
+        require(maxPendingBindingsPerBrowser > 0) { "maxPendingBindingsPerBrowser must be positive" }
+        require(maxPendingTransactions > 0) { "maxPendingTransactions must be positive" }
+        require(maxPendingTransactionsPerClient > 0) { "maxPendingTransactionsPerClient must be positive" }
+        require(loginTransactionTtlMillis > 0) { "loginTransactionTtlMillis must be positive" }
+        require(loginTransactionTtlMillis <= Long.MAX_VALUE - KbffSession.ABSOLUTE_TIMEOUT_MILLIS) {
+            "loginTransactionTtlMillis is too large"
+        }
+    }
+
     fun register(bindingId: String): Boolean = register(bindingId, bindingId)
 
-    override fun register(bindingId: String, browserId: String, parentSessionId: String?): Boolean = synchronized(bindings) {
+    override fun register(bindingId: String, browserId: String, parentSessionId: String?): Boolean =
+        registerWithFairReplacement(bindingId, browserId, parentSessionId, browserId, null).accepted
+
+    internal fun registerWithFairReplacement(
+        bindingId: String,
+        browserId: String,
+        parentSessionId: String?,
+        clientKey: String,
+        transactionKey: String?
+    ): LoginBindingRegistration = synchronized(bindings) {
         pruneExpired()
-        if (bindingId in bindings || bindings.size >= DEFAULT_MAX_LOGIN_TRANSACTIONS) return@synchronized false
+        if (bindingId in bindings) return@synchronized LoginBindingRegistration(false)
+        val normalizedClientKey = normalizeLoginClientKey(clientKey)
+        val clientBindings = bindings.values.count { it.clientKey == normalizedClientKey }
+        if (clientBindings >= maxPendingTransactionsPerClient) return@synchronized LoginBindingRegistration(false)
         val validParentId = parentSessionId?.takeIf { it.isNotBlank() && it.length <= MAX_PARENT_SESSION_ID_LENGTH }
-        if (parentSessionId != null && validParentId == null) return@synchronized false
+        if (parentSessionId != null && validParentId == null) return@synchronized LoginBindingRegistration(false)
         val existingBrowser = browsers[browserId]
-        if (existingBrowser?.revoked == true) return@synchronized false
+        if (existingBrowser?.revoked == true) return@synchronized LoginBindingRegistration(false)
         if (existingBrowser != null && bindings.values.count { it.browser === existingBrowser } >= maxPendingBindingsPerBrowser) {
-            return@synchronized false
+            return@synchronized LoginBindingRegistration(false)
         }
         val existingParent = validParentId?.let(parents::get)
-        if (existingParent?.revoked == true) return@synchronized false
+        if (existingParent?.revoked == true) return@synchronized LoginBindingRegistration(false)
         if (validParentId != null && existingParent == null && parents.size >= maxBrowserGenerations) {
-            return@synchronized false
+            return@synchronized LoginBindingRegistration(false)
         }
+        if (existingBrowser == null && browsers.size >= maxBrowserGenerations) {
+            return@synchronized LoginBindingRegistration(false)
+        }
+
+        val evictedTransactionKey = if (bindings.size >= maxPendingTransactions) {
+            val clientCounts = bindings.values.groupingBy { it.clientKey }.eachCount()
+            val maximumEvictableLoad = bindings.entries.asSequence()
+                .filter { (_, entry) ->
+                    entry.users == 0 && entry.browser !== existingBrowser &&
+                        (clientCounts[entry.clientKey] ?: 0) > clientBindings
+                }
+                .maxOfOrNull { (_, entry) -> clientCounts[entry.clientKey] ?: 0 }
+                ?: return@synchronized LoginBindingRegistration(false)
+            val candidate = bindings.entries.asSequence()
+                .filter { (_, entry) ->
+                    entry.users == 0 && entry.browser !== existingBrowser &&
+                        (clientCounts[entry.clientKey] ?: 0) == maximumEvictableLoad
+                }
+                .minByOrNull { (_, entry) -> entry.expiresAt }
+                ?: return@synchronized LoginBindingRegistration(false)
+            val evictedKey = candidate.value.transactionKey
+            rollback(candidate.key)
+            logger.warn("Login transaction capacity reached; replacing an older pending transaction")
+            evictedKey
+        } else {
+            null
+        }
+
         val createdBrowser = existingBrowser == null
         val previousBrowserExpiresAt = existingBrowser?.expiresAt ?: 0L
         val entry = existingBrowser ?: run {
-            if (browsers.size >= maxBrowserGenerations) return@synchronized false
             BrowserEntry().also { browsers[browserId] = it }
         }
         val now = clockMillis()
-        entry.expiresAt = maxOf(entry.expiresAt, now + LOGIN_TRANSACTION_TTL_MILLIS)
+        entry.expiresAt = maxOf(entry.expiresAt, now + loginTransactionTtlMillis)
 
         var createdParent = false
         var addedBrowserToParent = false
@@ -165,9 +237,9 @@ internal class LoginBindingCoordinator(
                 createdParent = true
             }
             addedBrowserToParent = parent.browsers.add(entry)
-            parent.expiresAt = maxOf(parent.expiresAt, now + BROWSER_GENERATION_TTL_MILLIS)
+            parent.expiresAt = maxOf(parent.expiresAt, now + KbffSession.ABSOLUTE_TIMEOUT_MILLIS + loginTransactionTtlMillis)
         }
-        bindings[bindingId] = BindingEntry(entry, now + LOGIN_TRANSACTION_TTL_MILLIS)
+        bindings[bindingId] = BindingEntry(entry, now + loginTransactionTtlMillis, normalizedClientKey, transactionKey)
         pendingRegistrations[bindingId] = PendingRegistration(
             browserId = browserId,
             entry = entry,
@@ -178,7 +250,7 @@ internal class LoginBindingCoordinator(
             addedBrowserToParent = addedBrowserToParent,
             previousParentExpiresAt = previousParentExpiresAt
         )
-        true
+        LoginBindingRegistration(true, evictedTransactionKey)
     }
 
     override fun rollback(bindingId: String): Unit = synchronized(bindings) {
@@ -267,7 +339,10 @@ internal class LoginBindingCoordinator(
                 ParentEntry().also { parents[sessionId] = it }
             }
             parent.revoked = true
-            parent.expiresAt = maxOf(parent.expiresAt, clockMillis() + BROWSER_GENERATION_TTL_MILLIS)
+            parent.expiresAt = maxOf(
+                parent.expiresAt,
+                clockMillis() + KbffSession.ABSOLUTE_TIMEOUT_MILLIS + loginTransactionTtlMillis
+            )
             parent.browsers.toList().onEach { it.revoked = true }
         }
         return entries.flatMap {
@@ -281,7 +356,7 @@ internal class LoginBindingCoordinator(
             entry.mutex.withLock {
                 synchronized(bindings) {
                     entry.revoked = true
-                    entry.expiresAt = clockMillis() + BROWSER_GENERATION_TTL_MILLIS
+                    entry.expiresAt = clockMillis() + KbffSession.ABSOLUTE_TIMEOUT_MILLIS + loginTransactionTtlMillis
                 }
                 entry.sessionIds.toSet()
             }
@@ -305,7 +380,7 @@ internal class LoginBindingCoordinator(
                 } else {
                     entry.sessionIds += sessionId
                     synchronized(bindings) {
-                        entry.expiresAt = clockMillis() + BROWSER_GENERATION_TTL_MILLIS
+                        entry.expiresAt = clockMillis() + KbffSession.ABSOLUTE_TIMEOUT_MILLIS + loginTransactionTtlMillis
                     }
                     try {
                         action()
@@ -369,6 +444,20 @@ internal fun validateLoginCoordinator(
     )
 }
 
+internal fun validateExplicitProductionLoginInputs(
+    configuration: KbffConfiguration,
+    hasLoginTransactionStorage: Boolean,
+    hasLoginClientKeyResolver: Boolean
+) {
+    if (!configuration.isProduction) return
+    check(hasLoginTransactionStorage) {
+        "Production mode requires explicit login transaction storage"
+    }
+    check(hasLoginClientKeyResolver) {
+        "Production mode requires an explicit login client key resolver"
+    }
+}
+
 @Serializable
 private data class StoredLoginTransaction(
     val bindingId: String,
@@ -383,33 +472,47 @@ fun Route.kbffAuthRoutes(
     callbackPath: String = "/signin-oidc",
     logoutPath: String = "/bff/logout",
     sessionStorage: KbffSessionStorage? = null,
-    loginTransactionStorage: KbffSessionStorage = InMemoryKbffSessionStorage(
-        maxSessions = DEFAULT_MAX_LOGIN_TRANSACTIONS,
-        idleTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS,
-        absoluteTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS,
-        trackRevokedSessionIds = false
-    ),
-    loginClientKeyResolver: (ApplicationCall) -> String = { it.request.origin.remoteHost },
+    loginTransactionStorage: KbffSessionStorage? = null,
+    loginClientKeyResolver: ((ApplicationCall) -> String)? = null,
     maxLoginStartsPerWindow: Int = DEFAULT_LOGIN_STARTS_PER_WINDOW,
     maxLoginClients: Int = DEFAULT_MAX_LOGIN_CLIENTS,
-    loginCoordinator: KbffLoginCoordinator = LoginBindingCoordinator(),
-    allowSingleInstanceProduction: Boolean = false
+    loginCoordinator: KbffLoginCoordinator? = null,
+    allowSingleInstanceProduction: Boolean = false,
+    maxLoginTransactions: Int = DEFAULT_MAX_LOGIN_TRANSACTIONS,
+    maxLoginTransactionsPerClient: Int = DEFAULT_MAX_LOGIN_TRANSACTIONS_PER_CLIENT,
+    loginTransactionTtlMillis: Long = LOGIN_TRANSACTION_TTL_MILLIS
 ) {
-    val loginBindingCoordinator = loginCoordinator
-    application.attributes.put(KbffLoginBindingCoordinatorKey, loginBindingCoordinator)
+    val config = configuration.snapshot().apply { validate() }
+    validateExplicitProductionLoginInputs(
+        config,
+        hasLoginTransactionStorage = loginTransactionStorage != null,
+        hasLoginClientKeyResolver = loginClientKeyResolver != null
+    )
+    val effectiveLoginTransactionStorage = loginTransactionStorage ?: InMemoryKbffSessionStorage(
+        maxSessions = maxLoginTransactions,
+        idleTimeoutMillis = loginTransactionTtlMillis,
+        absoluteTimeoutMillis = loginTransactionTtlMillis,
+        trackRevokedSessionIds = false
+    )
+    val loginBindingCoordinator = loginCoordinator ?: LoginBindingCoordinator(
+        maxPendingTransactions = maxLoginTransactions,
+        maxPendingTransactionsPerClient = maxLoginTransactionsPerClient,
+        loginTransactionTtlMillis = loginTransactionTtlMillis
+    )
+    val effectiveLoginClientKeyResolver = loginClientKeyResolver ?: { call -> call.request.origin.remoteHost }
     val loginAdmission = LoginAdmissionController(
         maxRequests = maxLoginStartsPerWindow,
         maxClients = maxLoginClients
     )
-    val config = configuration.snapshot().apply { validate() }
     validateKbffSessionConfiguration(application, config, sessionStorage, requireExplicitSessionStorage = true)
     validateLoginCoordinator(
         config,
         loginBindingCoordinator,
         allowSingleInstanceProduction,
         sessionStorage,
-        loginTransactionStorage
+        effectiveLoginTransactionStorage
     )
+    application.attributes.put(KbffLoginBindingCoordinatorKey, loginBindingCoordinator)
     application.installKbffRefreshSessionBridge()
     application.attributes.put(KbffOidcServiceKey, oidcService)
     val refreshCoordinator = application.attributes.computeIfAbsent(KbffRefreshCoordinatorKey) {
@@ -423,7 +526,8 @@ fun Route.kbffAuthRoutes(
     route(loginPath) {
         get {
             call.disableAuthCaching()
-            if (!loginAdmission.allow(loginClientKeyResolver(call))) {
+            val clientKey = normalizeLoginClientKey(effectiveLoginClientKeyResolver(call))
+            if (!loginAdmission.allow(clientKey)) {
                 call.response.headers.append(HttpHeaders.RetryAfter, (LOGIN_ADMISSION_WINDOW_MILLIS / 1_000).toString())
                 call.respond(HttpStatusCode.TooManyRequests, KbffErrorResponse("rate_limited", "Too many login requests"))
                 return@get
@@ -473,16 +577,42 @@ fun Route.kbffAuthRoutes(
                 sessionStorage.readSession(candidateId).isRight() ||
                     (sessionStorage as? KbffRefreshSessionStorage)?.readClaimedSessionSnapshot(candidateId) != null
             }
-            if (!loginBindingCoordinator.register(bindingId, browserId, parentSessionId)) {
+            val transactionKey = loginTransactionKey(state)
+            val registration = if (loginBindingCoordinator is LoginBindingCoordinator) {
+                loginBindingCoordinator.registerWithFairReplacement(
+                    bindingId,
+                    browserId,
+                    parentSessionId,
+                    clientKey,
+                    transactionKey
+                )
+            } else {
+                LoginBindingRegistration(loginBindingCoordinator.register(bindingId, browserId, parentSessionId))
+            }
+            if (!registration.accepted) {
+                logger.warn("Login transaction capacity is exhausted")
                 call.respond(
                     HttpStatusCode.ServiceUnavailable,
                     KbffErrorResponse("service_unavailable", "Service temporarily unavailable")
                 )
                 return@get
             }
-            val transactionKey = loginTransactionKey(state)
             try {
-                loginTransactionStorage.write(
+                registration.evictedTransactionKey?.let { effectiveLoginTransactionStorage.invalidate(it) }
+            } catch (cancelled: CancellationException) {
+                loginBindingCoordinator.rollback(bindingId)
+                throw cancelled
+            } catch (exception: Exception) {
+                loginBindingCoordinator.rollback(bindingId)
+                logger.warn("Could not invalidate a displaced pending login transaction", exception)
+                call.respond(
+                    HttpStatusCode.ServiceUnavailable,
+                    KbffErrorResponse("service_unavailable", "Service temporarily unavailable")
+                )
+                return@get
+            }
+            try {
+                effectiveLoginTransactionStorage.write(
                     transactionKey,
                     Json.encodeToString(StoredLoginTransaction(bindingId, browserId, initialSession))
                 )
@@ -507,7 +637,7 @@ fun Route.kbffAuthRoutes(
             val authUrl =
                 when (val authorizationResult = oidcService.getAuthorizationUrl(state, nonce, codeChallenge)) {
                     is arrow.core.Either.Left -> {
-                        loginTransactionStorage.invalidate(transactionKey)
+                        effectiveLoginTransactionStorage.invalidate(transactionKey)
                         loginBindingCoordinator.rollback(bindingId)
                         call.respondOidcError(authorizationResult.value)
                         return@get
@@ -515,8 +645,13 @@ fun Route.kbffAuthRoutes(
 
                     is arrow.core.Either.Right -> authorizationResult.value
                 }
-            call.setLoginBindingCookie(cookieName, bindingId, config)
-            call.setBrowserGenerationCookie(browserCookieName, browserId, config)
+            call.setLoginBindingCookie(cookieName, bindingId, config, loginTransactionTtlMillis)
+            call.setBrowserGenerationCookie(
+                browserCookieName,
+                browserId,
+                config,
+                KbffSession.ABSOLUTE_TIMEOUT_MILLIS + loginTransactionTtlMillis
+            )
             call.respondRedirect(authUrl)
         }
     }
@@ -543,7 +678,7 @@ fun Route.kbffAuthRoutes(
             if (hasErrorParam) {
                 if (!state.isNullOrBlank() && bindingId != null && browserId != null) {
                     val errKey = loginTransactionKey(state)
-                    val errTxJson = loginTransactionStorage.readSession(errKey).getOrNull()
+                    val errTxJson = effectiveLoginTransactionStorage.readSession(errKey).getOrNull()
                     val errTx = errTxJson?.let { runCatching { Json.decodeFromString<StoredLoginTransaction>(it) }.getOrNull() }
                     if (
                         errTx != null &&
@@ -551,7 +686,7 @@ fun Route.kbffAuthRoutes(
                         constantTimeEquals(errTx.browserId, browserId) &&
                         constantTimeEquals(errTx.session.state, state)
                     ) {
-                        loginTransactionStorage.consume(errKey)
+                        effectiveLoginTransactionStorage.consume(errKey)
                         loginBindingCoordinator.remove(bindingId)
                         call.clearLoginBindingCookie(cookieName, config)
                     }
@@ -577,7 +712,7 @@ fun Route.kbffAuthRoutes(
             }
 
             val transactionKey = loginTransactionKey(state)
-            val transactionJson = when (val result = loginTransactionStorage.readSession(transactionKey)) {
+            val transactionJson = when (val result = effectiveLoginTransactionStorage.readSession(transactionKey)) {
                 is arrow.core.Either.Left -> {
                     call.respondInvalidLoginTransaction()
                     return@get
@@ -626,7 +761,7 @@ fun Route.kbffAuthRoutes(
                 }
             }
 
-            val consumedTransaction = when (val result = loginTransactionStorage.consume(transactionKey)) {
+            val consumedTransaction = when (val result = effectiveLoginTransactionStorage.consume(transactionKey)) {
                 is arrow.core.Either.Left -> {
                     call.respondInvalidLoginTransaction()
                     return@get
@@ -1059,12 +1194,13 @@ private fun ApplicationCall.cookieValues(name: String): List<String> =
 private fun ApplicationCall.setLoginBindingCookie(
     name: String,
     bindingId: String,
-    configuration: KbffConfiguration
+    configuration: KbffConfiguration,
+    loginTransactionTtlMillis: Long
 ) {
     val attributes = buildList {
         add("$name=$bindingId")
         add("Path=/")
-        add("Max-Age=${LOGIN_TRANSACTION_TTL_MILLIS / 1000}")
+        add("Max-Age=${loginTransactionTtlMillis / 1000}")
         add("HttpOnly")
         add("SameSite=Lax")
         if (configuration.isProduction) add("Secure")
@@ -1075,12 +1211,13 @@ private fun ApplicationCall.setLoginBindingCookie(
 private fun ApplicationCall.setBrowserGenerationCookie(
     name: String,
     browserId: String,
-    configuration: KbffConfiguration
+    configuration: KbffConfiguration,
+    browserGenerationTtlMillis: Long
 ) {
     val attributes = buildList {
         add("$name=$browserId")
         add("Path=/")
-        add("Max-Age=${BROWSER_GENERATION_TTL_MILLIS / 1000}")
+        add("Max-Age=${browserGenerationTtlMillis / 1000}")
         add("HttpOnly")
         add("SameSite=Lax")
         if (configuration.isProduction) add("Secure")

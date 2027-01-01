@@ -68,6 +68,8 @@ class SingleInstanceProductionTest {
                     oidcService,
                     config,
                     sessionStorage = storage,
+                    loginTransactionStorage = InMemoryKbffSessionStorage(trackRevokedSessionIds = false),
+                    loginClientKeyResolver = { "test-client" },
                     allowSingleInstanceProduction = true
                 )
             }
@@ -83,6 +85,21 @@ class SingleInstanceProductionTest {
         }
 
         assertContains(failure.message.orEmpty(), "shared, linearizable login coordinator")
+    }
+
+    @Test
+    fun `production requires explicit login transaction storage and client key resolver`() {
+        val configuration = productionConfiguration()
+
+        val missingStorage = assertFailsWith<IllegalStateException> {
+            validateExplicitProductionLoginInputs(configuration, hasLoginTransactionStorage = false, hasLoginClientKeyResolver = true)
+        }
+        val missingResolver = assertFailsWith<IllegalStateException> {
+            validateExplicitProductionLoginInputs(configuration, hasLoginTransactionStorage = true, hasLoginClientKeyResolver = false)
+        }
+
+        assertContains(missingStorage.message.orEmpty(), "explicit login transaction storage")
+        assertContains(missingResolver.message.orEmpty(), "explicit login client key resolver")
     }
 
     @Test
@@ -193,6 +210,7 @@ class SingleInstanceProductionTest {
                     configuration = configuration,
                     sessionStorage = storage,
                     loginTransactionStorage = loginStorage,
+                    loginClientKeyResolver = { "test-client" },
                     allowSingleInstanceProduction = true
                 )
             }

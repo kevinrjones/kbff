@@ -324,6 +324,14 @@ private suspend fun RoutingCall.handleProxyRequest(
         return
     }
     val canonicalMethod = HttpMethod.parse(rawMethod)
+    if (
+        runtime.configuration.security.enableProxyFetchMetadataProtection &&
+        hasDisallowedProxyFetchMetadata()
+    ) {
+        logger.warn("Proxy request for endpoint {} rejected by Fetch Metadata", endpoint.path)
+        respond(HttpStatusCode.Forbidden, "Cross-site proxy requests are not allowed")
+        return
+    }
     if (!verifyCsrfTokenSuspend(runtime.configuration.security)) {
         logger.warn("Proxy request for endpoint {} rejected due to invalid CSRF", endpoint.path)
         respondCsrfRejected()
@@ -338,6 +346,13 @@ private suspend fun RoutingCall.handleProxyRequest(
     }
     val targetUrl = resolveProxyTarget(this, runtime.configuration, endpoint) ?: return
     executeProxyWithLimits(this, endpoint, canonicalMethod, targetUrl, isolationKey, runtime)
+}
+
+private fun RoutingCall.hasDisallowedProxyFetchMetadata(): Boolean {
+    val sites = request.headers.getAll("Sec-Fetch-Site").orEmpty()
+    val modes = request.headers.getAll("Sec-Fetch-Mode").orEmpty()
+    return sites.any { it.equals("cross-site", ignoreCase = true) } ||
+        modes.any { it.equals("navigate", ignoreCase = true) }
 }
 
 private fun isProxyMethodAllowed(method: String, endpoint: ProxyEndpoint): Boolean {

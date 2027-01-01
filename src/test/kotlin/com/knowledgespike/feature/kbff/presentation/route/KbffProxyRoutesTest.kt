@@ -356,6 +356,54 @@ class KbffProxyRoutesTest {
     }
 
     @Test
+    fun `proxy blocks cross-site and navigation fetch metadata but allows same-origin and absent metadata`() = testApplication {
+        val session = newActiveSession()
+        var upstreamHits = 0
+        val httpClient = HttpClient(MockEngine {
+            upstreamHits += 1
+            respond("ok")
+        })
+        val config = testProxyConfiguration().apply {
+            proxy { endpoint("/api", "http://downstream.example/api") }
+            security { enableCsrf = false }
+        }
+
+        application {
+            install(Sessions) {
+                cookie<KbffSession>("KBFF_SESSION", ProxyTestSessionStorage) {
+                    serializer = proxySessionSerializer(session)
+                }
+            }
+            routing { kbffProxyRoutes(config, httpClient, mockk()) }
+        }
+
+        val crossSite = client.get("/api/resource") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            header("Sec-Fetch-Site", "cross-site")
+            header("Sec-Fetch-Mode", "cors")
+        }
+        val navigation = client.get("/api/resource") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            header("Sec-Fetch-Site", "same-origin")
+            header("Sec-Fetch-Mode", "navigate")
+        }
+        val sameOriginFetch = client.get("/api/resource") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+            header("Sec-Fetch-Site", "same-origin")
+            header("Sec-Fetch-Mode", "cors")
+        }
+        val withoutMetadata = client.get("/api/resource") {
+            header(HttpHeaders.Cookie, "KBFF_SESSION=mock-session")
+        }
+
+        assertEquals(HttpStatusCode.Forbidden, crossSite.status)
+        assertEquals(HttpStatusCode.Forbidden, navigation.status)
+        assertEquals(HttpStatusCode.OK, sameOriginFetch.status)
+        assertEquals(HttpStatusCode.OK, withoutMetadata.status)
+        assertEquals(2, upstreamHits)
+    }
+
+    @Test
     fun `proxy can explicitly disable default GET and HEAD`() = testApplication {
         val session = newActiveSession()
         var upstreamHits = 0

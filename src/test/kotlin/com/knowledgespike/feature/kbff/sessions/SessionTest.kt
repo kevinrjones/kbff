@@ -186,6 +186,8 @@ class SessionTest {
                             mockk<OidcService>(relaxed = true),
                             prodConfig,
                             sessionStorage = storage,
+                            loginTransactionStorage = InMemoryKbffSessionStorage(trackRevokedSessionIds = false),
+                            loginClientKeyResolver = { "test-client" },
                             loginCoordinator = testSharedLoginCoordinator()
                         )
                     }
@@ -213,6 +215,8 @@ class SessionTest {
                             mockk<OidcService>(relaxed = true),
                             prodConfig,
                             sessionStorage = okStorage,
+                            loginTransactionStorage = InMemoryKbffSessionStorage(trackRevokedSessionIds = false),
+                            loginClientKeyResolver = { "test-client" },
                             loginCoordinator = testSharedLoginCoordinator()
                         )
                     }

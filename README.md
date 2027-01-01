@@ -133,22 +133,35 @@ fun Application.module() {
 
 In production, use the `__Host-BFF_SESSION` cookie name with `Secure`, `Path=/`, and no `Domain` attribute. The `__Host-` prefix prevents sibling subdomains from setting a parent-domain session cookie. Set `maxAgeInSeconds` to `null` or `0` for a session cookie, or use a value no greater than the eight-hour session timeout. Do not rely on Ktor's longer default lifetime. When migrating from `BFF_SESSION`, expire the old cookie using its original path and domain attributes; do not keep accepting it alongside the prefixed cookie.
 
-`InMemoryKbffSessionStorage` can be used in production only for a deployment with exactly one application process and an explicit `allowSingleInstanceProduction = true` argument to `kbffAuthRoutes`. The session store must keep revocation tracking enabled, and the login transaction store must also be in memory. Pass the same session storage instance to the session cookie and `kbffAuthRoutes`. This option does not support multiple instances or overlapping deployments. A restart loses sessions and pending logins, so users must sign in again. For multiple instances, use durable shared storage and a host-supplied shared login coordinator.
+`InMemoryKbffSessionStorage` can be used in production only for a deployment with exactly one application process and an explicit `allowSingleInstanceProduction = true` argument to `kbffAuthRoutes`. The session store must keep revocation tracking enabled. Production must also pass `loginTransactionStorage` and `loginClientKeyResolver` explicitly. Pass the same session storage instance to the session cookie and `kbffAuthRoutes`. This option does not support multiple instances or overlapping deployments. A restart loses sessions and pending logins, so users must sign in again. For multiple instances, use durable shared storage and a host-supplied shared login coordinator.
 
 ```kotlin
+import io.ktor.server.plugins.origin
+
+val loginTransactionStorage = InMemoryKbffSessionStorage(
+    maxSessions = 1_000,
+    idleTimeoutMillis = 5 * 60 * 1_000L,
+    absoluteTimeoutMillis = 5 * 60 * 1_000L,
+    trackRevokedSessionIds = false
+)
+
 kbffAuthRoutes(
     oidcService = oidcService,
     configuration = kbffConfig,
     sessionStorage = kbffSessionStorage,
+    loginTransactionStorage = loginTransactionStorage,
+    loginClientKeyResolver = { call -> call.request.origin.remoteHost },
     allowSingleInstanceProduction = true
 )
 ```
 
+The resolver above uses the connection's remote address. Behind a reverse proxy, configure trusted forwarded headers and use a resolver that reads the verified client address. Do not trust arbitrary `X-Forwarded-For` values.
+
 This opt-in does not disable other production checks. Keep HTTPS endpoints and the production `__Host-` secure session cookie. Deploy only one process at a time; stop the old process before starting its replacement.
 
-Login state, nonce, and PKCE verifier are stored separately from the user's session. The login flow uses an opaque, HTTP-only `KBFF_LOGIN_BINDING` cookie and an HTTP-only browser-generation cookie (the production names have the `__Host-` prefix). Shared deployments must use `loginTransactionStorage` with atomic read-and-delete behavior across application instances. Stores without atomic consumption reject login callbacks.
+Login state, nonce, and PKCE verifier are stored separately from the user's session. The login flow uses an opaque, HTTP-only `KBFF_LOGIN_BINDING` cookie and an HTTP-only browser-generation cookie (the production names have the `__Host-` prefix). Shared deployments must use `loginTransactionStorage` with atomic read-and-delete behavior across application instances. Stores without atomic consumption reject login callbacks. The process-local defaults allow 1,000 pending transactions, 50 pending transactions per client key, and a five-minute lifetime. The per-client rate limit is 10 starts per minute. At total capacity, the local coordinator replaces an older entry from a more heavily loaded client, and the stored transaction is invalidated. For the process-local implementation, capacity and lifetime can be set with `maxLoginTransactions`, `maxLoginTransactionsPerClient`, and `loginTransactionTtlMillis`. A host-supplied distributed coordinator and transaction store must enforce suitable shared capacity limits. These limits do not replace ingress rate limits. IPv6 client keys share a `/64` bucket.
 
-The in-memory store holds up to 2,000 sessions, with a 32 KiB limit for each serialized session. It removes idle sessions after 30 minutes and all sessions after 8 hours. When it reaches capacity, it rejects new sessions until expired records are removed. Revocation tombstones remain until process exit; when their bounded capacity is reached, new session writes and additional revocations fail closed.
+The in-memory store holds up to 2,000 sessions, with a 32 KiB limit for each serialized session. It removes idle sessions after 30 minutes and all sessions after 8 hours. When it reaches capacity, it rejects new sessions until expired records are removed. Revocation tombstones are pruned only after the longer of `revocationRetentionMillis` and the absolute session lifetime. Before then, the store rejects reuse of a revoked session ID. When the bounded tombstone capacity is reached, new session writes and additional revocations fail closed.
 
 KBFF expires an authenticated session after 30 minutes without activity or 8 hours from login. It rejects missing or expired access-token expiry values. The proxy refreshes a token when it expires within 10 seconds; if refresh fails, the local session is cleared and the request is not sent upstream. Logout and refresh failure invalidate the local KBFF session, but do not call an OIDC provider's token-revocation endpoint. An already-issued access token may remain usable at an upstream until it expires or the provider revokes it.
 
@@ -167,6 +180,8 @@ KBFF expires an authenticated session after 30 minutes without activity or 8 hou
 
 When CSRF protection is enabled, unsafe requests covered by the guard, the KBFF authentication provider, the proxy, or logout must include the session's CSRF header. By default, this header is `X-CSRF`. `GET`, `HEAD`, and `OPTIONS` are exempt and must not change state.
 Send the current `csrfToken` from `/bff/user` in the configured header when calling `POST /bff/logout`. Do not put this token in a URL. GET logout is not supported.
+
+The proxy also checks Fetch Metadata by default. It returns `403` when `Sec-Fetch-Site` is `cross-site` or `Sec-Fetch-Mode` is `navigate`, including for proxied `GET` and `HEAD` requests. Same-origin fetch requests pass this check. Requests without these headers keep the configured CSRF behavior. Set `security.enableProxyFetchMetadataProtection = false` only when the host has another control for this risk.
 
 For a browser app that must control navigation after the POST, request JSON and navigate to the returned URL:
 

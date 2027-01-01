@@ -339,6 +339,47 @@ class InMemoryKbffSessionStorageTest {
     }
 
     @Test
+    fun `revocation records expire only after the longer of retention and absolute session lifetime`() = runBlocking {
+        val now = AtomicLong(1_000)
+        val storage = InMemoryKbffSessionStorage(
+            maxRevokedSessionIds = 1,
+            absoluteTimeoutMillis = 10,
+            revocationRetentionMillis = 20,
+            clockMillis = now::get
+        )
+        storage.invalidate("revoked-session")
+        now.addAndGet(19)
+
+        assertFailsWith<SessionCapacityExceededException> { storage.write("fresh-session", "fresh") }
+        now.set(999)
+        assertFailsWith<SessionCapacityExceededException> { storage.write("fresh-session", "fresh") }
+        now.set(1_020)
+
+        storage.write("fresh-session", "fresh")
+        storage.write("revoked-session", "new-session")
+        assertEquals("new-session", storage.read("revoked-session"))
+    }
+
+    @Test
+    fun `revocation retention cannot be shorter than the absolute session lifetime`() = runBlocking {
+        val now = AtomicLong(1_000)
+        val storage = InMemoryKbffSessionStorage(
+            maxRevokedSessionIds = 1,
+            absoluteTimeoutMillis = 10,
+            revocationRetentionMillis = 5,
+            clockMillis = now::get
+        )
+        storage.invalidate("revoked-session")
+        now.addAndGet(9)
+
+        assertFailsWith<SessionCapacityExceededException> { storage.write("fresh-session", "fresh") }
+        now.addAndGet(1)
+
+        storage.write("fresh-session", "fresh")
+        assertEquals("fresh", storage.read("fresh-session"))
+    }
+
+    @Test
     fun `revocation capacity fails closed instead of evicting old tombstones`() = runBlocking {
         val now = AtomicLong(1_000)
         val storage = InMemoryKbffSessionStorage(

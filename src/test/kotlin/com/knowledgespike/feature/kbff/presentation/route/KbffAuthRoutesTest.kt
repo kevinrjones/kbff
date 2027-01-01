@@ -195,10 +195,87 @@ class KbffAuthRoutesTest {
         assertTrue(admission.allow("client-a"))
         assertFalse(admission.allow("client-a"))
         assertTrue(admission.allow("client-b"))
-        assertFalse(admission.allow("client-c"))
+        assertTrue(admission.allow("client-c"))
         now.addAndGet(1_001)
         assertTrue(admission.allow("client-a"))
         assertTrue(admission.allow("client-c"))
+    }
+
+    @Test
+    fun `pending login capacity admits unrelated clients by evicting an old binding`() = runBlocking {
+        val coordinator = LoginBindingCoordinator()
+        repeat(1_000) { index ->
+            assertTrue(coordinator.register("binding-$index", "browser-$index"))
+        }
+
+        assertTrue(coordinator.register("fresh-binding", "fresh-browser"))
+
+        var rejectedCommits = 0
+        repeat(1_000) { index ->
+            if (!coordinator.commit("binding-$index", "session-$index") {}) rejectedCommits += 1
+        }
+        assertEquals(1, rejectedCommits)
+    }
+
+    @Test
+    fun `login route invalidates the stored transaction displaced by an unrelated client`() = testApplication {
+        val oidcService = mockk<OidcService>()
+        every { oidcService.generateState() } answers { java.util.UUID.randomUUID().toString() }
+        every { oidcService.generateNonce() } returns "nonce"
+        every { oidcService.generateCodeVerifier() } returns "verifier"
+        every { oidcService.generateCodeChallenge(any()) } returns "challenge"
+        coEvery { oidcService.getAuthorizationUrl(any(), any(), any()) } coAnswers {
+            "https://auth.example.com/authorize?state=${firstArg<String>()}".right()
+        }
+        val sessionStorage = InMemoryKbffSessionStorage()
+        val loginTransactionStorage = InMemoryKbffSessionStorage(
+            maxSessions = 1,
+            idleTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS,
+            absoluteTimeoutMillis = LOGIN_TRANSACTION_TTL_MILLIS,
+            trackRevokedSessionIds = false
+        )
+        application {
+            install(ContentNegotiation) { json() }
+            install(Sessions) { cookie<KbffSession>("KBFF_SESSION", sessionStorage) }
+            routing {
+                kbffAuthRoutes(
+                    oidcService = oidcService,
+                    configuration = testAuthConfiguration(),
+                    sessionStorage = sessionStorage,
+                    loginTransactionStorage = loginTransactionStorage,
+                    loginClientKeyResolver = { call -> call.request.headers["X-Test-Client"] ?: "unknown" },
+                    maxLoginTransactions = 1,
+                    maxLoginTransactionsPerClient = 1
+                )
+            }
+        }
+
+        val testClient = createClient { followRedirects = false }
+        val displacedLogin = testClient.get("/bff/login") { header("X-Test-Client", "192.0.2.1") }
+        val displacedState = requireNotNull(displacedLogin.headers[HttpHeaders.Location]).substringAfter("state=")
+        val displacedCookies = displacedLogin.headers.getAll(HttpHeaders.SetCookie).orEmpty()
+            .joinToString("; ") { it.substringBefore(';') }
+        val replacementLogin = testClient.get("/bff/login") { header("X-Test-Client", "192.0.2.2") }
+        val replacementState = requireNotNull(replacementLogin.headers[HttpHeaders.Location]).substringAfter("state=")
+
+        assertEquals(HttpStatusCode.Found, displacedLogin.status)
+        assertEquals(HttpStatusCode.Found, replacementLogin.status)
+        assertFalse(loginTransactionStorage.readSession("kbff-login-transaction-$displacedState").isRight())
+        assertTrue(loginTransactionStorage.readSession("kbff-login-transaction-$replacementState").isRight())
+        val staleCallback = testClient.get("/signin-oidc?code=unused&state=$displacedState") {
+            header(HttpHeaders.Cookie, displacedCookies)
+        }
+        assertEquals(HttpStatusCode.BadRequest, staleCallback.status)
+        coVerify(exactly = 0) { oidcService.exchangeCodeForTokens(any(), any(), any()) }
+    }
+
+    @Test
+    fun `IPv6 login client keys share a slash 64 bucket`() {
+        assertEquals(
+            normalizeLoginClientKey("2001:db8:1:2:abcd:ef12:3456:789a"),
+            normalizeLoginClientKey("2001:db8:1:2:ffff:ffff:ffff:ffff")
+        )
+        assertEquals("192.0.2.1", normalizeLoginClientKey("192.0.2.1"))
     }
 
     @Test
@@ -1221,6 +1298,8 @@ class KbffAuthRoutesTest {
                         routing {
                             kbffAuthRoutes(
                                 mockk(relaxed = true), validProdConfig(), sessionStorage = storage,
+                                loginTransactionStorage = InMemoryKbffSessionStorage(trackRevokedSessionIds = false),
+                                loginClientKeyResolver = { "test-client" },
                                 loginCoordinator = testCoordinatorWithDistributedSupport()
                             )
                         }
@@ -1246,6 +1325,8 @@ class KbffAuthRoutesTest {
                 routing {
                     kbffAuthRoutes(
                         mockk(relaxed = true), validProdConfig(), sessionStorage = validStorage,
+                        loginTransactionStorage = InMemoryKbffSessionStorage(trackRevokedSessionIds = false),
+                        loginClientKeyResolver = { "test-client" },
                         loginCoordinator = testCoordinatorWithDistributedSupport()
                     )
                 }
@@ -1629,6 +1710,8 @@ class KbffAuthRoutesTest {
                 }
                 kbffAuthRoutes(
                     oidcService, config, sessionStorage = storage,
+                    loginTransactionStorage = InMemoryKbffSessionStorage(trackRevokedSessionIds = false),
+                    loginClientKeyResolver = { "test-client" },
                     loginCoordinator = testCoordinatorWithDistributedSupport()
                 )
                 get("/session-probe") {

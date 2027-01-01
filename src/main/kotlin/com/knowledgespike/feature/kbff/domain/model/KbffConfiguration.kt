@@ -80,7 +80,8 @@ data class SecurityConfiguration(
         "preferred_username",
         "role",
         "roles"
-    )
+    ),
+    val enableProxyFetchMetadataProtection: Boolean = true
 ) {
     fun validate() {
         require(csrfHeaderName.isNotBlank() && KbffConfiguration.HTTP_TOKEN_REGEX.matches(csrfHeaderName)) {
@@ -207,6 +208,7 @@ class SecurityConfigurationBuilder {
         "role",
         "roles"
     )
+    var enableProxyFetchMetadataProtection: Boolean = true
 
     fun build() = SecurityConfiguration(
         enableCsrf,
@@ -217,7 +219,8 @@ class SecurityConfigurationBuilder {
         frameOptions,
         contentTypeOptions,
         permissionsPolicy,
-        exposedClaims
+        exposedClaims,
+        enableProxyFetchMetadataProtection
     )
 }
 

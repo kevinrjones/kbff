@@ -18,10 +18,10 @@ class SessionCapacityExceededException(message: String) : IllegalStateException(
 
 /**
  * Process-local storage for development, tests, and explicitly opted-in single-process production.
- * Claims do not survive restart. Revocation tombstones are retained for the process lifetime; once
- * their capacity is reached, new session writes and additional revocations fail closed. The refresh
- * primitives are not integrated with Ktor session writes and do not make this store suitable for
- * shared deployments.
+ * Claims do not survive restart. Revocation tombstones are retained for the longer of the configured
+ * retention and absolute session lifetime; once their capacity is reached, new session writes and
+ * additional revocations fail closed. The refresh primitives are not integrated with Ktor session
+ * writes and do not make this store suitable for shared deployments.
  */
 class InMemoryKbffSessionStorage(
     private val maxSessions: Int = DEFAULT_MAX_SESSIONS,
@@ -31,7 +31,7 @@ class InMemoryKbffSessionStorage(
     private val trackRevokedSessionIds: Boolean = true,
     private val clockMillis: () -> Long = System::currentTimeMillis,
     private val maxRevokedSessionIds: Int = maxOf(maxSessions * 4, DEFAULT_MAX_REVOKED_SESSION_IDS),
-    revocationRetentionMillis: Long = DEFAULT_REVOCATION_RETENTION_MILLIS
+    private val revocationRetentionMillis: Long = DEFAULT_REVOCATION_RETENTION_MILLIS
 ) : KbffRefreshSessionStorage {
     internal val isRevocationTrackingEnabled: Boolean = trackRevokedSessionIds
 
@@ -54,7 +54,7 @@ class InMemoryKbffSessionStorage(
 
     private val sessions = mutableMapOf<String, StoredSession>()
     private val writeLock = Any()
-    private val revokedSessionIds = LinkedHashSet<String>()
+    private val revokedSessionIds = LinkedHashMap<String, Long>()
 
     init {
         require(maxSessions > 0) { "maxSessions must be positive" }
@@ -69,16 +69,17 @@ class InMemoryKbffSessionStorage(
         revoke(id)
     }
 
-    private fun revoke(id: String) {
+    private fun revoke(id: String, now: Long = clockMillis()) {
         if (!trackRevokedSessionIds || id.isBlank()) {
             sessions.remove(id)
             return
         }
+        pruneRevokedSessionIds(now)
         if (id !in revokedSessionIds && revokedSessionIds.size >= maxRevokedSessionIds) {
             throw SessionCapacityExceededException("In-memory session revocation capacity has been reached")
         }
         sessions.remove(id)
-        revokedSessionIds.add(id)
+        revokedSessionIds[id] = now
     }
 
     override suspend fun read(id: String): String {
@@ -114,6 +115,7 @@ class InMemoryKbffSessionStorage(
         validateSize(value)
         synchronized(writeLock) {
             val now = clockMillis()
+            pruneRevokedSessionIds(now)
             val existing = activeSession(id, now)
             if (existing?.protected == true) {
                 if (existing.claimId == null && constantTimeEquals(existing.value, value)) {
@@ -169,7 +171,7 @@ class InMemoryKbffSessionStorage(
         ) {
             return@synchronized false
         }
-        revoke(id)
+        revoke(id, now)
         true
     }
 
@@ -220,15 +222,22 @@ class InMemoryKbffSessionStorage(
         val now = clockMillis()
         val session = activeSession(id, now) ?: return@synchronized false
         if (session.claimId != claim.claimId) return@synchronized false
-        revoke(id)
+        revoke(id, now)
         true
     }
 
     private fun activeSession(id: String, now: Long): StoredSession? {
         val session = sessions[id] ?: return null
         if (!session.isExpired(now, idleTimeoutMillis, absoluteTimeoutMillis)) return session
-        if (session.protected) revoke(id) else sessions.remove(id)
+        if (session.protected) revoke(id, now) else sessions.remove(id)
         return null
+    }
+
+    private fun pruneRevokedSessionIds(now: Long) {
+        val retentionMillis = maxOf(revocationRetentionMillis, absoluteTimeoutMillis)
+        revokedSessionIds.entries.removeIf { (_, revokedAt) ->
+            now >= revokedAt && now - revokedAt >= retentionMillis
+        }
     }
 
     private fun validateSize(value: String) {

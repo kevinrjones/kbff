@@ -628,7 +628,9 @@ class KbffProxySecurityIntegrationTest {
             start()
         }
         val suppliedClient = HttpClient(CIO)
-        val configuration = proxyConfiguration("http://127.0.0.1:${upstream.address.port}/api")
+        val configuration = proxyConfiguration("http://127.0.0.1:${upstream.address.port}/api").apply {
+            security { enableProxyFetchMetadataProtection = false }
+        }
         val session = authenticatedSession()
         val bff = embeddedServer(Netty, host = "127.0.0.1", port = 0) {
             install(Sessions) {
